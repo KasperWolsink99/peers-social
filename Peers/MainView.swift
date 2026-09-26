@@ -4,6 +4,32 @@ import UIKit
 struct MainView: View {
     @ObservedObject var appState: AppState
     let profile: Profile
+
+    var body: some View {
+        TabView {
+            FeedView(appState: appState, profile: profile)
+                .tabItem {
+                    Label("Feed", systemImage: "house.fill")
+                }
+
+            NavigationStack {
+                ProfileView(
+                    profile: profile,
+                    currentProfile: profile,
+                    appState: appState
+                )
+            }
+                .tabItem {
+                    Label("Profile", systemImage: "person.crop.circle.fill")
+                }
+        }
+        .tint(PeersTheme.accent)
+    }
+}
+
+private struct FeedView: View {
+    @ObservedObject var appState: AppState
+    let profile: Profile
     @State private var isCreatingPost = false
 
     var body: some View {
@@ -136,6 +162,230 @@ struct MainView: View {
     }
 }
 
+private struct ProfileView: View {
+    let profile: Profile
+    let currentProfile: Profile
+    @ObservedObject var appState: AppState
+    @State private var isCreatingPost = false
+
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
+
+    private var posts: [Post] {
+        appState.posts.filter { $0.posterId == profile.id }
+    }
+
+    private var isCurrentProfile: Bool {
+        profile.id == currentProfile.id
+    }
+
+    var body: some View {
+        ZStack {
+            PeersBackground()
+
+            ScrollView {
+                VStack(spacing: 24) {
+                    profileHeader
+
+                    Divider()
+                        .padding(.horizontal, 20)
+
+                    if posts.isEmpty {
+                        emptyState
+                    } else {
+                        LazyVGrid(columns: columns, spacing: 2) {
+                            ForEach(posts, id: \.id) { post in
+                                NavigationLink {
+                                    ProfilePostDetail(
+                                        post: post,
+                                        profile: profile,
+                                        currentProfile: currentProfile,
+                                        appState: appState
+                                    )
+                                } label: {
+                                    PostGridThumbnail(
+                                        imageData: appState.postImages[post.imageId],
+                                        description: post.description
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .padding(.bottom, 24)
+            }
+            .refreshable {
+                appState.reloadPosts()
+            }
+        }
+        .navigationTitle(isCurrentProfile ? "Profile" : profile.name)
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            if isCurrentProfile {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        presentPostCreator()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.body.bold())
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(PeersTheme.accent, in: Circle())
+                    }
+                    .accessibilityLabel("Create post")
+                }
+            }
+        }
+        .sheet(isPresented: $isCreatingPost) {
+            CreatePostView(errorMessage: appState.postErrorMessage) { description, imageData in
+                appState.savePost(
+                    description: description,
+                    imageData: imageData,
+                    posterId: currentProfile.id
+                )
+            }
+        }
+        .alert(
+            "Unable to Load Posts",
+            isPresented: Binding(
+                get: { appState.postErrorMessage != nil && !isCreatingPost },
+                set: { isPresented in
+                    if !isPresented {
+                        appState.clearPostError()
+                    }
+                }
+            )
+        ) {
+            Button("Try Again") { appState.reloadPosts() }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(appState.postErrorMessage ?? "An unknown error occurred.")
+        }
+    }
+
+    private var profileHeader: some View {
+        HStack(alignment: .top, spacing: 18) {
+            PeerAvatar(name: profile.name, size: 76)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(profile.name)
+                    .font(.title2.bold())
+                Text("@\(profile.username)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if !profile.bio.isEmpty {
+                    Text(profile.bio)
+                        .font(.subheadline)
+                        .padding(.top, 3)
+                }
+                HStack(spacing: 18) {
+                    profileStat(value: posts.count, label: "Posts")
+                    if isCurrentProfile {
+                        profileStat(value: appState.connectionCount, label: "Connections")
+                    }
+                }
+                    .padding(.top, 5)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+    }
+
+    private func profileStat(value: Int, label: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text("\(value)")
+                .font(.subheadline.bold())
+                .foregroundStyle(.primary)
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 36))
+                .foregroundStyle(PeersTheme.accent)
+            Text("No Posts Yet")
+                .font(.title3.bold())
+            Text(isCurrentProfile
+                 ? "Share your first moment to start your profile grid."
+                 : "@\(profile.username) hasn't shared any moments yet.")
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+            if isCurrentProfile {
+                Button("Create your first post") {
+                    presentPostCreator()
+                }
+                .buttonStyle(PeersPrimaryButtonStyle())
+                .padding(.top, 6)
+            }
+        }
+        .padding(28)
+    }
+
+    private func presentPostCreator() {
+        appState.clearPostError()
+        isCreatingPost = true
+    }
+}
+
+private struct PostGridThumbnail: View {
+    let imageData: Data?
+    let description: String
+
+    var body: some View {
+        Rectangle()
+            .fill(Color.secondary.opacity(0.12))
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let imageData, let image = UIImage(data: imageData) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "photo")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .clipped()
+            .contentShape(Rectangle())
+            .accessibilityLabel(description.isEmpty ? "Post" : description)
+    }
+}
+
+private struct ProfilePostDetail: View {
+    let post: Post
+    let profile: Profile
+    let currentProfile: Profile
+    @ObservedObject var appState: AppState
+
+    var body: some View {
+        ZStack {
+            PeersBackground()
+
+            ScrollView {
+                PostCard(
+                    post: post,
+                    imageData: appState.postImages[post.imageId],
+                    profile: profile,
+                    currentProfile: currentProfile,
+                    appState: appState
+                )
+                .padding(.vertical, 18)
+            }
+        }
+        .navigationTitle("Post")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 private struct PostCard: View {
     let post: Post
     let imageData: Data?
@@ -146,20 +396,8 @@ private struct PostCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                PeerAvatar(name: profile?.name ?? "Peer")
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(profile?.name ?? "Peer")
-                        .font(.subheadline.bold())
-                    if let profile {
-                        Text("@\(profile.username)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .padding(16)
+            postAuthor
+                .padding(16)
 
             if let imageData, let image = UIImage(data: imageData) {
                 Color.clear
@@ -248,6 +486,43 @@ private struct PostCard: View {
                 appState: appState
             )
         }
+    }
+
+    @ViewBuilder
+    private var postAuthor: some View {
+        if let profile, profile.id != currentProfile.id {
+            NavigationLink {
+                ProfileView(
+                    profile: profile,
+                    currentProfile: currentProfile,
+                    appState: appState
+                )
+            } label: {
+                authorLabel
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens profile")
+        } else {
+            authorLabel
+        }
+    }
+
+    private var authorLabel: some View {
+        HStack(spacing: 10) {
+            PeerAvatar(name: profile?.name ?? "Peer")
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(profile?.name ?? "Peer")
+                    .font(.subheadline.bold())
+                if let profile {
+                    Text("@\(profile.username)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .foregroundStyle(.primary)
+        .contentShape(Rectangle())
     }
 }
 

@@ -17,6 +17,7 @@ final class AppState: ObservableObject {
     @Published private(set) var likeCounts: [UUID: Int] = [:]
     @Published private(set) var likedPostIds: Set<UUID> = []
     @Published private(set) var commentsByPost: [UUID: [Comment]] = [:]
+    @Published private(set) var connectionCount = 0
     @Published private(set) var postErrorMessage: String?
 
     private var profileRepository: ProfileRepositoryProtocol?
@@ -235,6 +236,7 @@ final class AppState: ObservableObject {
 
         do {
             let connections = try connectionRepository.loadConnections(profileId: currentProfile.id)
+            connectionCount = connections.count
             let feedProfileIds = Set(
                 connections.map(\.connectedProfileId) + [currentProfile.id]
             )
