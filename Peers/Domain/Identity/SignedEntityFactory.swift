@@ -1,0 +1,75 @@
+import CryptoKit
+import Foundation
+
+final class SignedEntityFactory {
+    private let identity: SigningIdentity
+
+    init(identity: SigningIdentity) { self.identity = identity }
+
+    func profile(username: String, name: String, bio: String, revision: UInt64 = 1) throws -> Profile {
+        let version = EntityFormat.currentVersion
+        let signature = try identity.sign(SignedEntityPayload.profile(
+            id: identity.profileId, publicKey: identity.publicKey, username: username, name: name,
+            bio: bio, revision: revision, formatVersion: version
+        ))
+        return Profile(id: identity.profileId, publicKey: identity.publicKey, username: username,
+                       name: name, bio: bio, revision: revision, formatVersion: version,
+                       signature: signature)
+    }
+
+    func post(description: String, imageData: Data, id: UUID = UUID(), imageId: UUID = UUID(),
+              createdAt: Date = Date()) throws -> Post {
+        let version = EntityFormat.currentVersion
+        let imageHash = Data(SHA256.hash(data: imageData))
+        let signature = try identity.sign(SignedEntityPayload.post(
+            id: id, posterId: identity.profileId, description: description, imageId: imageId,
+            imageHash: imageHash, createdAt: createdAt, formatVersion: version
+        ))
+        return Post(id: id, posterId: identity.profileId, description: description, imageId: imageId,
+                    imageHash: imageHash, createdAt: createdAt, formatVersion: version,
+                    signature: signature)
+    }
+
+    func comment(postId: UUID, body: String, id: UUID = UUID(), createdAt: Date = Date()) throws -> Comment {
+        let version = EntityFormat.currentVersion
+        let signature = try identity.sign(SignedEntityPayload.comment(
+            id: id, postId: postId, authorId: identity.profileId, body: body,
+            createdAt: createdAt, formatVersion: version
+        ))
+        return Comment(id: id, postId: postId, authorId: identity.profileId, body: body,
+                       createdAt: createdAt, formatVersion: version, signature: signature)
+    }
+
+    func like(postId: UUID, isLiked: Bool, sequence: UInt64) throws -> Like {
+        let version = EntityFormat.currentVersion
+        let signature = try identity.sign(SignedEntityPayload.like(
+            postId: postId, profileId: identity.profileId, isLiked: isLiked,
+            sequence: sequence, formatVersion: version
+        ))
+        return Like(postId: postId, profileId: identity.profileId, isLiked: isLiked,
+                    sequence: sequence, formatVersion: version, signature: signature)
+    }
+
+    func connection(to profileId: ProfileID, isConnected: Bool = true,
+                    sequence: UInt64 = 1) throws -> ProfileConnection {
+        let version = EntityFormat.currentVersion
+        let signature = try identity.sign(SignedEntityPayload.connection(
+            profileId: identity.profileId, connectedProfileId: profileId,
+            isConnected: isConnected, sequence: sequence, formatVersion: version
+        ))
+        return ProfileConnection(profileId: identity.profileId, connectedProfileId: profileId,
+                                 isConnected: isConnected, sequence: sequence,
+                                 formatVersion: version, signature: signature)
+    }
+
+    func deletion(for comment: Comment, sequence: UInt64 = 1) throws -> DeletionTombstone {
+        let version = EntityFormat.currentVersion
+        let signature = try identity.sign(SignedEntityPayload.deletion(
+            entityKind: .comment, entityId: comment.id, authorId: identity.profileId,
+            sequence: sequence, formatVersion: version
+        ))
+        return DeletionTombstone(entityKind: .comment, entityId: comment.id,
+                                 authorId: identity.profileId, sequence: sequence,
+                                 formatVersion: version, signature: signature)
+    }
+}

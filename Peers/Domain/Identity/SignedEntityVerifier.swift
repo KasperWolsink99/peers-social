@@ -1,0 +1,70 @@
+import CryptoKit
+import Foundation
+
+enum SignedEntityVerifier {
+    static func verify(_ profile: Profile) -> Bool {
+        guard profile.formatVersion == EntityFormat.currentVersion,
+              profile.id == SHA256.hash(data: profile.publicKey).hexString,
+              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: profile.publicKey)
+        else { return false }
+        return key.isValidSignature(profile.signature, for: SignedEntityPayload.profile(
+            id: profile.id, publicKey: profile.publicKey, username: profile.username,
+            name: profile.name, bio: profile.bio, revision: profile.revision,
+            formatVersion: profile.formatVersion
+        ))
+    }
+
+    static func verify(_ post: Post, author: Profile, imageData: Data? = nil) -> Bool {
+        guard post.formatVersion == EntityFormat.currentVersion,
+              post.posterId == author.id,
+              imageData.map({ Data(SHA256.hash(data: $0)) == post.imageHash }) ?? true
+        else { return false }
+        return verifies(post.signature, payload: SignedEntityPayload.post(
+            id: post.id, posterId: post.posterId, description: post.description,
+            imageId: post.imageId, imageHash: post.imageHash, createdAt: post.createdAt,
+            formatVersion: post.formatVersion
+        ), publicKey: author.publicKey)
+    }
+
+    static func verify(_ comment: Comment, author: Profile) -> Bool {
+        comment.formatVersion == EntityFormat.currentVersion && comment.authorId == author.id &&
+        verifies(comment.signature, payload: SignedEntityPayload.comment(
+            id: comment.id, postId: comment.postId, authorId: comment.authorId,
+            body: comment.body, createdAt: comment.createdAt,
+            formatVersion: comment.formatVersion
+        ), publicKey: author.publicKey)
+    }
+
+    static func verify(_ like: Like, author: Profile) -> Bool {
+        like.formatVersion == EntityFormat.currentVersion && like.profileId == author.id &&
+        verifies(like.signature, payload: SignedEntityPayload.like(
+            postId: like.postId, profileId: like.profileId, isLiked: like.isLiked,
+            sequence: like.sequence, formatVersion: like.formatVersion
+        ), publicKey: author.publicKey)
+    }
+
+    static func verify(_ connection: ProfileConnection, author: Profile) -> Bool {
+        connection.formatVersion == EntityFormat.currentVersion && connection.profileId == author.id &&
+        verifies(connection.signature, payload: SignedEntityPayload.connection(
+            profileId: connection.profileId, connectedProfileId: connection.connectedProfileId,
+            isConnected: connection.isConnected, sequence: connection.sequence,
+            formatVersion: connection.formatVersion
+        ), publicKey: author.publicKey)
+    }
+
+    static func verify(_ deletion: DeletionTombstone, author: Profile) -> Bool {
+        deletion.formatVersion == EntityFormat.currentVersion && deletion.authorId == author.id &&
+        verifies(deletion.signature, payload: SignedEntityPayload.deletion(
+            entityKind: deletion.entityKind, entityId: deletion.entityId,
+            authorId: deletion.authorId, sequence: deletion.sequence,
+            formatVersion: deletion.formatVersion
+        ), publicKey: author.publicKey)
+    }
+
+    private static func verifies(_ signature: Data, payload: Data, publicKey: Data) -> Bool {
+        guard let key = try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey) else {
+            return false
+        }
+        return key.isValidSignature(signature, for: payload)
+    }
+}
