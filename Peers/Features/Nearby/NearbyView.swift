@@ -12,13 +12,24 @@ struct NearbyView: View {
         nearbyService.peers.filter { !appState.isConnected(to: $0.profileId) }
     }
 
+    private var offlineConnections: [Profile] {
+        let nearbyIds = Set(connectedPeers.map(\.profileId))
+        return appState.connectedProfileIds
+            .filter { !nearbyIds.contains($0) }
+            .compactMap { appState.profiles[$0] }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                if !connectedPeers.isEmpty {
+                if !connectedPeers.isEmpty || !offlineConnections.isEmpty {
                     Section("Already connected") {
                         ForEach(connectedPeers) { peer in
                             connectedRow(peer)
+                        }
+                        ForEach(offlineConnections, id: \.id) { profile in
+                            offlineRow(profile)
                         }
                     }
                 }
@@ -69,6 +80,26 @@ struct NearbyView: View {
         }
     }
 
+    private func offlineRow(_ profile: Profile) -> some View {
+        HStack(spacing: 10) {
+            PeerAvatar(name: profile.name, size: 38,
+                       imageData: appState.profilePhoto(for: profile.id))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(profile.name).font(.headline)
+                Text("@\(profile.username)").foregroundStyle(.secondary)
+                if let date = nearbyService.lastSyncDate(for: profile.id) {
+                    Text("Last synced \(date, style: .relative)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Text("Not nearby")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     @ViewBuilder
     private func connectedRow(_ peer: NearbyPeer) -> some View {
         HStack {
@@ -84,6 +115,15 @@ struct NearbyView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(profile.name).font(.headline)
                             Text("@\(profile.username)").foregroundStyle(.secondary)
+                            if let date = nearbyService.lastSyncDate(for: profile.id) {
+                                Text("Last synced \(date, style: .relative)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Not synced yet")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -94,10 +134,15 @@ struct NearbyView: View {
                 }
             }
             Spacer()
-            if peer.status == .requesting || peer.status == .authenticating {
+            switch peer.status {
+            case .requesting, .authenticating:
                 ProgressView()
-            } else {
-                Button("Sync") { appState.requestNearbyConnection(to: peer) }
+                    .accessibilityLabel("Connecting")
+            case .syncing:
+                ProgressView()
+                    .accessibilityLabel("Syncing")
+            case .available, .connected, .failed:
+                Button("Sync now") { appState.requestNearbyConnection(to: peer) }
                     .buttonStyle(.bordered)
             }
         }
@@ -116,6 +161,8 @@ struct NearbyView: View {
                 Text("Requesting…").foregroundStyle(.secondary)
             case .authenticating:
                 ProgressView()
+            case .syncing:
+                Text("Syncing…").foregroundStyle(.secondary)
             case .connected:
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             }

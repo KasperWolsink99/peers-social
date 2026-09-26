@@ -43,6 +43,9 @@ final class AppState: ObservableObject {
                 remoteConnection: remoteConnection
             )
         }
+        nearbyService.isExistingConnection = { [weak self] profileId in
+            self?.isConnected(to: profileId) == true
+        }
         nearbyService.makeSyncGraph = { [weak self] in self?.makeNearbySyncGraph() }
         nearbyService.didReceiveSyncGraph = { [weak self] graph in
             self?.receiveNearbySyncGraph(graph)
@@ -51,7 +54,7 @@ final class AppState: ObservableObject {
             self?.makeNearbySyncBundle(for: profileId)
         }
         nearbyService.didReceiveSyncBundle = { [weak self] bundle in
-            self?.receiveNearbySyncBundle(bundle)
+            self?.receiveNearbySyncBundle(bundle) == true
         }
         bootstrapDatabase()
     }
@@ -113,10 +116,10 @@ final class AppState: ObservableObject {
             }
             entityFactory = factory
             profileState = .ready(profile)
-            nearbyService.start(profile: profile, factory: factory)
             loadProfiles()
             loadProfilePhotos()
             loadPosts()
+            nearbyService.start(profile: profile, factory: factory)
         } catch {
             profileState = .needsProfile(errorMessage: error.localizedDescription)
         }
@@ -361,9 +364,9 @@ final class AppState: ObservableObject {
                 let factory = SignedEntityFactory(identity: identity)
                 entityFactory = factory
                 profileState = .ready(profile)
-                nearbyService.start(profile: profile, factory: factory)
                 loadProfiles()
                 loadPosts()
+                nearbyService.start(profile: profile, factory: factory)
             } else {
                 profileState = .needsProfile()
             }
@@ -581,9 +584,9 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func receiveNearbySyncBundle(_ bundle: NearbySyncBundle) {
+    private func receiveNearbySyncBundle(_ bundle: NearbySyncBundle) -> Bool {
         guard let profileRepository, let profilePhotoRepository, let connectionRepository,
-              let postRepository, let interactionRepository, let currentProfile else { return }
+              let postRepository, let interactionRepository, let currentProfile else { return false }
         do {
             var profileMap = profiles
             for profile in bundle.profiles where SignedEntityVerifier.verify(profile) {
@@ -648,8 +651,10 @@ final class AppState: ObservableObject {
             }
             loadProfiles()
             loadPosts()
+            return true
         } catch {
             postErrorMessage = error.localizedDescription
+            return false
         }
     }
 }

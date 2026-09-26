@@ -7,6 +7,7 @@ struct NearbyPeer: Identifiable {
         case available
         case requesting
         case authenticating
+        case syncing
         case connected
         case failed(String)
     }
@@ -31,15 +32,19 @@ final class NearbyService: NSObject, ObservableObject {
     @Published private(set) var peers: [NearbyPeer] = []
     @Published private(set) var incomingRequest: IncomingNearbyRequest?
     @Published private(set) var errorMessage: String?
+    @Published private(set) var lastSyncDates: [ProfileID: Date] = [:]
 
     var didEstablishConnection: ((Profile, ProfileConnection, ProfileConnection) -> Void)?
+    var isExistingConnection: ((ProfileID) -> Bool)?
     var makeSyncGraph: (() -> NearbySyncGraph?)?
     var didReceiveSyncGraph: ((NearbySyncGraph) -> Void)?
     var makeSyncBundle: ((ProfileID) -> NearbySyncBundle?)?
-    var didReceiveSyncBundle: ((NearbySyncBundle) -> Void)?
+    var didReceiveSyncBundle: ((NearbySyncBundle) -> Bool)?
 
     private static let serviceId = "com.example.peers"
-    private static let protocolVersion = 3
+    private static let protocolVersion = 4
+    private static let automaticSyncInterval: TimeInterval = 15 * 60
+    private static let lastSyncDefaultsPrefix = "nearby.lastSuccessfulSync."
 
     private var currentProfile: Profile?
     private var entityFactory: SignedEntityFactory?
@@ -49,6 +54,7 @@ final class NearbyService: NSObject, ObservableObject {
     private var pendingIncomingHandlers: [EndpointID: (Bool) -> Void] = [:]
     private var sessions: [EndpointID: Session] = [:]
     private var incomingTransfers: [EndpointID: [UUID: IncomingTransfer]] = [:]
+    private var syncTimers: [EndpointID: Timer] = [:]
 
     func start(profile: Profile, factory: SignedEntityFactory) {
         stop()
@@ -97,6 +103,8 @@ final class NearbyService: NSObject, ObservableObject {
         incomingRequest = nil
         errorMessage = nil
         pendingIncomingHandlers.removeAll()
+        syncTimers.values.forEach { $0.invalidate() }
+        syncTimers.removeAll()
         sessions.removeAll()
         incomingTransfers.removeAll()
         advertiser = nil
@@ -105,10 +113,15 @@ final class NearbyService: NSObject, ObservableObject {
     }
 
     func requestConnection(to peer: NearbyPeer) {
+        connect(to: peer, forceSync: true)
+    }
+
+    private func connect(to peer: NearbyPeer, forceSync: Bool) {
         if sessions[peer.endpointId]?.didFinish == true, let graph = makeSyncGraph?() {
-            send(.syncGraph(graph), to: peer.endpointId)
+            beginSync(graph: graph, endpointId: peer.endpointId, force: forceSync)
             return
         }
+        syncTimers.removeValue(forKey: peer.endpointId)?.invalidate()
         guard let currentProfile,
               peer.profileId != currentProfile.id,
               let context = try? JSONEncoder().encode(Announcement(
@@ -118,7 +131,10 @@ final class NearbyService: NSObject, ObservableObject {
               )) else { return }
 
         updatePeer(endpointId: peer.endpointId, status: .requesting)
-        sessions[peer.endpointId] = Session(expectedProfileId: peer.profileId)
+        sessions[peer.endpointId] = Session(
+            expectedProfileId: peer.profileId,
+            forceSyncAfterAuthentication: forceSync
+        )
         discoverer?.requestConnection(to: peer.endpointId, using: context) { [weak self] error in
             guard let error else { return }
             self?.fail(endpointId: peer.endpointId, message: error.localizedDescription)
@@ -141,8 +157,14 @@ final class NearbyService: NSObject, ObservableObject {
     func syncConnectedPeers() {
         guard let graph = makeSyncGraph?() else { return }
         for (endpointId, session) in sessions where session.didFinish {
-            send(.syncGraph(graph), to: endpointId)
+            beginSync(graph: graph, endpointId: endpointId, force: false)
         }
+    }
+
+    func lastSyncDate(for profileId: ProfileID) -> Date? {
+        lastSyncDates[profileId] ?? UserDefaults.standard.object(
+            forKey: Self.lastSyncDefaultsPrefix + profileId
+        ) as? Date
     }
 
     private func send(_ message: WireMessage, to endpointId: EndpointID) {
@@ -246,16 +268,34 @@ final class NearbyService: NSObject, ObservableObject {
             sessions[endpointId] = session
             finishIfReady(endpointId: endpointId)
 
-        case let .syncGraph(graph):
+        case let .syncGraph(syncId, graph):
             guard session.didFinish, let remoteProfile = session.remoteProfile else { return }
             didReceiveSyncGraph?(graph)
             if let bundle = makeSyncBundle?(remoteProfile.id) {
-                send(.syncBundle(bundle), to: endpointId)
+                send(.syncBundle(id: syncId, bundle: bundle), to: endpointId)
             }
 
-        case let .syncBundle(bundle):
+        case let .syncBundle(syncId, bundle):
             guard session.didFinish else { return }
-            didReceiveSyncBundle?(bundle)
+            let succeeded = didReceiveSyncBundle?(bundle) == true
+            send(.syncCompleted(id: syncId, succeeded: succeeded), to: endpointId)
+
+        case let .syncCompleted(syncId, succeeded):
+            guard session.didFinish,
+                  session.pendingSyncId == syncId,
+                  let profileId = session.remoteProfile?.id else { return }
+            session.pendingSyncId = nil
+            sessions[endpointId] = session
+            if succeeded {
+                recordSuccessfulSync(with: profileId)
+                updatePeer(endpointId: endpointId, status: .connected)
+            } else {
+                updatePeer(
+                    endpointId: endpointId,
+                    status: .failed("The nearby device could not apply the sync.")
+                )
+            }
+            scheduleNextSync(endpointId: endpointId)
         }
     }
 
@@ -272,7 +312,65 @@ final class NearbyService: NSObject, ObservableObject {
         updatePeer(endpointId: endpointId, status: .connected)
         didEstablishConnection?(profile, localConnection, remoteConnection)
         if let graph = makeSyncGraph?() {
-            send(.syncGraph(graph), to: endpointId)
+            beginSync(
+                graph: graph,
+                endpointId: endpointId,
+                force: session.forceSyncAfterAuthentication
+            )
+        }
+    }
+
+    private func beginSync(graph: NearbySyncGraph, endpointId: EndpointID, force: Bool) {
+        guard var session = sessions[endpointId], session.didFinish,
+              session.pendingSyncId == nil,
+              let profileId = session.remoteProfile?.id,
+              force || shouldAutomaticallySync(with: profileId) else { return }
+        let syncId = UUID()
+        session.pendingSyncId = syncId
+        sessions[endpointId] = session
+        updatePeer(endpointId: endpointId, status: .syncing)
+        send(.syncGraph(id: syncId, graph: graph), to: endpointId)
+    }
+
+    private func shouldAutomaticallySync(with profileId: ProfileID) -> Bool {
+        guard let lastSync = lastSyncDate(for: profileId) else { return true }
+        return Date().timeIntervalSince(lastSync) >= Self.automaticSyncInterval
+    }
+
+    private func scheduleAutomaticConnection(to peer: NearbyPeer) {
+        guard sessions[peer.endpointId] == nil else { return }
+        syncTimers[peer.endpointId]?.invalidate()
+        let elapsed = lastSyncDate(for: peer.profileId).map { Date().timeIntervalSince($0) }
+            ?? Self.automaticSyncInterval
+        let delay = max(0, Self.automaticSyncInterval - elapsed)
+        guard delay > 0 else {
+            connect(to: peer, forceSync: false)
+            return
+        }
+        syncTimers[peer.endpointId] = Timer.scheduledTimer(
+            withTimeInterval: delay,
+            repeats: false
+        ) { [weak self] _ in
+            guard let self, self.peer(peer.endpointId) != nil,
+                  self.sessions[peer.endpointId] == nil else { return }
+            self.connect(to: peer, forceSync: false)
+        }
+    }
+
+    private func recordSuccessfulSync(with profileId: ProfileID) {
+        let date = Date()
+        UserDefaults.standard.set(date, forKey: Self.lastSyncDefaultsPrefix + profileId)
+        lastSyncDates[profileId] = date
+    }
+
+    private func scheduleNextSync(endpointId: EndpointID) {
+        syncTimers[endpointId]?.invalidate()
+        syncTimers[endpointId] = Timer.scheduledTimer(
+            withTimeInterval: Self.automaticSyncInterval,
+            repeats: false
+        ) { [weak self] _ in
+            guard let self, let graph = self.makeSyncGraph?() else { return }
+            self.beginSync(graph: graph, endpointId: endpointId, force: false)
         }
     }
 
@@ -294,6 +392,7 @@ final class NearbyService: NSObject, ObservableObject {
         updatePeer(endpointId: endpointId, status: .failed(message))
         errorMessage = message
         sessions.removeValue(forKey: endpointId)
+        syncTimers.removeValue(forKey: endpointId)?.invalidate()
         connectionManager?.disconnect(from: endpointId)
     }
 }
@@ -315,10 +414,17 @@ extension NearbyService: DiscovererDelegate {
         } else {
             peers.append(found)
         }
+
+        guard isExistingConnection?(announcement.profileId) == true,
+              let currentProfile,
+              currentProfile.id < announcement.profileId
+        else { return }
+        scheduleAutomaticConnection(to: found)
     }
 
     func discoverer(_ discoverer: Discoverer, didLose endpointID: EndpointID) {
         guard sessions[endpointID] == nil else { return }
+        syncTimers.removeValue(forKey: endpointID)?.invalidate()
         peers.removeAll { $0.endpointId == endpointID }
     }
 }
@@ -344,6 +450,12 @@ extension NearbyService: AdvertiserDelegate {
                 username: announcement.username,
                 status: .available
             ))
+        }
+        if isExistingConnection?(announcement.profileId) == true {
+            sessions[endpointID] = Session(expectedProfileId: announcement.profileId)
+            updatePeer(endpointId: endpointID, status: .authenticating)
+            connectionRequestHandler(true)
+            return
         }
         pendingIncomingHandlers[endpointID] = connectionRequestHandler
         incomingRequest = IncomingNearbyRequest(
@@ -414,9 +526,14 @@ extension NearbyService: ConnectionManagerDelegate {
         case .disconnected:
             sessions.removeValue(forKey: endpointID)
             incomingTransfers.removeValue(forKey: endpointID)
-            if peer(endpointID)?.status == .authenticating ||
-                peer(endpointID)?.status == .requesting {
+            syncTimers.removeValue(forKey: endpointID)?.invalidate()
+            if let nearbyPeer = peer(endpointID) {
                 updatePeer(endpointId: endpointID, status: .available)
+                if isExistingConnection?(nearbyPeer.profileId) == true,
+                   let currentProfile,
+                   currentProfile.id < nearbyPeer.profileId {
+                    scheduleAutomaticConnection(to: nearbyPeer)
+                }
             }
         case .connecting:
             updatePeer(endpointId: endpointID, status: .authenticating)
@@ -433,11 +550,13 @@ private extension NearbyService {
 
     struct Session {
         var expectedProfileId: ProfileID?
+        var forceSyncAfterAuthentication = false
         var localChallenge: Data? = nil
         var remoteProfile: Profile? = nil
         var localConnection: ProfileConnection? = nil
         var remoteConnection: ProfileConnection? = nil
         var didFinish = false
+        var pendingSyncId: UUID? = nil
     }
 
     struct TransportPacket: Codable {
@@ -456,8 +575,9 @@ private extension NearbyService {
         case identity(profile: ProfileWire, challenge: Data)
         case proof(signature: Data)
         case connection(ConnectionWire)
-        case syncGraph(NearbySyncGraph)
-        case syncBundle(NearbySyncBundle)
+        case syncGraph(id: UUID, graph: NearbySyncGraph)
+        case syncBundle(id: UUID, bundle: NearbySyncBundle)
+        case syncCompleted(id: UUID, succeeded: Bool)
     }
 
     struct ProfileWire: Codable {
