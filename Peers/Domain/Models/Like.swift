@@ -1,6 +1,6 @@
 import Foundation
 
-struct Like {
+struct Like: Codable {
     let postId: UUID
     let profileId: ProfileID
     let isLiked: Bool

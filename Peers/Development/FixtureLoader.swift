@@ -26,6 +26,7 @@ enum FixtureLoader {
         for person in people {
             try profileRepository.save(person.profile)
             try connectionRepository.save(currentFactory.connection(to: person.profile.id))
+            try connectionRepository.save(person.factory.connection(to: currentFactory.profileId))
         }
 
         var posts: [Post] = []

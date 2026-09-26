@@ -8,6 +8,7 @@ enum DatabaseSchema {
         static let username = SQLite.Expression<String>("username")
         static let name = SQLite.Expression<String>("name")
         static let bio = SQLite.Expression<String>("bio")
+        static let postVisibility = SQLite.Expression<Int64>("postVisibility")
         static let publicKey = SQLite.Expression<Blob>("publicKey")
         static let revision = SQLite.Expression<Int64>("revision")
         static let formatVersion = SQLite.Expression<Int64>("formatVersion")
@@ -76,7 +77,7 @@ enum DatabaseSchema {
 }
 
 final class DatabaseManager {
-    private static let schemaVersion = 2
+    private static let schemaVersion = 3
     let connection: Connection
 
     init() throws {
@@ -111,6 +112,7 @@ final class DatabaseManager {
             table.column(DatabaseSchema.Profiles.username)
             table.column(DatabaseSchema.Profiles.name)
             table.column(DatabaseSchema.Profiles.bio)
+            table.column(DatabaseSchema.Profiles.postVisibility)
             table.column(DatabaseSchema.Profiles.publicKey)
             table.column(DatabaseSchema.Profiles.revision)
             table.column(DatabaseSchema.Profiles.formatVersion)

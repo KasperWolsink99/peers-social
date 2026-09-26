@@ -38,6 +38,7 @@ final class ProfileRepository: ProfileRepositoryProtocol {
             DatabaseSchema.Profiles.username <- profile.username,
             DatabaseSchema.Profiles.name <- profile.name,
             DatabaseSchema.Profiles.bio <- profile.bio,
+            DatabaseSchema.Profiles.postVisibility <- Int64(profile.postVisibility.rawValue),
             DatabaseSchema.Profiles.publicKey <- Blob(bytes: [UInt8](profile.publicKey)),
             DatabaseSchema.Profiles.revision <- Int64(profile.revision),
             DatabaseSchema.Profiles.formatVersion <- Int64(profile.formatVersion),
@@ -63,12 +64,17 @@ final class ProfileRepository: ProfileRepositoryProtocol {
     }
 
     private func profile(from row: Row) throws -> Profile {
+        guard let visibility = PostVisibility(
+            rawValue: Int(row[DatabaseSchema.Profiles.postVisibility])
+        ) else { throw ProfileRepositoryError.invalidVisibility }
+
         return Profile(
             id: row[DatabaseSchema.Profiles.id],
             publicKey: Data(row[DatabaseSchema.Profiles.publicKey].bytes),
             username: row[DatabaseSchema.Profiles.username],
             name: row[DatabaseSchema.Profiles.name],
             bio: row[DatabaseSchema.Profiles.bio],
+            postVisibility: visibility,
             revision: UInt64(row[DatabaseSchema.Profiles.revision]),
             formatVersion: Int(row[DatabaseSchema.Profiles.formatVersion]),
             signature: Data(row[DatabaseSchema.Profiles.signature].bytes)
@@ -78,8 +84,12 @@ final class ProfileRepository: ProfileRepositoryProtocol {
 
 enum ProfileRepositoryError: LocalizedError {
     case invalidIdentifier
+    case invalidVisibility
 
     var errorDescription: String? {
-        "The saved profile has an invalid identifier."
+        switch self {
+        case .invalidIdentifier: "The saved profile has an invalid identifier."
+        case .invalidVisibility: "The saved profile has an invalid visibility setting."
+        }
     }
 }

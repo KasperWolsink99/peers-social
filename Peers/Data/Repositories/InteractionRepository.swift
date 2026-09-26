@@ -7,6 +7,7 @@ protocol InteractionRepositoryProtocol {
     func loadComments() throws -> [Comment]
     func addComment(_ comment: Comment) throws
     func deleteComment(_ tombstone: DeletionTombstone) throws
+    func loadDeletions() throws -> [DeletionTombstone]
 }
 
 final class InteractionRepository: InteractionRepositoryProtocol {
@@ -98,6 +99,21 @@ final class InteractionRepository: InteractionRepositoryProtocol {
                 DatabaseSchema.Comments.authorId == tombstone.authorId
             )
             try database.run(comment.delete())
+        }
+    }
+
+    func loadDeletions() throws -> [DeletionTombstone] {
+        try database.prepare(DatabaseSchema.Deletions.table).map { row in
+            guard let kind = DeletedEntityKind(rawValue: row[DatabaseSchema.Deletions.entityKind]),
+                  let id = UUID(uuidString: row[DatabaseSchema.Deletions.entityId])
+            else { throw InteractionRepositoryError.invalidIdentifier }
+            return DeletionTombstone(
+                entityKind: kind, entityId: id,
+                authorId: row[DatabaseSchema.Deletions.authorId],
+                sequence: UInt64(row[DatabaseSchema.Deletions.sequence]),
+                formatVersion: Int(row[DatabaseSchema.Deletions.formatVersion]),
+                signature: Data(row[DatabaseSchema.Deletions.signature].bytes)
+            )
         }
     }
 }

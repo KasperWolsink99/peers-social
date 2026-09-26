@@ -1,6 +1,6 @@
 import Foundation
 
-struct Comment: Identifiable {
+struct Comment: Identifiable, Codable {
     let id: UUID
     let postId: UUID
     let authorId: ProfileID

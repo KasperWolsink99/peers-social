@@ -19,7 +19,7 @@ final class IdentityService {
 }
 
 struct SigningIdentity {
-    private let privateKey: Curve25519.Signing.PrivateKey
+    fileprivate let privateKey: Curve25519.Signing.PrivateKey
 
     init(privateKey: Curve25519.Signing.PrivateKey) {
         self.privateKey = privateKey

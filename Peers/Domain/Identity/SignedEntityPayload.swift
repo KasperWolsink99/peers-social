@@ -2,10 +2,18 @@ import CryptoKit
 import Foundation
 
 enum SignedEntityPayload {
+    static func nearbyProof(challenge: Data, challengerId: ProfileID,
+                            responderId: ProfileID) -> Data {
+        CanonicalEncoder(domain: "peers:nearby-proof:v1").append(challenge)
+            .append(challengerId).append(responderId).data
+    }
+
     static func profile(id: ProfileID, publicKey: Data, username: String, name: String,
-                        bio: String, revision: UInt64, formatVersion: Int) -> Data {
+                        bio: String, postVisibility: Int, revision: UInt64,
+                        formatVersion: Int) -> Data {
         CanonicalEncoder(domain: "peers:profile:v\(formatVersion)").append(id).append(publicKey)
-            .append(username).append(name).append(bio).append(revision).data
+            .append(username).append(name).append(bio).append(UInt64(postVisibility))
+            .append(revision).data
     }
 
     static func post(id: UUID, posterId: ProfileID, description: String, imageId: UUID,

@@ -2,6 +2,15 @@ import CryptoKit
 import Foundation
 
 enum SignedEntityVerifier {
+    static func verifyNearbyProof(_ signature: Data, challenge: Data,
+                                  challengerId: ProfileID, responder: Profile) -> Bool {
+        verifies(signature, payload: SignedEntityPayload.nearbyProof(
+            challenge: challenge,
+            challengerId: challengerId,
+            responderId: responder.id
+        ), publicKey: responder.publicKey)
+    }
+
     static func verify(_ profile: Profile) -> Bool {
         guard profile.formatVersion == EntityFormat.currentVersion,
               profile.id == SHA256.hash(data: profile.publicKey).hexString,
@@ -9,7 +18,8 @@ enum SignedEntityVerifier {
         else { return false }
         return key.isValidSignature(profile.signature, for: SignedEntityPayload.profile(
             id: profile.id, publicKey: profile.publicKey, username: profile.username,
-            name: profile.name, bio: profile.bio, revision: profile.revision,
+            name: profile.name, bio: profile.bio,
+            postVisibility: profile.postVisibility.rawValue, revision: profile.revision,
             formatVersion: profile.formatVersion
         ))
     }

@@ -20,8 +20,9 @@ struct ContentView: View {
                 }
 
             case .needsProfile(let errorMessage):
-                ProfileCreationView(errorMessage: errorMessage) { username, name, bio in
-                    appState.saveProfile(username: username, name: name, bio: bio)
+                ProfileCreationView(errorMessage: errorMessage) { username, name, bio, visibility in
+                    appState.saveProfile(username: username, name: name, bio: bio,
+                                         postVisibility: visibility)
                 }
 
             case .ready(let profile):

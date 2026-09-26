@@ -1,10 +1,10 @@
 import Foundation
 
-enum DeletedEntityKind: String {
+enum DeletedEntityKind: String, Codable {
     case comment
 }
 
-struct DeletionTombstone {
+struct DeletionTombstone: Codable {
     let entityKind: DeletedEntityKind
     let entityId: UUID
     let authorId: ProfileID

@@ -71,19 +71,28 @@ struct NearbyView: View {
 
     @ViewBuilder
     private func connectedRow(_ peer: NearbyPeer) -> some View {
-        if let profile = appState.profiles[peer.profileId],
-           let currentProfile = appState.currentProfile {
-            NavigationLink {
-                ProfileView(profile: profile, currentProfile: currentProfile,
-                            appState: appState)
-            } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(profile.name).font(.headline)
-                    Text("@\(profile.username)").foregroundStyle(.secondary)
+        HStack {
+            if let profile = appState.profiles[peer.profileId],
+               let currentProfile = appState.currentProfile {
+                NavigationLink {
+                    ProfileView(profile: profile, currentProfile: currentProfile,
+                                appState: appState)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(profile.name).font(.headline)
+                        Text("@\(profile.username)").foregroundStyle(.secondary)
+                    }
                 }
+            } else {
+                Text("@\(peer.username)")
             }
-        } else {
-            Text("@\(peer.username)")
+            Spacer()
+            if peer.status == .requesting || peer.status == .authenticating {
+                ProgressView()
+            } else {
+                Button("Sync") { appState.requestNearbyConnection(to: peer) }
+                    .buttonStyle(.bordered)
+            }
         }
     }
 

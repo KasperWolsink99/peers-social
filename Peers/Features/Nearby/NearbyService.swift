@@ -33,9 +33,13 @@ final class NearbyService: NSObject, ObservableObject {
     @Published private(set) var errorMessage: String?
 
     var didEstablishConnection: ((Profile, ProfileConnection, ProfileConnection) -> Void)?
+    var makeSyncGraph: (() -> NearbySyncGraph?)?
+    var didReceiveSyncGraph: ((NearbySyncGraph) -> Void)?
+    var makeSyncBundle: ((ProfileID) -> NearbySyncBundle?)?
+    var didReceiveSyncBundle: ((NearbySyncBundle) -> Void)?
 
     private static let serviceId = "com.example.peers"
-    private static let protocolVersion = 1
+    private static let protocolVersion = 2
 
     private var currentProfile: Profile?
     private var entityFactory: SignedEntityFactory?
@@ -44,6 +48,7 @@ final class NearbyService: NSObject, ObservableObject {
     private var discoverer: Discoverer?
     private var pendingIncomingHandlers: [EndpointID: (Bool) -> Void] = [:]
     private var sessions: [EndpointID: Session] = [:]
+    private var incomingTransfers: [EndpointID: [UUID: IncomingTransfer]] = [:]
 
     func start(profile: Profile, factory: SignedEntityFactory) {
         stop()
@@ -93,12 +98,17 @@ final class NearbyService: NSObject, ObservableObject {
         errorMessage = nil
         pendingIncomingHandlers.removeAll()
         sessions.removeAll()
+        incomingTransfers.removeAll()
         advertiser = nil
         discoverer = nil
         connectionManager = nil
     }
 
     func requestConnection(to peer: NearbyPeer) {
+        if sessions[peer.endpointId]?.didFinish == true, let graph = makeSyncGraph?() {
+            send(.syncGraph(graph), to: peer.endpointId)
+            return
+        }
         guard let currentProfile,
               peer.profileId != currentProfile.id,
               let context = try? JSONEncoder().encode(Announcement(
@@ -128,12 +138,31 @@ final class NearbyService: NSObject, ObservableObject {
         handler(accept)
     }
 
+    func syncConnectedPeers() {
+        guard let graph = makeSyncGraph?() else { return }
+        for (endpointId, session) in sessions where session.didFinish {
+            send(.syncGraph(graph), to: endpointId)
+        }
+    }
+
     private func send(_ message: WireMessage, to endpointId: EndpointID) {
         do {
             let data = try JSONEncoder().encode(message)
-            connectionManager?.send(data, to: [endpointId]) { [weak self] error in
-                guard let error else { return }
-                self?.fail(endpointId: endpointId, message: error.localizedDescription)
+            let transferId = UUID()
+            let chunkSize = 20_000
+            let chunkCount = max(1, Int(ceil(Double(data.count) / Double(chunkSize))))
+            for index in 0..<chunkCount {
+                let start = index * chunkSize
+                let end = min(start + chunkSize, data.count)
+                let packet = TransportPacket(
+                    transferId: transferId, index: index, count: chunkCount,
+                    data: data.subdata(in: start..<end)
+                )
+                let encodedPacket = try JSONEncoder().encode(packet)
+                connectionManager?.send(encodedPacket, to: [endpointId]) { [weak self] error in
+                    guard let error else { return }
+                    self?.fail(endpointId: endpointId, message: error.localizedDescription)
+                }
             }
         } catch {
             fail(endpointId: endpointId, message: error.localizedDescription)
@@ -216,6 +245,17 @@ final class NearbyService: NSObject, ObservableObject {
             session.remoteConnection = connection
             sessions[endpointId] = session
             finishIfReady(endpointId: endpointId)
+
+        case let .syncGraph(graph):
+            guard session.didFinish, let remoteProfile = session.remoteProfile else { return }
+            didReceiveSyncGraph?(graph)
+            if let bundle = makeSyncBundle?(remoteProfile.id) {
+                send(.syncBundle(bundle), to: endpointId)
+            }
+
+        case let .syncBundle(bundle):
+            guard session.didFinish else { return }
+            didReceiveSyncBundle?(bundle)
         }
     }
 
@@ -231,6 +271,9 @@ final class NearbyService: NSObject, ObservableObject {
         sessions[endpointId] = session
         updatePeer(endpointId: endpointId, status: .connected)
         didEstablishConnection?(profile, localConnection, remoteConnection)
+        if let graph = makeSyncGraph?() {
+            send(.syncGraph(graph), to: endpointId)
+        }
     }
 
     private func randomChallenge() -> Data {
@@ -321,7 +364,27 @@ extension NearbyService: ConnectionManagerDelegate {
 
     func connectionManager(_ connectionManager: ConnectionManager, didReceive data: Data,
                            withID payloadID: PayloadID, from endpointID: EndpointID) {
-        guard let message = try? JSONDecoder().decode(WireMessage.self, from: data) else {
+        guard let packet = try? JSONDecoder().decode(TransportPacket.self, from: data),
+              packet.index >= 0, packet.index < packet.count,
+              packet.count > 0, packet.count <= 10_000, packet.data.count <= 20_000 else {
+            fail(endpointId: endpointID, message: "A nearby device sent an invalid message.")
+            return
+        }
+        var transfer = incomingTransfers[endpointID]?[packet.transferId]
+            ?? IncomingTransfer(count: packet.count)
+        guard transfer.count == packet.count else {
+            fail(endpointId: endpointID, message: "A nearby transfer was inconsistent.")
+            return
+        }
+        transfer.chunks[packet.index] = packet.data
+        incomingTransfers[endpointID, default: [:]][packet.transferId] = transfer
+        guard transfer.chunks.count == transfer.count else { return }
+
+        incomingTransfers[endpointID]?[packet.transferId] = nil
+        let complete = (0..<transfer.count).reduce(into: Data()) { result, index in
+            if let chunk = transfer.chunks[index] { result.append(chunk) }
+        }
+        guard let message = try? JSONDecoder().decode(WireMessage.self, from: complete) else {
             fail(endpointId: endpointID, message: "A nearby device sent an invalid message.")
             return
         }
@@ -350,6 +413,7 @@ extension NearbyService: ConnectionManagerDelegate {
             fail(endpointId: endpointID, message: "The connection request was declined.")
         case .disconnected:
             sessions.removeValue(forKey: endpointID)
+            incomingTransfers.removeValue(forKey: endpointID)
             if peer(endpointID)?.status == .authenticating ||
                 peer(endpointID)?.status == .requesting {
                 updatePeer(endpointId: endpointID, status: .available)
@@ -376,10 +440,24 @@ private extension NearbyService {
         var didFinish = false
     }
 
+    struct TransportPacket: Codable {
+        let transferId: UUID
+        let index: Int
+        let count: Int
+        let data: Data
+    }
+
+    struct IncomingTransfer {
+        let count: Int
+        var chunks: [Int: Data] = [:]
+    }
+
     enum WireMessage: Codable {
         case identity(profile: ProfileWire, challenge: Data)
         case proof(signature: Data)
         case connection(ConnectionWire)
+        case syncGraph(NearbySyncGraph)
+        case syncBundle(NearbySyncBundle)
     }
 
     struct ProfileWire: Codable {
@@ -388,6 +466,7 @@ private extension NearbyService {
         let username: String
         let name: String
         let bio: String
+        let postVisibility: Int
         let revision: UInt64
         let formatVersion: Int
         let signature: Data
@@ -398,14 +477,17 @@ private extension NearbyService {
             username = profile.username
             name = profile.name
             bio = profile.bio
+            postVisibility = profile.postVisibility.rawValue
             revision = profile.revision
             formatVersion = profile.formatVersion
             signature = profile.signature
         }
 
         var profile: Profile? {
-            Profile(id: id, publicKey: publicKey, username: username, name: name, bio: bio,
-                    revision: revision, formatVersion: formatVersion, signature: signature)
+            guard let visibility = PostVisibility(rawValue: postVisibility) else { return nil }
+            return Profile(id: id, publicKey: publicKey, username: username, name: name, bio: bio,
+                           postVisibility: visibility, revision: revision,
+                           formatVersion: formatVersion, signature: signature)
         }
     }
 

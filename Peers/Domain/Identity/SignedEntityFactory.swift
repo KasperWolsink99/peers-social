@@ -6,14 +6,28 @@ final class SignedEntityFactory {
 
     init(identity: SigningIdentity) { self.identity = identity }
 
-    func profile(username: String, name: String, bio: String, revision: UInt64 = 1) throws -> Profile {
+    var profileId: ProfileID { identity.profileId }
+
+    func nearbyProof(for challenge: Data, challengerId: ProfileID) throws -> Data {
+        try identity.sign(SignedEntityPayload.nearbyProof(
+            challenge: challenge,
+            challengerId: challengerId,
+            responderId: identity.profileId
+        ))
+    }
+
+    func profile(username: String, name: String, bio: String,
+                 postVisibility: PostVisibility = .friends,
+                 revision: UInt64 = 1) throws -> Profile {
         let version = EntityFormat.currentVersion
         let signature = try identity.sign(SignedEntityPayload.profile(
             id: identity.profileId, publicKey: identity.publicKey, username: username, name: name,
-            bio: bio, revision: revision, formatVersion: version
+            bio: bio, postVisibility: postVisibility.rawValue,
+            revision: revision, formatVersion: version
         ))
         return Profile(id: identity.profileId, publicKey: identity.publicKey, username: username,
-                       name: name, bio: bio, revision: revision, formatVersion: version,
+                       name: name, bio: bio, postVisibility: postVisibility,
+                       revision: revision, formatVersion: version,
                        signature: signature)
     }
 

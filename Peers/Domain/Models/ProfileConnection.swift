@@ -1,6 +1,6 @@
 import Foundation
 
-struct ProfileConnection {
+struct ProfileConnection: Codable {
     let profileId: ProfileID
     let connectedProfileId: ProfileID
     let isConnected: Bool

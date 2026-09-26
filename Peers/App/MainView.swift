@@ -11,6 +11,11 @@ struct MainView: View {
                     Label("Feed", systemImage: "house.fill")
                 }
 
+            NearbyView(appState: appState, nearbyService: appState.nearbyService)
+                .tabItem {
+                    Label("Nearby", systemImage: "dot.radiowaves.left.and.right")
+                }
+
             NavigationStack {
                 ProfileView(
                     profile: profile,

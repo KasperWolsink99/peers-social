@@ -2,11 +2,12 @@ import SwiftUI
 
 struct ProfileCreationView: View {
     let errorMessage: String?
-    let onSave: (_ username: String, _ name: String, _ bio: String) -> Void
+    let onSave: (_ username: String, _ name: String, _ bio: String, _ visibility: PostVisibility) -> Void
 
     @State private var username = ""
     @State private var name = ""
     @State private var bio = ""
+    @State private var visibility: PostVisibility = .friends
 
     private var canSave: Bool {
         !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -46,6 +47,13 @@ struct ProfileCreationView: View {
                                 TextField("A little about you", text: $bio, axis: .vertical)
                                     .lineLimit(3...5)
                             }
+                            PeersField(title: "Who can see your posts", icon: "person.3.fill") {
+                                Picker("Post visibility", selection: $visibility) {
+                                    ForEach(PostVisibility.allCases) { option in
+                                        Text(option.title).tag(option)
+                                    }
+                                }
+                            }
                         }
 
                         if let errorMessage {
@@ -58,7 +66,7 @@ struct ProfileCreationView: View {
                         }
 
                         Button("Create my profile") {
-                            onSave(username, name, bio)
+                            onSave(username, name, bio, visibility)
                         }
                         .buttonStyle(PeersPrimaryButtonStyle())
                         .disabled(!canSave)

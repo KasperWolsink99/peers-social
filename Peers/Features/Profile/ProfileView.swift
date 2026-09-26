@@ -16,6 +16,10 @@ struct ProfileView: View {
         profile.id == currentProfile.id
     }
 
+    private var postsAreAvailable: Bool {
+        isCurrentProfile || appState.canViewPosts(from: profile)
+    }
+
     var body: some View {
         ZStack {
             PeersBackground()
@@ -27,7 +31,9 @@ struct ProfileView: View {
                     Divider()
                         .padding(.horizontal, 20)
 
-                    if posts.isEmpty {
+                    if !postsAreAvailable {
+                        unavailableState
+                    } else if posts.isEmpty {
                         emptyState
                     } else {
                         LazyVGrid(columns: columns, spacing: 2) {
@@ -61,6 +67,24 @@ struct ProfileView: View {
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             if isCurrentProfile {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Menu {
+                        ForEach(PostVisibility.allCases) { visibility in
+                            Button {
+                                appState.updatePostVisibility(visibility)
+                            } label: {
+                                if profile.postVisibility == visibility {
+                                    Label(visibility.title, systemImage: "checkmark")
+                                } else {
+                                    Text(visibility.title)
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "person.3")
+                    }
+                    .accessibilityLabel("Post visibility")
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         presentPostCreator()
@@ -163,6 +187,21 @@ struct ProfileView: View {
                 .buttonStyle(PeersPrimaryButtonStyle())
                 .padding(.top, 6)
             }
+        }
+        .padding(28)
+    }
+
+    private var unavailableState: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "person.crop.circle.badge.questionmark")
+                .font(.system(size: 36))
+                .foregroundStyle(PeersTheme.accent)
+            Text("Posts unavailable")
+                .font(.title3.bold())
+            Text("@\(profile.username) is outside your network. Their profile is available, but their posts are not shared with you.")
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
         }
         .padding(28)
     }

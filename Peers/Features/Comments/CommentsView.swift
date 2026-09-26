@@ -29,10 +29,16 @@ struct CommentsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List(comments) { comment in
-                        CommentRow(
-                            comment: comment,
-                            profile: appState.profiles[comment.authorId]
-                        )
+                        if let profile = appState.profiles[comment.authorId] {
+                            NavigationLink {
+                                ProfileView(profile: profile, currentProfile: currentProfile,
+                                            appState: appState)
+                            } label: {
+                                CommentRow(comment: comment, profile: profile)
+                            }
+                        } else {
+                            CommentRow(comment: comment, profile: nil)
+                        }
                         .swipeActions {
                             if comment.authorId == currentProfile.id {
                                 Button("Delete", role: .destructive) {

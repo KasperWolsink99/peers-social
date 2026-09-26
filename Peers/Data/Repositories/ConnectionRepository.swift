@@ -2,6 +2,7 @@ import Foundation
 import SQLite
 
 protocol ConnectionRepositoryProtocol {
+    func loadConnections() throws -> [ProfileConnection]
     func loadConnections(profileId: ProfileID) throws -> [ProfileConnection]
     func save(_ connection: ProfileConnection) throws
 }
@@ -13,22 +14,28 @@ final class ConnectionRepository: ConnectionRepositoryProtocol {
         self.database = database
     }
 
+    func loadConnections() throws -> [ProfileConnection] {
+        try database.prepare(DatabaseSchema.Connections.table).map(connection(from:))
+    }
+
     func loadConnections(profileId: ProfileID) throws -> [ProfileConnection] {
         let query = DatabaseSchema.Connections.table.filter(
             DatabaseSchema.Connections.profileId == profileId &&
             DatabaseSchema.Connections.isConnected == true
         )
 
-        return try database.prepare(query).map { row in
-            return ProfileConnection(
+        return try database.prepare(query).map(connection(from:))
+    }
+
+    private func connection(from row: Row) -> ProfileConnection {
+        ProfileConnection(
                 profileId: row[DatabaseSchema.Connections.profileId],
                 connectedProfileId: row[DatabaseSchema.Connections.connectedProfileId],
                 isConnected: row[DatabaseSchema.Connections.isConnected],
                 sequence: UInt64(row[DatabaseSchema.Connections.sequence]),
                 formatVersion: Int(row[DatabaseSchema.Connections.formatVersion]),
                 signature: Data(row[DatabaseSchema.Connections.signature].bytes)
-            )
-        }
+        )
     }
 
     func save(_ connection: ProfileConnection) throws {

@@ -1,6 +1,6 @@
 import Foundation
 
-struct Post {
+struct Post: Codable {
     let id: UUID
     let posterId: ProfileID
     let description: String
