@@ -1,5 +1,5 @@
 {
-  "originHash" : "18580a92e1d033beb2e2533d13ea7f4a8d1b47e959f0bee67001e0ecccb91ffd",
+  "originHash" : "9655240fcec53a40b68f9416029c3a899443706e378a2292202e23ecd43e0800",
   "pins" : [
     {
       "identity" : "abseil-cpp-swiftpm",
@@ -20,12 +20,39 @@
       }
     },
     {
+      "identity" : "csqlite",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/stephencelis/CSQLite",
+      "state" : {
+        "revision" : "8ad83035460a3d1029a2c5a0cca4f980297a9ca2",
+        "version" : "3.53.3"
+      }
+    },
+    {
       "identity" : "nearby",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/google/nearby.git",
       "state" : {
         "branch" : "main",
         "revision" : "6e603af6c6fc29c296edf5c680608d0a04030b9f"
+      }
+    },
+    {
+      "identity" : "sqlcipher.swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/sqlcipher/SQLCipher.swift",
+      "state" : {
+        "revision" : "39f212458aeb88e33bdac2200a793a3f0d55d32b",
+        "version" : "4.19.0"
+      }
+    },
+    {
+      "identity" : "sqlite.swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/stephencelis/SQLite.swift.git",
+      "state" : {
+        "revision" : "964c300fb0736699ce945c9edb56ecd62eba27a3",
+        "version" : "0.16.0"
       }
     }
   ],
