@@ -17,6 +17,13 @@ enum DatabaseSchema {
         static let description = SQLite.Expression<String>("description")
         static let imageId = SQLite.Expression<String>("imageId")
     }
+
+    enum AppState {
+        static let table = Table("appState")
+        static let key = SQLite.Expression<String>("key")
+        static let value = SQLite.Expression<String>("value")
+        static let currentProfileIdKey = "currentProfileId"
+    }
 }
 
 final class DatabaseManager {
@@ -55,6 +62,11 @@ final class DatabaseManager {
             table.column(DatabaseSchema.Posts.posterId)
             table.column(DatabaseSchema.Posts.description)
             table.column(DatabaseSchema.Posts.imageId)
+        })
+
+        try connection.run(DatabaseSchema.AppState.table.create(ifNotExists: true) { table in
+            table.column(DatabaseSchema.AppState.key, primaryKey: true)
+            table.column(DatabaseSchema.AppState.value)
         })
     }
 }

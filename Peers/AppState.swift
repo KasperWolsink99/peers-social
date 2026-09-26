@@ -12,6 +12,7 @@ enum ProfileState {
 final class AppState: ObservableObject {
     @Published private(set) var profileState: ProfileState = .loading
     @Published private(set) var posts: [Post] = []
+    @Published private(set) var profiles: [UUID: Profile] = [:]
     @Published private(set) var postImages: [UUID: Data] = [:]
     @Published private(set) var postErrorMessage: String?
 
@@ -35,8 +36,9 @@ final class AppState: ObservableObject {
         )
 
         do {
-            try profileRepository.save(profile)
+            try profileRepository.saveCurrent(profile)
             profileState = .ready(profile)
+            loadProfiles()
             loadPosts()
         } catch {
             profileState = .needsProfile(errorMessage: error.localizedDescription)
@@ -85,6 +87,26 @@ final class AppState: ObservableObject {
         postErrorMessage = nil
     }
 
+#if DEBUG
+    func loadSampleData() {
+        guard let profileRepository, let postRepository else {
+            postErrorMessage = "The database is unavailable."
+            return
+        }
+
+        do {
+            try FixtureLoader.load(
+                profileRepository: profileRepository,
+                postRepository: postRepository
+            )
+            loadProfiles()
+            loadPosts()
+        } catch {
+            postErrorMessage = error.localizedDescription
+        }
+    }
+#endif
+
     private func bootstrapDatabase() {
         do {
             let databaseManager = try DatabaseManager()
@@ -107,14 +129,25 @@ final class AppState: ObservableObject {
         profileState = .loading
 
         do {
-            if let profile = try profileRepository.loadProfile() {
+            if let profile = try profileRepository.loadCurrentProfile() {
                 profileState = .ready(profile)
+                loadProfiles()
                 loadPosts()
             } else {
                 profileState = .needsProfile()
             }
         } catch {
             profileState = .failed(error.localizedDescription)
+        }
+    }
+
+    private func loadProfiles() {
+        guard let profileRepository else { return }
+
+        do {
+            profiles = Dictionary(uniqueKeysWithValues: try profileRepository.loadProfiles().map { ($0.id, $0) })
+        } catch {
+            postErrorMessage = error.localizedDescription
         }
     }
 

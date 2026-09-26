@@ -60,7 +60,7 @@ struct MainView: View {
                                 PostCard(
                                     post: post,
                                     imageData: appState.postImages[post.imageId],
-                                    profile: post.posterId == profile.id ? profile : nil
+                                    profile: appState.profiles[post.posterId]
                                 )
                             }
                         }
@@ -74,6 +74,20 @@ struct MainView: View {
             .navigationTitle("Peers")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
+#if DEBUG
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Menu {
+                        Button {
+                            appState.loadSampleData()
+                        } label: {
+                            Label("Load sample posts", systemImage: "person.3.fill")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("Development options")
+                }
+#endif
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         appState.clearPostError()
