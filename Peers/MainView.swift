@@ -157,11 +157,13 @@ private struct PostCard: View {
             .padding(16)
 
             if let imageData, let image = UIImage(data: imageData) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity)
-                    .aspectRatio(4.0 / 3.0, contentMode: .fill)
+                Color.clear
+                    .aspectRatio(4.0 / 3.0, contentMode: .fit)
+                    .overlay {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    }
                     .clipped()
             } else {
                 ZStack {
@@ -180,6 +182,7 @@ private struct PostCard: View {
                     .padding(16)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(PeersTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(PeersTheme.border))
