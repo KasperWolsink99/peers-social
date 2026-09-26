@@ -9,6 +9,14 @@ enum DatabaseSchema {
         static let name = SQLite.Expression<String>("name")
         static let bio = SQLite.Expression<String>("bio")
     }
+
+    enum Posts {
+        static let table = Table("posts")
+        static let id = SQLite.Expression<String>("id")
+        static let posterId = SQLite.Expression<String>("posterId")
+        static let description = SQLite.Expression<String>("description")
+        static let imageId = SQLite.Expression<String>("imageId")
+    }
 }
 
 final class DatabaseManager {
@@ -40,6 +48,13 @@ final class DatabaseManager {
             table.column(DatabaseSchema.Profiles.username)
             table.column(DatabaseSchema.Profiles.name)
             table.column(DatabaseSchema.Profiles.bio)
+        })
+
+        try connection.run(DatabaseSchema.Posts.table.create(ifNotExists: true) { table in
+            table.column(DatabaseSchema.Posts.id, primaryKey: true)
+            table.column(DatabaseSchema.Posts.posterId)
+            table.column(DatabaseSchema.Posts.description)
+            table.column(DatabaseSchema.Posts.imageId)
         })
     }
 }

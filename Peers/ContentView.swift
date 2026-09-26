@@ -14,7 +14,7 @@ struct ContentView: View {
             }
 
         case .ready(let profile):
-            MainView(profile: profile)
+            MainView(appState: appState, profile: profile)
 
         case .failed(let message):
             VStack(spacing: 16) {
