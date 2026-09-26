@@ -17,14 +17,14 @@ final class PostRepository: PostRepositoryProtocol {
     }
 
     func loadPosts() throws -> [Post] {
-        try loadPosts(query: DatabaseSchema.Posts.table.order(Expression<Int64>("rowid").desc))
+        try loadPosts(query: DatabaseSchema.Posts.table.order(DatabaseSchema.Posts.createdAt.desc))
     }
 
     func loadPosts(for profileIds: Set<ProfileID>) throws -> [Post] {
         let identifiers = Array(profileIds)
         let query = DatabaseSchema.Posts.table
             .filter(identifiers.contains(DatabaseSchema.Posts.posterId))
-            .order(Expression<Int64>("rowid").desc)
+            .order(DatabaseSchema.Posts.createdAt.desc)
 
         return try loadPosts(query: query)
     }

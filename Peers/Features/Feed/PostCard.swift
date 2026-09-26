@@ -16,7 +16,6 @@ struct PostCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             postAuthor
-                .padding(16)
 
             if let imageData, let image = UIImage(data: imageData) {
                 Color.clear
@@ -127,11 +126,13 @@ struct PostCard: View {
                 )
             } label: {
                 authorLabel
+                    .padding(16)
             }
             .buttonStyle(.plain)
             .accessibilityHint("Opens profile")
         } else {
             authorLabel
+                .padding(16)
         }
     }
 
@@ -150,6 +151,7 @@ struct PostCard: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .foregroundStyle(.primary)
         .contentShape(Rectangle())
     }

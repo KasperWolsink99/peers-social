@@ -270,25 +270,42 @@ final class NearbyService: NSObject, ObservableObject {
 
         case let .syncGraph(syncId, graph):
             guard session.didFinish, let remoteProfile = session.remoteProfile else { return }
+            session.incomingSyncIds.insert(syncId)
+            sessions[endpointId] = session
             didReceiveSyncGraph?(graph)
             if let bundle = makeSyncBundle?(remoteProfile.id) {
                 send(.syncBundle(id: syncId, bundle: bundle), to: endpointId)
             }
 
         case let .syncBundle(syncId, bundle):
-            guard session.didFinish else { return }
-            let succeeded = didReceiveSyncBundle?(bundle) == true
-            send(.syncCompleted(id: syncId, succeeded: succeeded), to: endpointId)
-
-        case let .syncCompleted(syncId, succeeded):
             guard session.didFinish,
                   session.pendingSyncId == syncId,
                   let profileId = session.remoteProfile?.id else { return }
+            let succeeded = didReceiveSyncBundle?(bundle) == true
             session.pendingSyncId = nil
             sessions[endpointId] = session
             if succeeded {
                 recordSuccessfulSync(with: profileId)
                 updatePeer(endpointId: endpointId, status: .connected)
+            } else {
+                updatePeer(
+                    endpointId: endpointId,
+                    status: .failed("The sync data from the nearby device could not be applied.")
+                )
+            }
+            send(.syncCompleted(id: syncId, succeeded: succeeded), to: endpointId)
+            scheduleNextSync(endpointId: endpointId)
+
+        case let .syncCompleted(syncId, succeeded):
+            guard session.didFinish,
+                  session.incomingSyncIds.remove(syncId) != nil,
+                  let profileId = session.remoteProfile?.id else { return }
+            sessions[endpointId] = session
+            if succeeded {
+                recordSuccessfulSync(with: profileId)
+                if session.pendingSyncId == nil {
+                    updatePeer(endpointId: endpointId, status: .connected)
+                }
             } else {
                 updatePeer(
                     endpointId: endpointId,
@@ -557,6 +574,7 @@ private extension NearbyService {
         var remoteConnection: ProfileConnection? = nil
         var didFinish = false
         var pendingSyncId: UUID? = nil
+        var incomingSyncIds: Set<UUID> = []
     }
 
     struct TransportPacket: Codable {
