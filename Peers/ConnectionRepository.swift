@@ -2,7 +2,7 @@ import Foundation
 import SQLite
 
 protocol ConnectionRepositoryProtocol {
-    func loadConnections(profileId: UUID) throws -> [ProfileConnection]
+    func loadConnections(profileId: ProfileID) throws -> [ProfileConnection]
     func save(_ connection: ProfileConnection) throws
 }
 
@@ -13,33 +13,33 @@ final class ConnectionRepository: ConnectionRepositoryProtocol {
         self.database = database
     }
 
-    func loadConnections(profileId: UUID) throws -> [ProfileConnection] {
+    func loadConnections(profileId: ProfileID) throws -> [ProfileConnection] {
         let query = DatabaseSchema.Connections.table.filter(
-            DatabaseSchema.Connections.profileId == profileId.uuidString
+            DatabaseSchema.Connections.profileId == profileId &&
+            DatabaseSchema.Connections.isConnected == true
         )
 
         return try database.prepare(query).map { row in
-            guard
-                let profileId = UUID(uuidString: row[DatabaseSchema.Connections.profileId]),
-                let connectedProfileId = UUID(
-                    uuidString: row[DatabaseSchema.Connections.connectedProfileId]
-                )
-            else {
-                throw ConnectionRepositoryError.invalidIdentifier
-            }
-
             return ProfileConnection(
-                profileId: profileId,
-                connectedProfileId: connectedProfileId
+                profileId: row[DatabaseSchema.Connections.profileId],
+                connectedProfileId: row[DatabaseSchema.Connections.connectedProfileId],
+                isConnected: row[DatabaseSchema.Connections.isConnected],
+                sequence: UInt64(row[DatabaseSchema.Connections.sequence]),
+                formatVersion: Int(row[DatabaseSchema.Connections.formatVersion]),
+                signature: Data(row[DatabaseSchema.Connections.signature].bytes)
             )
         }
     }
 
     func save(_ connection: ProfileConnection) throws {
         try database.run(DatabaseSchema.Connections.table.insert(
-            or: .ignore,
-            DatabaseSchema.Connections.profileId <- connection.profileId.uuidString,
-            DatabaseSchema.Connections.connectedProfileId <- connection.connectedProfileId.uuidString
+            or: .replace,
+            DatabaseSchema.Connections.profileId <- connection.profileId,
+            DatabaseSchema.Connections.connectedProfileId <- connection.connectedProfileId,
+            DatabaseSchema.Connections.isConnected <- connection.isConnected,
+            DatabaseSchema.Connections.sequence <- Int64(connection.sequence),
+            DatabaseSchema.Connections.formatVersion <- Int64(connection.formatVersion),
+            DatabaseSchema.Connections.signature <- Blob(bytes: [UInt8](connection.signature))
         ))
     }
 }

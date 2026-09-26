@@ -3,10 +3,10 @@ import SQLite
 
 protocol InteractionRepositoryProtocol {
     func loadLikes() throws -> [Like]
-    func setLiked(_ liked: Bool, postId: UUID, profileId: UUID) throws
+    func save(_ like: Like) throws
     func loadComments() throws -> [Comment]
     func addComment(_ comment: Comment) throws
-    func deleteComment(id: UUID, authorId: UUID) throws
+    func deleteComment(_ tombstone: DeletionTombstone) throws
 }
 
 final class InteractionRepository: InteractionRepositoryProtocol {
@@ -19,30 +19,31 @@ final class InteractionRepository: InteractionRepositoryProtocol {
     func loadLikes() throws -> [Like] {
         try database.prepare(DatabaseSchema.Likes.table).map { row in
             guard
-                let postId = UUID(uuidString: row[DatabaseSchema.Likes.postId]),
-                let profileId = UUID(uuidString: row[DatabaseSchema.Likes.profileId])
+                let postId = UUID(uuidString: row[DatabaseSchema.Likes.postId])
             else {
                 throw InteractionRepositoryError.invalidIdentifier
             }
-            return Like(postId: postId, profileId: profileId)
+            return Like(
+                postId: postId,
+                profileId: row[DatabaseSchema.Likes.profileId],
+                isLiked: row[DatabaseSchema.Likes.isLiked],
+                sequence: UInt64(row[DatabaseSchema.Likes.sequence]),
+                formatVersion: Int(row[DatabaseSchema.Likes.formatVersion]),
+                signature: Data(row[DatabaseSchema.Likes.signature].bytes)
+            )
         }
     }
 
-    func setLiked(_ liked: Bool, postId: UUID, profileId: UUID) throws {
-        let like = DatabaseSchema.Likes.table.filter(
-            DatabaseSchema.Likes.postId == postId.uuidString &&
-            DatabaseSchema.Likes.profileId == profileId.uuidString
-        )
-
-        if liked {
-            try database.run(DatabaseSchema.Likes.table.insert(
-                or: .ignore,
-                DatabaseSchema.Likes.postId <- postId.uuidString,
-                DatabaseSchema.Likes.profileId <- profileId.uuidString
-            ))
-        } else {
-            try database.run(like.delete())
-        }
+    func save(_ like: Like) throws {
+        try database.run(DatabaseSchema.Likes.table.insert(
+            or: .replace,
+            DatabaseSchema.Likes.postId <- like.postId.uuidString,
+            DatabaseSchema.Likes.profileId <- like.profileId,
+            DatabaseSchema.Likes.isLiked <- like.isLiked,
+            DatabaseSchema.Likes.sequence <- Int64(like.sequence),
+            DatabaseSchema.Likes.formatVersion <- Int64(like.formatVersion),
+            DatabaseSchema.Likes.signature <- Blob(bytes: [UInt8](like.signature))
+        ))
     }
 
     func loadComments() throws -> [Comment] {
@@ -51,8 +52,7 @@ final class InteractionRepository: InteractionRepositoryProtocol {
         ).map { row in
             guard
                 let id = UUID(uuidString: row[DatabaseSchema.Comments.id]),
-                let postId = UUID(uuidString: row[DatabaseSchema.Comments.postId]),
-                let authorId = UUID(uuidString: row[DatabaseSchema.Comments.authorId])
+                let postId = UUID(uuidString: row[DatabaseSchema.Comments.postId])
             else {
                 throw InteractionRepositoryError.invalidIdentifier
             }
@@ -60,9 +60,11 @@ final class InteractionRepository: InteractionRepositoryProtocol {
             return Comment(
                 id: id,
                 postId: postId,
-                authorId: authorId,
+                authorId: row[DatabaseSchema.Comments.authorId],
                 body: row[DatabaseSchema.Comments.body],
-                createdAt: Date(timeIntervalSince1970: row[DatabaseSchema.Comments.createdAt])
+                createdAt: Date(timeIntervalSince1970: row[DatabaseSchema.Comments.createdAt]),
+                formatVersion: Int(row[DatabaseSchema.Comments.formatVersion]),
+                signature: Data(row[DatabaseSchema.Comments.signature].bytes)
             )
         }
     }
@@ -72,18 +74,31 @@ final class InteractionRepository: InteractionRepositoryProtocol {
             or: .replace,
             DatabaseSchema.Comments.id <- comment.id.uuidString,
             DatabaseSchema.Comments.postId <- comment.postId.uuidString,
-            DatabaseSchema.Comments.authorId <- comment.authorId.uuidString,
+            DatabaseSchema.Comments.authorId <- comment.authorId,
             DatabaseSchema.Comments.body <- comment.body,
-            DatabaseSchema.Comments.createdAt <- comment.createdAt.timeIntervalSince1970
+            DatabaseSchema.Comments.createdAt <- comment.createdAt.timeIntervalSince1970,
+            DatabaseSchema.Comments.formatVersion <- Int64(comment.formatVersion),
+            DatabaseSchema.Comments.signature <- Blob(bytes: [UInt8](comment.signature))
         ))
     }
 
-    func deleteComment(id: UUID, authorId: UUID) throws {
-        let comment = DatabaseSchema.Comments.table.filter(
-            DatabaseSchema.Comments.id == id.uuidString &&
-            DatabaseSchema.Comments.authorId == authorId.uuidString
-        )
-        try database.run(comment.delete())
+    func deleteComment(_ tombstone: DeletionTombstone) throws {
+        try database.transaction {
+            try database.run(DatabaseSchema.Deletions.table.insert(
+                or: .replace,
+                DatabaseSchema.Deletions.entityKind <- tombstone.entityKind.rawValue,
+                DatabaseSchema.Deletions.entityId <- tombstone.entityId.uuidString,
+                DatabaseSchema.Deletions.authorId <- tombstone.authorId,
+                DatabaseSchema.Deletions.sequence <- Int64(tombstone.sequence),
+                DatabaseSchema.Deletions.formatVersion <- Int64(tombstone.formatVersion),
+                DatabaseSchema.Deletions.signature <- Blob(bytes: [UInt8](tombstone.signature))
+            ))
+            let comment = DatabaseSchema.Comments.table.filter(
+                DatabaseSchema.Comments.id == tombstone.entityId.uuidString &&
+                DatabaseSchema.Comments.authorId == tombstone.authorId
+            )
+            try database.run(comment.delete())
+        }
     }
 }
 

@@ -12,7 +12,7 @@ enum ProfileState {
 final class AppState: ObservableObject {
     @Published private(set) var profileState: ProfileState = .loading
     @Published private(set) var posts: [Post] = []
-    @Published private(set) var profiles: [UUID: Profile] = [:]
+    @Published private(set) var profiles: [ProfileID: Profile] = [:]
     @Published private(set) var postImages: [UUID: Data] = [:]
     @Published private(set) var likeCounts: [UUID: Int] = [:]
     @Published private(set) var likedPostIds: Set<UUID> = []
@@ -24,6 +24,9 @@ final class AppState: ObservableObject {
     private var postRepository: PostRepositoryProtocol?
     private var interactionRepository: InteractionRepositoryProtocol?
     private var connectionRepository: ConnectionRepositoryProtocol?
+    private let identityService = IdentityService()
+    private var entityFactory: SignedEntityFactory?
+    private var likeSequences: [UUID: UInt64] = [:]
 
     init() {
         bootstrapDatabase()
@@ -35,14 +38,16 @@ final class AppState: ObservableObject {
             return
         }
 
-        let profile = Profile(
-            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
-            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            bio: bio.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
-
         do {
+            let identity = try identityService.loadIdentity() ?? identityService.createIdentity()
+            let factory = SignedEntityFactory(identity: identity)
+            let profile = try factory.profile(
+                username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                bio: bio.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
             try profileRepository.saveCurrent(profile)
+            entityFactory = factory
             profileState = .ready(profile)
             loadProfiles()
             loadPosts()
@@ -60,19 +65,18 @@ final class AppState: ObservableObject {
     }
 
     @discardableResult
-    func savePost(description: String, imageData: Data, posterId: UUID) -> Bool {
-        guard let postRepository else {
-            postErrorMessage = "The database is unavailable."
+    func savePost(description: String, imageData: Data, posterId: ProfileID) -> Bool {
+        guard let postRepository, let entityFactory else {
+            postErrorMessage = "The database or signing key is unavailable."
             return false
         }
 
-        let post = Post(
-            posterId: posterId,
-            description: description.trimmingCharacters(in: .whitespacesAndNewlines),
-            imageId: UUID()
-        )
-
         do {
+            let post = try entityFactory.post(
+                description: description.trimmingCharacters(in: .whitespacesAndNewlines),
+                imageData: imageData
+            )
+            guard post.posterId == posterId else { throw IdentityError.missingPrivateKey }
             try postRepository.saveImage(imageData, id: post.imageId)
             try postRepository.save(post)
             postImages[post.imageId] = imageData
@@ -93,15 +97,22 @@ final class AppState: ObservableObject {
         postErrorMessage = nil
     }
 
-    func toggleLike(postId: UUID, profileId: UUID) {
-        guard let interactionRepository else {
-            postErrorMessage = "The database is unavailable."
+    func toggleLike(postId: UUID, profileId: ProfileID) {
+        guard let interactionRepository, let entityFactory else {
+            postErrorMessage = "The database or signing key is unavailable."
             return
         }
 
         let shouldLike = !likedPostIds.contains(postId)
         do {
-            try interactionRepository.setLiked(shouldLike, postId: postId, profileId: profileId)
+            let like = try entityFactory.like(
+                postId: postId,
+                isLiked: shouldLike,
+                sequence: likeSequences[postId, default: 0] + 1
+            )
+            guard like.profileId == profileId else { throw IdentityError.missingPrivateKey }
+            try interactionRepository.save(like)
+            likeSequences[postId] = like.sequence
             if shouldLike {
                 likedPostIds.insert(postId)
                 likeCounts[postId, default: 0] += 1
@@ -116,17 +127,18 @@ final class AppState: ObservableObject {
     }
 
     @discardableResult
-    func addComment(to postId: UUID, body: String, authorId: UUID) -> Bool {
-        guard let interactionRepository else {
-            postErrorMessage = "The database is unavailable."
+    func addComment(to postId: UUID, body: String, authorId: ProfileID) -> Bool {
+        guard let interactionRepository, let entityFactory else {
+            postErrorMessage = "The database or signing key is unavailable."
             return false
         }
 
         let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedBody.isEmpty else { return false }
 
-        let comment = Comment(postId: postId, authorId: authorId, body: trimmedBody)
         do {
+            let comment = try entityFactory.comment(postId: postId, body: trimmedBody)
+            guard comment.authorId == authorId else { throw IdentityError.missingPrivateKey }
             try interactionRepository.addComment(comment)
             commentsByPost[postId, default: []].append(comment)
             postErrorMessage = nil
@@ -137,11 +149,12 @@ final class AppState: ObservableObject {
         }
     }
 
-    func deleteComment(_ comment: Comment, currentProfileId: UUID) {
-        guard comment.authorId == currentProfileId, let interactionRepository else { return }
+    func deleteComment(_ comment: Comment, currentProfileId: ProfileID) {
+        guard comment.authorId == currentProfileId,
+              let interactionRepository, let entityFactory else { return }
 
         do {
-            try interactionRepository.deleteComment(id: comment.id, authorId: currentProfileId)
+            try interactionRepository.deleteComment(try entityFactory.deletion(for: comment))
             commentsByPost[comment.postId]?.removeAll { $0.id == comment.id }
             postErrorMessage = nil
         } catch {
@@ -156,7 +169,8 @@ final class AppState: ObservableObject {
             let postRepository,
             let interactionRepository,
             let connectionRepository,
-            case .ready(let currentProfile) = profileState
+            let entityFactory,
+            case .ready = profileState
         else {
             postErrorMessage = "The database is unavailable."
             return
@@ -168,7 +182,7 @@ final class AppState: ObservableObject {
                 postRepository: postRepository,
                 interactionRepository: interactionRepository,
                 connectionRepository: connectionRepository,
-                currentProfileId: currentProfile.id
+                currentFactory: entityFactory
             )
             loadProfiles()
             loadPosts()
@@ -205,6 +219,14 @@ final class AppState: ObservableObject {
 
         do {
             if let profile = try profileRepository.loadCurrentProfile() {
+                guard SignedEntityVerifier.verify(profile) else {
+                    throw AppStateError.invalidCurrentProfile
+                }
+                guard let identity = try identityService.loadIdentity(),
+                      identity.profileId == profile.id else {
+                    throw IdentityError.missingPrivateKey
+                }
+                entityFactory = SignedEntityFactory(identity: identity)
                 profileState = .ready(profile)
                 loadProfiles()
                 loadPosts()
@@ -263,11 +285,16 @@ final class AppState: ObservableObject {
 
         do {
             let likes = try interactionRepository.loadLikes()
-            likeCounts = Dictionary(grouping: likes, by: \.postId).mapValues(\.count)
-
+            likeCounts = Dictionary(grouping: likes.filter(\.isLiked), by: \.postId).mapValues(\.count)
             if case .ready(let profile) = profileState {
-                likedPostIds = Set(likes.lazy.filter { $0.profileId == profile.id }.map(\.postId))
+                likeSequences = Dictionary(
+                    uniqueKeysWithValues: likes.lazy
+                        .filter { $0.profileId == profile.id }
+                        .map { ($0.postId, $0.sequence) }
+                )
+                likedPostIds = Set(likes.lazy.filter { $0.profileId == profile.id && $0.isLiked }.map(\.postId))
             } else {
+                likeSequences = [:]
                 likedPostIds = []
             }
 
@@ -278,5 +305,13 @@ final class AppState: ObservableObject {
         } catch {
             postErrorMessage = error.localizedDescription
         }
+    }
+}
+
+private enum AppStateError: LocalizedError {
+    case invalidCurrentProfile
+
+    var errorDescription: String? {
+        "The saved profile signature is invalid."
     }
 }

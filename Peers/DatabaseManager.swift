@@ -8,6 +8,10 @@ enum DatabaseSchema {
         static let username = SQLite.Expression<String>("username")
         static let name = SQLite.Expression<String>("name")
         static let bio = SQLite.Expression<String>("bio")
+        static let publicKey = SQLite.Expression<Blob>("publicKey")
+        static let revision = SQLite.Expression<Int64>("revision")
+        static let formatVersion = SQLite.Expression<Int64>("formatVersion")
+        static let signature = SQLite.Expression<Blob>("signature")
     }
 
     enum Posts {
@@ -16,18 +20,30 @@ enum DatabaseSchema {
         static let posterId = SQLite.Expression<String>("posterId")
         static let description = SQLite.Expression<String>("description")
         static let imageId = SQLite.Expression<String>("imageId")
+        static let imageHash = SQLite.Expression<Blob>("imageHash")
+        static let createdAt = SQLite.Expression<Double>("createdAt")
+        static let formatVersion = SQLite.Expression<Int64>("formatVersion")
+        static let signature = SQLite.Expression<Blob>("signature")
     }
 
     enum Likes {
         static let table = Table("likes")
         static let postId = SQLite.Expression<String>("postId")
         static let profileId = SQLite.Expression<String>("profileId")
+        static let isLiked = SQLite.Expression<Bool>("isLiked")
+        static let sequence = SQLite.Expression<Int64>("sequence")
+        static let formatVersion = SQLite.Expression<Int64>("formatVersion")
+        static let signature = SQLite.Expression<Blob>("signature")
     }
 
     enum Connections {
         static let table = Table("connections")
         static let profileId = SQLite.Expression<String>("profileId")
         static let connectedProfileId = SQLite.Expression<String>("connectedProfileId")
+        static let isConnected = SQLite.Expression<Bool>("isConnected")
+        static let sequence = SQLite.Expression<Int64>("sequence")
+        static let formatVersion = SQLite.Expression<Int64>("formatVersion")
+        static let signature = SQLite.Expression<Blob>("signature")
     }
 
     enum Comments {
@@ -37,6 +53,18 @@ enum DatabaseSchema {
         static let authorId = SQLite.Expression<String>("authorId")
         static let body = SQLite.Expression<String>("body")
         static let createdAt = SQLite.Expression<Double>("createdAt")
+        static let formatVersion = SQLite.Expression<Int64>("formatVersion")
+        static let signature = SQLite.Expression<Blob>("signature")
+    }
+
+    enum Deletions {
+        static let table = Table("deletions")
+        static let entityKind = SQLite.Expression<String>("entityKind")
+        static let entityId = SQLite.Expression<String>("entityId")
+        static let authorId = SQLite.Expression<String>("authorId")
+        static let sequence = SQLite.Expression<Int64>("sequence")
+        static let formatVersion = SQLite.Expression<Int64>("formatVersion")
+        static let signature = SQLite.Expression<Blob>("signature")
     }
 
     enum AppState {
@@ -48,6 +76,7 @@ enum DatabaseSchema {
 }
 
 final class DatabaseManager {
+    private static let schemaVersion = 2
     let connection: Connection
 
     init() throws {
@@ -72,11 +101,20 @@ final class DatabaseManager {
     }
 
     private func migrate() throws {
+        let version = try connection.scalar("PRAGMA user_version") as? Int64 ?? 0
+        if version < Self.schemaVersion {
+            try resetLegacySchema()
+        }
+
         try connection.run(DatabaseSchema.Profiles.table.create(ifNotExists: true) { table in
             table.column(DatabaseSchema.Profiles.id, primaryKey: true)
             table.column(DatabaseSchema.Profiles.username)
             table.column(DatabaseSchema.Profiles.name)
             table.column(DatabaseSchema.Profiles.bio)
+            table.column(DatabaseSchema.Profiles.publicKey)
+            table.column(DatabaseSchema.Profiles.revision)
+            table.column(DatabaseSchema.Profiles.formatVersion)
+            table.column(DatabaseSchema.Profiles.signature)
         })
 
         try connection.run(DatabaseSchema.Posts.table.create(ifNotExists: true) { table in
@@ -84,11 +122,19 @@ final class DatabaseManager {
             table.column(DatabaseSchema.Posts.posterId)
             table.column(DatabaseSchema.Posts.description)
             table.column(DatabaseSchema.Posts.imageId)
+            table.column(DatabaseSchema.Posts.imageHash)
+            table.column(DatabaseSchema.Posts.createdAt)
+            table.column(DatabaseSchema.Posts.formatVersion)
+            table.column(DatabaseSchema.Posts.signature)
         })
 
         try connection.run(DatabaseSchema.Likes.table.create(ifNotExists: true) { table in
             table.column(DatabaseSchema.Likes.postId)
             table.column(DatabaseSchema.Likes.profileId)
+            table.column(DatabaseSchema.Likes.isLiked)
+            table.column(DatabaseSchema.Likes.sequence)
+            table.column(DatabaseSchema.Likes.formatVersion)
+            table.column(DatabaseSchema.Likes.signature)
             table.primaryKey(DatabaseSchema.Likes.postId, DatabaseSchema.Likes.profileId)
             table.foreignKey(
                 DatabaseSchema.Likes.postId,
@@ -107,6 +153,10 @@ final class DatabaseManager {
         try connection.run(DatabaseSchema.Connections.table.create(ifNotExists: true) { table in
             table.column(DatabaseSchema.Connections.profileId)
             table.column(DatabaseSchema.Connections.connectedProfileId)
+            table.column(DatabaseSchema.Connections.isConnected)
+            table.column(DatabaseSchema.Connections.sequence)
+            table.column(DatabaseSchema.Connections.formatVersion)
+            table.column(DatabaseSchema.Connections.signature)
             table.primaryKey(
                 DatabaseSchema.Connections.profileId,
                 DatabaseSchema.Connections.connectedProfileId
@@ -131,6 +181,8 @@ final class DatabaseManager {
             table.column(DatabaseSchema.Comments.authorId)
             table.column(DatabaseSchema.Comments.body)
             table.column(DatabaseSchema.Comments.createdAt)
+            table.column(DatabaseSchema.Comments.formatVersion)
+            table.column(DatabaseSchema.Comments.signature)
             table.foreignKey(
                 DatabaseSchema.Comments.postId,
                 references: DatabaseSchema.Posts.table,
@@ -145,6 +197,16 @@ final class DatabaseManager {
             )
         })
 
+        try connection.run(DatabaseSchema.Deletions.table.create(ifNotExists: true) { table in
+            table.column(DatabaseSchema.Deletions.entityKind)
+            table.column(DatabaseSchema.Deletions.entityId)
+            table.column(DatabaseSchema.Deletions.authorId)
+            table.column(DatabaseSchema.Deletions.sequence)
+            table.column(DatabaseSchema.Deletions.formatVersion)
+            table.column(DatabaseSchema.Deletions.signature)
+            table.primaryKey(DatabaseSchema.Deletions.entityKind, DatabaseSchema.Deletions.entityId)
+        })
+
         try connection.execute("CREATE INDEX IF NOT EXISTS likes_postId ON likes(postId)")
         try connection.execute("CREATE INDEX IF NOT EXISTS comments_postId ON comments(postId)")
         try connection.execute("CREATE INDEX IF NOT EXISTS connections_profileId ON connections(profileId)")
@@ -153,5 +215,18 @@ final class DatabaseManager {
             table.column(DatabaseSchema.AppState.key, primaryKey: true)
             table.column(DatabaseSchema.AppState.value)
         })
+        try connection.execute("PRAGMA user_version = \(Self.schemaVersion)")
+    }
+
+    private func resetLegacySchema() throws {
+        try connection.transaction {
+            try connection.execute("DROP TABLE IF EXISTS comments")
+            try connection.execute("DROP TABLE IF EXISTS likes")
+            try connection.execute("DROP TABLE IF EXISTS connections")
+            try connection.execute("DROP TABLE IF EXISTS posts")
+            try connection.execute("DROP TABLE IF EXISTS profiles")
+            try connection.execute("DROP TABLE IF EXISTS deletions")
+            try connection.execute("DROP TABLE IF EXISTS appState")
+        }
     }
 }

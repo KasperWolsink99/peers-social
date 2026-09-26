@@ -2,7 +2,7 @@ import Foundation
 import SQLite
 
 protocol PostRepositoryProtocol {
-    func loadPosts(for profileIds: Set<UUID>) throws -> [Post]
+    func loadPosts(for profileIds: Set<ProfileID>) throws -> [Post]
     func save(_ post: Post) throws
     func saveImage(_ data: Data, id: UUID) throws
     func loadImage(id: UUID) throws -> Data?
@@ -15,8 +15,8 @@ final class PostRepository: PostRepositoryProtocol {
         self.database = database
     }
 
-    func loadPosts(for profileIds: Set<UUID>) throws -> [Post] {
-        let identifiers = profileIds.map(\.uuidString)
+    func loadPosts(for profileIds: Set<ProfileID>) throws -> [Post] {
+        let identifiers = Array(profileIds)
         let query = DatabaseSchema.Posts.table
             .filter(identifiers.contains(DatabaseSchema.Posts.posterId))
             .order(Expression<Int64>("rowid").desc)
@@ -24,7 +24,6 @@ final class PostRepository: PostRepositoryProtocol {
         return try database.prepare(query).map { row in
             guard
                 let id = UUID(uuidString: row[DatabaseSchema.Posts.id]),
-                let posterId = UUID(uuidString: row[DatabaseSchema.Posts.posterId]),
                 let imageId = UUID(uuidString: row[DatabaseSchema.Posts.imageId])
             else {
                 throw PostRepositoryError.invalidIdentifier
@@ -32,9 +31,13 @@ final class PostRepository: PostRepositoryProtocol {
 
             return Post(
                 id: id,
-                posterId: posterId,
+                posterId: row[DatabaseSchema.Posts.posterId],
                 description: row[DatabaseSchema.Posts.description],
-                imageId: imageId
+                imageId: imageId,
+                imageHash: Data(row[DatabaseSchema.Posts.imageHash].bytes),
+                createdAt: Date(timeIntervalSince1970: row[DatabaseSchema.Posts.createdAt]),
+                formatVersion: Int(row[DatabaseSchema.Posts.formatVersion]),
+                signature: Data(row[DatabaseSchema.Posts.signature].bytes)
             )
         }
     }
@@ -43,9 +46,13 @@ final class PostRepository: PostRepositoryProtocol {
         try database.run(DatabaseSchema.Posts.table.insert(
             or: .replace,
             DatabaseSchema.Posts.id <- post.id.uuidString,
-            DatabaseSchema.Posts.posterId <- post.posterId.uuidString,
+            DatabaseSchema.Posts.posterId <- post.posterId,
             DatabaseSchema.Posts.description <- post.description,
-            DatabaseSchema.Posts.imageId <- post.imageId.uuidString
+            DatabaseSchema.Posts.imageId <- post.imageId.uuidString,
+            DatabaseSchema.Posts.imageHash <- Blob(bytes: [UInt8](post.imageHash)),
+            DatabaseSchema.Posts.createdAt <- post.createdAt.timeIntervalSince1970,
+            DatabaseSchema.Posts.formatVersion <- Int64(post.formatVersion),
+            DatabaseSchema.Posts.signature <- Blob(bytes: [UInt8](post.signature))
         ))
     }
 
