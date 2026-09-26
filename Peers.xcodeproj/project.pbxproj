@@ -3,26 +3,42 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 60;
+	objectVersion = 77;
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A10000000000000000000001 /* PeersApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* PeersApp.swift */; };
-		A10000000000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* ContentView.swift */; };
-		A10000000000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* Assets.xcassets */; };
-		A10000000000000000000004 /* Preview Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000005 /* Preview Assets.xcassets */; };
 		A10000000000000000000005 /* NearbyConnections in Frameworks */ = {isa = PBXBuildFile; productRef = A90000000000000000000001 /* NearbyConnections */; };
 		A10000000000000000000006 /* SQLite in Frameworks */ = {isa = PBXBuildFile; productRef = A90000000000000000000003 /* SQLite */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		A20000000000000000000001 /* PeersApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeersApp.swift; sourceTree = "<group>"; };
-		A20000000000000000000002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
-		A20000000000000000000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		A20000000000000000000004 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		A20000000000000000000005 /* Preview Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Preview Assets.xcassets"; sourceTree = "<group>"; };
 		A20000000000000000000006 /* Peers.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Peers.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		A21000000000000000000001 /* Exceptions for "Peers" folder in "Peers" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = A50000000000000000000001 /* Peers */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		A40000000000000000000002 /* Peers */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A21000000000000000000001 /* Exceptions for "Peers" folder in "Peers" target */,
+			);
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = Peers;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		A30000000000000000000001 /* Frameworks */ = {
@@ -43,26 +59,6 @@
 				A40000000000000000000002 /* Peers */,
 				A40000000000000000000004 /* Products */,
 			);
-			sourceTree = "<group>";
-		};
-		A40000000000000000000002 /* Peers */ = {
-			isa = PBXGroup;
-			children = (
-				A20000000000000000000001 /* PeersApp.swift */,
-				A20000000000000000000002 /* ContentView.swift */,
-				A20000000000000000000004 /* Assets.xcassets */,
-				A40000000000000000000003 /* Preview Content */,
-				A20000000000000000000003 /* Info.plist */,
-			);
-			path = Peers;
-			sourceTree = "<group>";
-		};
-		A40000000000000000000003 /* Preview Content */ = {
-			isa = PBXGroup;
-			children = (
-				A20000000000000000000005 /* Preview Assets.xcassets */,
-			);
-			path = "Preview Content";
 			sourceTree = "<group>";
 		};
 		A40000000000000000000004 /* Products */ = {
@@ -113,7 +109,7 @@
 				};
 			};
 			buildConfigurationList = A80000000000000000000001 /* Build configuration list for PBXProject "Peers" */;
-			compatibilityVersion = "Xcode 15.0";
+			compatibilityVersion = "Xcode 16.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -126,6 +122,7 @@
 				A90000000000000000000004 /* XCRemoteSwiftPackageReference "SQLite.swift" */,
 			);
 			productRefGroup = A40000000000000000000004 /* Products */;
+			preferredProjectObjectVersion = 77;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
@@ -139,8 +136,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000000000000000000003 /* Assets.xcassets in Resources */,
-				A10000000000000000000004 /* Preview Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -151,8 +146,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000000000000000000001 /* PeersApp.swift in Sources */,
-				A10000000000000000000002 /* ContentView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -2,9 +2,11 @@ import SwiftUI
 
 @main
 struct PeersApp: App {
+    @StateObject private var appState = AppState()
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(appState: appState)
         }
     }
 }

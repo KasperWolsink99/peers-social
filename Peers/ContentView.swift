@@ -1,27 +1,39 @@
-import NearbyConnections
 import SwiftUI
 
 struct ContentView: View {
+    @ObservedObject var appState: AppState
+
     var body: some View {
-        NavigationStack {
+        switch appState.profileState {
+        case .loading:
+            ProgressView("Loading profile…")
+
+        case .needsProfile(let errorMessage):
+            ProfileCreationView(errorMessage: errorMessage) { username, name, bio in
+                appState.saveProfile(username: username, name: name, bio: bio)
+            }
+
+        case .ready(let profile):
+            MainView(profile: profile)
+
+        case .failed(let message):
             VStack(spacing: 16) {
-                Image(systemName: "antenna.radiowaves.left.and.right")
-                    .font(.system(size: 56))
-                    .foregroundStyle(.tint)
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.largeTitle)
+                    .foregroundStyle(.secondary)
 
-                Text("Nearby Connections")
-                    .font(.title.bold())
+                Text("Unable to Load Profile")
+                    .font(.headline)
 
-                Text("The Google Nearby Connections package is linked and ready to use.")
+                Text(message)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
+
+                Button("Try Again") {
+                    appState.retryLoading()
+                }
             }
             .padding()
-            .navigationTitle("Peers")
         }
     }
-}
-
-#Preview {
-    ContentView()
 }
