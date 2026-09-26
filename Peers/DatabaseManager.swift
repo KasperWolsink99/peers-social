@@ -24,6 +24,12 @@ enum DatabaseSchema {
         static let profileId = SQLite.Expression<String>("profileId")
     }
 
+    enum Connections {
+        static let table = Table("connections")
+        static let profileId = SQLite.Expression<String>("profileId")
+        static let connectedProfileId = SQLite.Expression<String>("connectedProfileId")
+    }
+
     enum Comments {
         static let table = Table("comments")
         static let id = SQLite.Expression<String>("id")
@@ -98,6 +104,27 @@ final class DatabaseManager {
             )
         })
 
+        try connection.run(DatabaseSchema.Connections.table.create(ifNotExists: true) { table in
+            table.column(DatabaseSchema.Connections.profileId)
+            table.column(DatabaseSchema.Connections.connectedProfileId)
+            table.primaryKey(
+                DatabaseSchema.Connections.profileId,
+                DatabaseSchema.Connections.connectedProfileId
+            )
+            table.foreignKey(
+                DatabaseSchema.Connections.profileId,
+                references: DatabaseSchema.Profiles.table,
+                DatabaseSchema.Profiles.id,
+                delete: .cascade
+            )
+            table.foreignKey(
+                DatabaseSchema.Connections.connectedProfileId,
+                references: DatabaseSchema.Profiles.table,
+                DatabaseSchema.Profiles.id,
+                delete: .cascade
+            )
+        })
+
         try connection.run(DatabaseSchema.Comments.table.create(ifNotExists: true) { table in
             table.column(DatabaseSchema.Comments.id, primaryKey: true)
             table.column(DatabaseSchema.Comments.postId)
@@ -120,6 +147,7 @@ final class DatabaseManager {
 
         try connection.execute("CREATE INDEX IF NOT EXISTS likes_postId ON likes(postId)")
         try connection.execute("CREATE INDEX IF NOT EXISTS comments_postId ON comments(postId)")
+        try connection.execute("CREATE INDEX IF NOT EXISTS connections_profileId ON connections(profileId)")
 
         try connection.run(DatabaseSchema.AppState.table.create(ifNotExists: true) { table in
             table.column(DatabaseSchema.AppState.key, primaryKey: true)

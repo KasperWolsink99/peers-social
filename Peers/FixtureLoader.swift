@@ -11,10 +11,16 @@ enum FixtureLoader {
     static func load(
         profileRepository: ProfileRepositoryProtocol,
         postRepository: PostRepositoryProtocol,
-        interactionRepository: InteractionRepositoryProtocol
+        interactionRepository: InteractionRepositoryProtocol,
+        connectionRepository: ConnectionRepositoryProtocol,
+        currentProfileId: UUID
     ) throws {
         for profile in profiles {
             try profileRepository.save(profile)
+            try connectionRepository.save(ProfileConnection(
+                profileId: currentProfileId,
+                connectedProfileId: profile.id
+            ))
         }
 
         for fixture in posts {

@@ -22,6 +22,7 @@ final class AppState: ObservableObject {
     private var profileRepository: ProfileRepositoryProtocol?
     private var postRepository: PostRepositoryProtocol?
     private var interactionRepository: InteractionRepositoryProtocol?
+    private var connectionRepository: ConnectionRepositoryProtocol?
 
     init() {
         bootstrapDatabase()
@@ -149,7 +150,13 @@ final class AppState: ObservableObject {
 
 #if DEBUG
     func loadSampleData() {
-        guard let profileRepository, let postRepository, let interactionRepository else {
+        guard
+            let profileRepository,
+            let postRepository,
+            let interactionRepository,
+            let connectionRepository,
+            case .ready(let currentProfile) = profileState
+        else {
             postErrorMessage = "The database is unavailable."
             return
         }
@@ -158,7 +165,9 @@ final class AppState: ObservableObject {
             try FixtureLoader.load(
                 profileRepository: profileRepository,
                 postRepository: postRepository,
-                interactionRepository: interactionRepository
+                interactionRepository: interactionRepository,
+                connectionRepository: connectionRepository,
+                currentProfileId: currentProfile.id
             )
             loadProfiles()
             loadPosts()
@@ -174,11 +183,13 @@ final class AppState: ObservableObject {
             profileRepository = ProfileRepository(database: databaseManager.connection)
             postRepository = PostRepository(database: databaseManager.connection)
             interactionRepository = InteractionRepository(database: databaseManager.connection)
+            connectionRepository = ConnectionRepository(database: databaseManager.connection)
             loadProfile()
         } catch {
             profileRepository = nil
             postRepository = nil
             interactionRepository = nil
+            connectionRepository = nil
             profileState = .failed(error.localizedDescription)
         }
     }
@@ -215,13 +226,19 @@ final class AppState: ObservableObject {
     }
 
     private func loadPosts() {
-        guard let postRepository else {
+        guard let postRepository, let connectionRepository else {
             postErrorMessage = "The database is unavailable."
             return
         }
 
+        guard case .ready(let currentProfile) = profileState else { return }
+
         do {
-            let loadedPosts = try postRepository.loadPosts()
+            let connections = try connectionRepository.loadConnections(profileId: currentProfile.id)
+            let feedProfileIds = Set(
+                connections.map(\.connectedProfileId) + [currentProfile.id]
+            )
+            let loadedPosts = try postRepository.loadPosts(for: feedProfileIds)
             var loadedImages: [UUID: Data] = [:]
 
             for post in loadedPosts {

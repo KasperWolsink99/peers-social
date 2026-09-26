@@ -33,6 +33,11 @@ struct Like {
     let profileId: UUID
 }
 
+struct ProfileConnection {
+    let profileId: UUID
+    let connectedProfileId: UUID
+}
+
 struct Comment: Identifiable {
     let id: UUID
     let postId: UUID

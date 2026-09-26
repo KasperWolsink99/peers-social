@@ -2,7 +2,7 @@ import Foundation
 import SQLite
 
 protocol PostRepositoryProtocol {
-    func loadPosts() throws -> [Post]
+    func loadPosts(for profileIds: Set<UUID>) throws -> [Post]
     func save(_ post: Post) throws
     func saveImage(_ data: Data, id: UUID) throws
     func loadImage(id: UUID) throws -> Data?
@@ -15,8 +15,13 @@ final class PostRepository: PostRepositoryProtocol {
         self.database = database
     }
 
-    func loadPosts() throws -> [Post] {
-        try database.prepare(DatabaseSchema.Posts.table.order(Expression<Int64>("rowid").desc)).map { row in
+    func loadPosts(for profileIds: Set<UUID>) throws -> [Post] {
+        let identifiers = profileIds.map(\.uuidString)
+        let query = DatabaseSchema.Posts.table
+            .filter(identifiers.contains(DatabaseSchema.Posts.posterId))
+            .order(Expression<Int64>("rowid").desc)
+
+        return try database.prepare(query).map { row in
             guard
                 let id = UUID(uuidString: row[DatabaseSchema.Posts.id]),
                 let posterId = UUID(uuidString: row[DatabaseSchema.Posts.posterId]),
