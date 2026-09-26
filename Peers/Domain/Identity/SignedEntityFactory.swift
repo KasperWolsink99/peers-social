@@ -44,6 +44,17 @@ final class SignedEntityFactory {
                     signature: signature)
     }
 
+    func profilePhoto(imageData: Data, revision: UInt64 = 1) throws -> ProfilePhoto {
+        let version = EntityFormat.currentVersion
+        let imageHash = Data(SHA256.hash(data: imageData))
+        let signature = try identity.sign(SignedEntityPayload.profilePhoto(
+            profileId: identity.profileId, imageHash: imageHash,
+            revision: revision, formatVersion: version
+        ))
+        return ProfilePhoto(profileId: identity.profileId, imageHash: imageHash,
+                            revision: revision, formatVersion: version, signature: signature)
+    }
+
     func comment(postId: UUID, body: String, id: UUID = UUID(), createdAt: Date = Date()) throws -> Comment {
         let version = EntityFormat.currentVersion
         let signature = try identity.sign(SignedEntityPayload.comment(

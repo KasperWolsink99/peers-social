@@ -14,7 +14,7 @@ struct CommentsView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            ZStack {
                 if comments.isEmpty {
                     VStack(spacing: 14) {
                         Image(systemName: "bubble.left.and.bubble.right")
@@ -29,23 +29,14 @@ struct CommentsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List(comments) { comment in
-                        if let profile = appState.profiles[comment.authorId] {
-                            NavigationLink {
-                                ProfileView(profile: profile, currentProfile: currentProfile,
-                                            appState: appState)
-                            } label: {
-                                CommentRow(comment: comment, profile: profile)
-                            }
-                        } else {
-                            CommentRow(comment: comment, profile: nil)
-                        }
-                        .swipeActions {
-                            if comment.authorId == currentProfile.id {
-                                Button("Delete", role: .destructive) {
-                                    appState.deleteComment(comment, currentProfileId: currentProfile.id)
+                        commentRow(comment)
+                            .swipeActions {
+                                if comment.authorId == currentProfile.id {
+                                    Button("Delete", role: .destructive) {
+                                        appState.deleteComment(comment, currentProfileId: currentProfile.id)
+                                    }
                                 }
                             }
-                        }
                     }
                     .listStyle(.plain)
                 }
@@ -83,6 +74,21 @@ struct CommentsView: View {
                 .padding()
                 .background(.bar)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func commentRow(_ comment: Comment) -> some View {
+        if let profile = appState.profiles[comment.authorId] {
+            NavigationLink {
+                ProfileView(profile: profile, currentProfile: currentProfile,
+                            appState: appState)
+            } label: {
+                CommentRow(comment: comment, profile: profile,
+                           imageData: appState.profilePhoto(for: profile.id))
+            }
+        } else {
+            CommentRow(comment: comment, profile: nil, imageData: nil)
         }
     }
 }

@@ -78,13 +78,20 @@ struct NearbyView: View {
                     ProfileView(profile: profile, currentProfile: currentProfile,
                                 appState: appState)
                 } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(profile.name).font(.headline)
-                        Text("@\(profile.username)").foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        PeerAvatar(name: profile.name, size: 38,
+                                   imageData: appState.profilePhoto(for: profile.id))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(profile.name).font(.headline)
+                            Text("@\(profile.username)").foregroundStyle(.secondary)
+                        }
                     }
                 }
             } else {
-                Text("@\(peer.username)")
+                HStack(spacing: 10) {
+                    PeerAvatar(name: peer.username, size: 38)
+                    Text("@\(peer.username)")
+                }
             }
             Spacer()
             if peer.status == .requesting || peer.status == .authenticating {
@@ -98,6 +105,7 @@ struct NearbyView: View {
 
     private func unconnectedRow(_ peer: NearbyPeer) -> some View {
         HStack {
+            PeerAvatar(name: peer.username, size: 38)
             Text("@\(peer.username)")
             Spacer()
             switch peer.status {

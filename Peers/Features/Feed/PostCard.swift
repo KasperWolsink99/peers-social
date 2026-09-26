@@ -9,6 +9,10 @@ struct PostCard: View {
     @ObservedObject var appState: AppState
     @State private var isShowingComments = false
 
+    private var authorIntroducers: [Profile] {
+        profile.map { appState.introducers(for: $0.id) } ?? []
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             postAuthor
@@ -31,6 +35,15 @@ struct PostCard: View {
                         .foregroundStyle(.secondary)
                 }
                 .aspectRatio(4.0 / 3.0, contentMode: .fit)
+            }
+
+            if !authorIntroducers.isEmpty {
+                ConnectionIntroducersView(
+                    profiles: authorIntroducers,
+                    photoData: appState.profilePhotoData
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
             }
 
             if !post.description.isEmpty {
@@ -124,7 +137,8 @@ struct PostCard: View {
 
     private var authorLabel: some View {
         HStack(spacing: 10) {
-            PeerAvatar(name: profile?.name ?? "Peer")
+            PeerAvatar(name: profile?.name ?? "Peer",
+                       imageData: profile.flatMap { appState.profilePhoto(for: $0.id) })
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(profile?.name ?? "Peer")

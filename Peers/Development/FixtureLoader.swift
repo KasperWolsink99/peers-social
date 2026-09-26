@@ -19,15 +19,39 @@ enum FixtureLoader {
         postRepository: PostRepositoryProtocol,
         interactionRepository: InteractionRepositoryProtocol,
         connectionRepository: ConnectionRepositoryProtocol,
+        profilePhotoRepository: ProfilePhotoRepositoryProtocol,
         currentFactory: SignedEntityFactory
     ) throws {
         let people = try makePeople()
 
         for person in people {
             try profileRepository.save(person.profile)
+            let imageData = makeImage(colors: [.systemPurple, .systemBlue], symbolName: "person.fill")
+            try profilePhotoRepository.save(
+                try person.factory.profilePhoto(imageData: imageData), imageData: imageData
+            )
+        }
+
+        for person in people.prefix(3) {
             try connectionRepository.save(currentFactory.connection(to: person.profile.id))
             try connectionRepository.save(person.factory.connection(to: currentFactory.profileId))
         }
+
+        try saveConnection(
+            between: people[0],
+            and: people[3],
+            connectionRepository: connectionRepository
+        )
+        try saveConnection(
+            between: people[1],
+            and: people[3],
+            connectionRepository: connectionRepository
+        )
+        try saveConnection(
+            between: people[3],
+            and: people[4],
+            connectionRepository: connectionRepository
+        )
 
         var posts: [Post] = []
         for (index, seed) in postSeeds.enumerated() {
@@ -67,16 +91,27 @@ enum FixtureLoader {
 
     private static func makePeople() throws -> [Person] {
         let values = [
-            ("maya", "Maya Chen", "Coffee, cameras, and long walks."),
-            ("noah", "Noah Williams", "Finding the best corners of the city."),
-            ("sofia", "Sofia Martins", "Food, friends, and small adventures.")
+            ("maya", "Maya Chen", "Coffee, cameras, and long walks.", PostVisibility.friends),
+            ("noah", "Noah Williams", "Finding the best corners of the city.", .friends),
+            ("sofia", "Sofia Martins", "Food, friends, and small adventures.", .friends),
+            ("liam", "Liam Dubois", "A friend of Maya and Noah, two hops away.", .friendsOfFriends),
+            ("elena", "Elena Rossi", "In your extended network, three hops away.", .extendedNetwork)
         ]
-        return try values.map { username, name, bio in
+        return try values.map { username, name, bio, visibility in
             let factory = SignedEntityFactory(identity: try .fixture(username))
             return Person(factory: factory, profile: try factory.profile(
-                username: username, name: name, bio: bio
+                username: username, name: name, bio: bio, postVisibility: visibility
             ))
         }
+    }
+
+    private static func saveConnection(
+        between first: Person,
+        and second: Person,
+        connectionRepository: ConnectionRepositoryProtocol
+    ) throws {
+        try connectionRepository.save(first.factory.connection(to: second.profile.id))
+        try connectionRepository.save(second.factory.connection(to: first.profile.id))
     }
 
     private static let postSeeds: [PostSeed] = [
@@ -91,7 +126,9 @@ enum FixtureLoader {
         .init(author: 2, description: "Already planning the next small adventure.", colors: [.systemTeal, .systemBlue], symbol: "map.fill"),
         .init(author: 0, description: "A slow afternoon with a good book.", colors: [.systemPurple, .systemPink], symbol: "book.fill"),
         .init(author: 1, description: "Found another place worth remembering.", colors: [.systemIndigo, .systemPink], symbol: "star.fill"),
-        .init(author: 2, description: "Cozy evening with the best company.", colors: [.systemPink, .systemRed], symbol: "flame.fill")
+        .init(author: 2, description: "Cozy evening with the best company.", colors: [.systemPink, .systemRed], symbol: "flame.fill"),
+        .init(author: 3, description: "Hello from a friend of a friend.", colors: [.systemCyan, .systemBlue], symbol: "person.2.fill"),
+        .init(author: 4, description: "A postcard from three hops away.", colors: [.systemPurple, .systemIndigo], symbol: "point.3.connected.trianglepath.dotted")
     ]
 
     private static let comments = [
@@ -100,7 +137,8 @@ enum FixtureLoader {
         "That building is stunning.", "The extra spice is the best part!",
         "Such a beautiful shot.", "We should ride together next time.",
         "Where are we going first?", "That sounds like a perfect afternoon.",
-        "Adding this one to my list too.", "Cozy nights are the best nights."
+        "Adding this one to my list too.", "Cozy nights are the best nights.",
+        "Nice to meet someone from Maya's circle!", "The extended network is working!"
     ]
 
     private static func fixtureUUID(prefix: String, index: Int) -> UUID {

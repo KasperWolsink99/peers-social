@@ -5,6 +5,7 @@ struct ProfileView: View {
     let currentProfile: Profile
     @ObservedObject var appState: AppState
     @State private var isCreatingPost = false
+    @State private var isEditingProfile = false
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
 
@@ -97,6 +98,15 @@ struct ProfileView: View {
                     }
                     .accessibilityLabel("Create post")
                 }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        appState.clearPostError()
+                        isEditingProfile = true
+                    } label: {
+                        Image(systemName: "pencil")
+                    }
+                    .accessibilityLabel("Edit profile")
+                }
             }
         }
         .sheet(isPresented: $isCreatingPost) {
@@ -108,10 +118,21 @@ struct ProfileView: View {
                 )
             }
         }
+        .sheet(isPresented: $isEditingProfile) {
+            EditProfileView(
+                profile: profile,
+                currentImageData: appState.profilePhoto(for: profile.id),
+                errorMessage: appState.postErrorMessage
+            ) { bio, imageData in
+                appState.updateProfile(bio: bio, newImageData: imageData)
+            }
+        }
         .alert(
             "Unable to Load Posts",
             isPresented: Binding(
-                get: { appState.postErrorMessage != nil && !isCreatingPost },
+                get: {
+                    appState.postErrorMessage != nil && !isCreatingPost && !isEditingProfile
+                },
                 set: { isPresented in
                     if !isPresented {
                         appState.clearPostError()
@@ -128,7 +149,8 @@ struct ProfileView: View {
 
     private var profileHeader: some View {
         HStack(alignment: .top, spacing: 18) {
-            PeerAvatar(name: profile.name, size: 76)
+            PeerAvatar(name: profile.name, size: 76,
+                       imageData: appState.profilePhoto(for: profile.id))
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(profile.name)
@@ -136,6 +158,10 @@ struct ProfileView: View {
                 Text("@\(profile.username)")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                ConnectionIntroducersView(
+                    profiles: appState.introducers(for: profile.id),
+                    photoData: appState.profilePhotoData
+                )
                 if !profile.bio.isEmpty {
                     Text(profile.bio)
                         .font(.subheadline)

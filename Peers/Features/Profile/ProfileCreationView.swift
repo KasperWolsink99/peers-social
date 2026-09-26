@@ -1,13 +1,18 @@
+import PhotosUI
 import SwiftUI
+import UIKit
 
 struct ProfileCreationView: View {
     let errorMessage: String?
-    let onSave: (_ username: String, _ name: String, _ bio: String, _ visibility: PostVisibility) -> Void
+    let onSave: (_ username: String, _ name: String, _ bio: String,
+                 _ imageData: Data?, _ visibility: PostVisibility) -> Void
 
     @State private var username = ""
     @State private var name = ""
     @State private var bio = ""
     @State private var visibility: PostVisibility = .friends
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var imageData: Data?
 
     private var canSave: Bool {
         !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -32,6 +37,25 @@ struct ProfileCreationView: View {
                             Text("Create a profile so the people around you know who they're sharing with.")
                                 .foregroundStyle(.secondary)
                                 .lineSpacing(3)
+                        }
+
+                        PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                            VStack(spacing: 8) {
+                                PeerAvatar(name: name.isEmpty ? "You" : name, size: 96,
+                                           imageData: imageData)
+                                Text(imageData == nil ? "Add profile photo" : "Change profile photo")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .onChange(of: selectedPhoto) { item in
+                            guard let item else { return }
+                            Task {
+                                if let data = try? await item.loadTransferable(type: Data.self),
+                                   UIImage(data: data) != nil {
+                                    imageData = data
+                                }
+                            }
                         }
 
                         VStack(spacing: 18) {
@@ -66,7 +90,7 @@ struct ProfileCreationView: View {
                         }
 
                         Button("Create my profile") {
-                            onSave(username, name, bio, visibility)
+                            onSave(username, name, bio, imageData, visibility)
                         }
                         .buttonStyle(PeersPrimaryButtonStyle())
                         .disabled(!canSave)

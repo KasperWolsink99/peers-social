@@ -27,6 +27,15 @@ enum DatabaseSchema {
         static let signature = SQLite.Expression<Blob>("signature")
     }
 
+    enum ProfilePhotos {
+        static let table = Table("profilePhotos")
+        static let profileId = SQLite.Expression<String>("profileId")
+        static let imageHash = SQLite.Expression<Blob>("imageHash")
+        static let revision = SQLite.Expression<Int64>("revision")
+        static let formatVersion = SQLite.Expression<Int64>("formatVersion")
+        static let signature = SQLite.Expression<Blob>("signature")
+    }
+
     enum Likes {
         static let table = Table("likes")
         static let postId = SQLite.Expression<String>("postId")
@@ -77,7 +86,7 @@ enum DatabaseSchema {
 }
 
 final class DatabaseManager {
-    private static let schemaVersion = 3
+    private static let schemaVersion = 4
     let connection: Connection
 
     init() throws {
@@ -103,7 +112,7 @@ final class DatabaseManager {
 
     private func migrate() throws {
         let version = try connection.scalar("PRAGMA user_version") as? Int64 ?? 0
-        if version < Self.schemaVersion {
+        if version < 3 {
             try resetLegacySchema()
         }
 
@@ -128,6 +137,17 @@ final class DatabaseManager {
             table.column(DatabaseSchema.Posts.createdAt)
             table.column(DatabaseSchema.Posts.formatVersion)
             table.column(DatabaseSchema.Posts.signature)
+        })
+
+        try connection.run(DatabaseSchema.ProfilePhotos.table.create(ifNotExists: true) { table in
+            table.column(DatabaseSchema.ProfilePhotos.profileId, primaryKey: true)
+            table.column(DatabaseSchema.ProfilePhotos.imageHash)
+            table.column(DatabaseSchema.ProfilePhotos.revision)
+            table.column(DatabaseSchema.ProfilePhotos.formatVersion)
+            table.column(DatabaseSchema.ProfilePhotos.signature)
+            table.foreignKey(DatabaseSchema.ProfilePhotos.profileId,
+                             references: DatabaseSchema.Profiles.table,
+                             DatabaseSchema.Profiles.id, delete: .cascade)
         })
 
         try connection.run(DatabaseSchema.Likes.table.create(ifNotExists: true) { table in
@@ -226,6 +246,7 @@ final class DatabaseManager {
             try connection.execute("DROP TABLE IF EXISTS likes")
             try connection.execute("DROP TABLE IF EXISTS connections")
             try connection.execute("DROP TABLE IF EXISTS posts")
+            try connection.execute("DROP TABLE IF EXISTS profilePhotos")
             try connection.execute("DROP TABLE IF EXISTS profiles")
             try connection.execute("DROP TABLE IF EXISTS deletions")
             try connection.execute("DROP TABLE IF EXISTS appState")

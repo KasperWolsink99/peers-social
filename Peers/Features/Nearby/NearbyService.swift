@@ -39,7 +39,7 @@ final class NearbyService: NSObject, ObservableObject {
     var didReceiveSyncBundle: ((NearbySyncBundle) -> Void)?
 
     private static let serviceId = "com.example.peers"
-    private static let protocolVersion = 2
+    private static let protocolVersion = 3
 
     private var currentProfile: Profile?
     private var entityFactory: SignedEntityFactory?

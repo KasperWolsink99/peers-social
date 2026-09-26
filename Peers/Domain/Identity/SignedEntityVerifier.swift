@@ -36,6 +36,15 @@ enum SignedEntityVerifier {
         ), publicKey: author.publicKey)
     }
 
+    static func verify(_ photo: ProfilePhoto, author: Profile, imageData: Data) -> Bool {
+        photo.formatVersion == EntityFormat.currentVersion && photo.profileId == author.id &&
+        Data(SHA256.hash(data: imageData)) == photo.imageHash &&
+        verifies(photo.signature, payload: SignedEntityPayload.profilePhoto(
+            profileId: photo.profileId, imageHash: photo.imageHash,
+            revision: photo.revision, formatVersion: photo.formatVersion
+        ), publicKey: author.publicKey)
+    }
+
     static func verify(_ comment: Comment, author: Profile) -> Bool {
         comment.formatVersion == EntityFormat.currentVersion && comment.authorId == author.id &&
         verifies(comment.signature, payload: SignedEntityPayload.comment(

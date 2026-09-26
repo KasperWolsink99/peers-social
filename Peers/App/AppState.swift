@@ -14,18 +14,21 @@ final class AppState: ObservableObject {
     @Published private(set) var posts: [Post] = []
     @Published private(set) var profiles: [ProfileID: Profile] = [:]
     @Published private(set) var postImages: [UUID: Data] = [:]
+    @Published private(set) var profilePhotoData: [ProfileID: Data] = [:]
     @Published private(set) var likeCounts: [UUID: Int] = [:]
     @Published private(set) var likedPostIds: Set<UUID> = []
     @Published private(set) var commentsByPost: [UUID: [Comment]] = [:]
     @Published private(set) var connectionCount = 0
     @Published private(set) var connectedProfileIds: Set<ProfileID> = []
     @Published private(set) var profileDistances: [ProfileID: Int] = [:]
+    @Published private(set) var profileIntroducers: [ProfileID: Set<ProfileID>] = [:]
     @Published private(set) var postErrorMessage: String?
 
     let nearbyService = NearbyService()
 
     private var profileRepository: ProfileRepositoryProtocol?
     private var postRepository: PostRepositoryProtocol?
+    private var profilePhotoRepository: ProfilePhotoRepositoryProtocol?
     private var interactionRepository: InteractionRepositoryProtocol?
     private var connectionRepository: ConnectionRepositoryProtocol?
     private let identityService = IdentityService()
@@ -67,6 +70,18 @@ final class AppState: ObservableObject {
         profileDistances[profile.id].map { $0 <= profile.postVisibility.rawValue } == true
     }
 
+    func introducers(for profileId: ProfileID) -> [Profile] {
+        guard profileDistances[profileId].map({ $0 > 1 }) == true else { return [] }
+        return profileIntroducers[profileId, default: []]
+            .compactMap { profiles[$0] }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    func profilePhoto(for profileId: ProfileID) -> Data? {
+        guard profileId == currentProfile?.id || profileDistances[profileId] != nil else { return nil }
+        return profilePhotoData[profileId]
+    }
+
     func requestNearbyConnection(to peer: NearbyPeer) {
         nearbyService.requestConnection(to: peer)
     }
@@ -75,7 +90,7 @@ final class AppState: ObservableObject {
         nearbyService.respondToIncomingRequest(accept: accept)
     }
 
-    func saveProfile(username: String, name: String, bio: String,
+    func saveProfile(username: String, name: String, bio: String, imageData: Data?,
                      postVisibility: PostVisibility = .friends) {
         guard let profileRepository else {
             profileState = .failed("The database is unavailable.")
@@ -92,10 +107,15 @@ final class AppState: ObservableObject {
                 postVisibility: postVisibility
             )
             try profileRepository.saveCurrent(profile)
+            if let imageData, let profilePhotoRepository {
+                try profilePhotoRepository.save(try factory.profilePhoto(imageData: imageData),
+                                                imageData: imageData)
+            }
             entityFactory = factory
             profileState = .ready(profile)
             nearbyService.start(profile: profile, factory: factory)
             loadProfiles()
+            loadProfilePhotos()
             loadPosts()
         } catch {
             profileState = .needsProfile(errorMessage: error.localizedDescription)
@@ -117,6 +137,46 @@ final class AppState: ObservableObject {
             loadPosts()
         } catch {
             postErrorMessage = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func updateProfile(bio: String, newImageData: Data?) -> Bool {
+        guard let profileRepository, let profile = currentProfile, let entityFactory else {
+            postErrorMessage = "The profile or signing key is unavailable."
+            return false
+        }
+        do {
+            let updated = try entityFactory.profile(
+                username: profile.username,
+                name: profile.name,
+                bio: bio.trimmingCharacters(in: .whitespacesAndNewlines),
+                postVisibility: profile.postVisibility,
+                revision: profile.revision + 1
+            )
+            try profileRepository.saveCurrent(updated)
+
+            if let newImageData, let profilePhotoRepository {
+                let currentRevision = try profilePhotoRepository.loadPhotos().first {
+                    $0.profileId == profile.id
+                }?.revision ?? 0
+                let photo = try entityFactory.profilePhoto(
+                    imageData: newImageData,
+                    revision: currentRevision + 1
+                )
+                try profilePhotoRepository.save(photo, imageData: newImageData)
+                profilePhotoData[profile.id] = newImageData
+            }
+
+            profileState = .ready(updated)
+            profiles[updated.id] = updated
+            postErrorMessage = nil
+            nearbyService.start(profile: updated, factory: entityFactory)
+            loadPosts()
+            return true
+        } catch {
+            postErrorMessage = error.localizedDescription
+            return false
         }
     }
 
@@ -237,6 +297,7 @@ final class AppState: ObservableObject {
             let postRepository,
             let interactionRepository,
             let connectionRepository,
+            let profilePhotoRepository,
             let entityFactory,
             case .ready = profileState
         else {
@@ -250,6 +311,7 @@ final class AppState: ObservableObject {
                 postRepository: postRepository,
                 interactionRepository: interactionRepository,
                 connectionRepository: connectionRepository,
+                profilePhotoRepository: profilePhotoRepository,
                 currentFactory: entityFactory
             )
             loadProfiles()
@@ -264,12 +326,14 @@ final class AppState: ObservableObject {
         do {
             let databaseManager = try DatabaseManager()
             profileRepository = ProfileRepository(database: databaseManager.connection)
+            profilePhotoRepository = ProfilePhotoRepository(database: databaseManager.connection)
             postRepository = PostRepository(database: databaseManager.connection)
             interactionRepository = InteractionRepository(database: databaseManager.connection)
             connectionRepository = ConnectionRepository(database: databaseManager.connection)
             loadProfile()
         } catch {
             profileRepository = nil
+            profilePhotoRepository = nil
             postRepository = nil
             interactionRepository = nil
             connectionRepository = nil
@@ -313,6 +377,24 @@ final class AppState: ObservableObject {
 
         do {
             profiles = Dictionary(uniqueKeysWithValues: try profileRepository.loadProfiles().map { ($0.id, $0) })
+            loadProfilePhotos()
+        } catch {
+            postErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func loadProfilePhotos() {
+        guard let profilePhotoRepository else { return }
+        do {
+            var loaded: [ProfileID: Data] = [:]
+            for photo in try profilePhotoRepository.loadPhotos() {
+                guard let author = profiles[photo.profileId],
+                      let data = try profilePhotoRepository.loadImage(profileId: photo.profileId),
+                      SignedEntityVerifier.verify(photo, author: author, imageData: data)
+                else { continue }
+                loaded[photo.profileId] = data
+            }
+            profilePhotoData = loaded
         } catch {
             postErrorMessage = error.localizedDescription
         }
@@ -328,10 +410,12 @@ final class AppState: ObservableObject {
 
         do {
             let connections = try connectionRepository.loadConnections()
-            let distances = ConnectionGraph.distances(
+            let reachability = ConnectionGraph.reachability(
                 from: currentProfile.id, profiles: profiles, connections: connections
             )
+            let distances = reachability.distances
             profileDistances = distances
+            profileIntroducers = reachability.introducers
             connectedProfileIds = Set(distances.filter { $0.value == 1 }.map(\.key))
             connectionCount = connectedProfileIds.count
             let loadedPosts = try postRepository.loadPosts().filter { post in
@@ -449,8 +533,8 @@ final class AppState: ObservableObject {
     }
 
     private func makeNearbySyncBundle(for recipientId: ProfileID) -> NearbySyncBundle? {
-        guard let profileRepository, let connectionRepository, let postRepository,
-              let interactionRepository else { return nil }
+        guard let profileRepository, let profilePhotoRepository, let connectionRepository,
+              let postRepository, let interactionRepository else { return nil }
         do {
             let allProfiles = try profileRepository.loadProfiles()
             let profileMap = Dictionary(uniqueKeysWithValues: allProfiles.map { ($0.id, $0) })
@@ -468,6 +552,7 @@ final class AppState: ObservableObject {
             let comments = try interactionRepository.loadComments().filter { postIds.contains($0.postId) }
             let profileIds = Set(eligiblePosts.map(\.posterId) + likes.map(\.profileId) +
                                  comments.map(\.authorId))
+            let bundledProfileIds = profileIds.union(distances.keys)
             var images: [NearbySyncImage] = []
             for post in eligiblePosts {
                 if let data = try postRepository.loadImage(id: post.imageId),
@@ -475,9 +560,19 @@ final class AppState: ObservableObject {
                     images.append(NearbySyncImage(id: post.imageId, data: data))
                 }
             }
+            var profilePhotos: [NearbySyncProfilePhoto] = []
+            for photo in try profilePhotoRepository.loadPhotos()
+                where distances[photo.profileId] != nil {
+                guard let author = profileMap[photo.profileId],
+                      let data = try profilePhotoRepository.loadImage(profileId: photo.profileId),
+                      SignedEntityVerifier.verify(photo, author: author, imageData: data)
+                else { continue }
+                profilePhotos.append(NearbySyncProfilePhoto(photo: photo, data: data))
+            }
             return NearbySyncBundle(
-                profiles: allProfiles.filter { profileIds.contains($0.id) },
-                posts: eligiblePosts, images: images, likes: likes, comments: comments,
+                profiles: allProfiles.filter { bundledProfileIds.contains($0.id) },
+                posts: eligiblePosts, images: images, profilePhotos: profilePhotos,
+                likes: likes, comments: comments,
                 deletions: try interactionRepository.loadDeletions()
             )
         } catch {
@@ -487,8 +582,8 @@ final class AppState: ObservableObject {
     }
 
     private func receiveNearbySyncBundle(_ bundle: NearbySyncBundle) {
-        guard let profileRepository, let connectionRepository, let postRepository,
-              let interactionRepository, let currentProfile else { return }
+        guard let profileRepository, let profilePhotoRepository, let connectionRepository,
+              let postRepository, let interactionRepository, let currentProfile else { return }
         do {
             var profileMap = profiles
             for profile in bundle.profiles where SignedEntityVerifier.verify(profile) {
@@ -501,6 +596,18 @@ final class AppState: ObservableObject {
                 from: currentProfile.id, profiles: profileMap,
                 connections: try connectionRepository.loadConnections()
             )
+            let savedPhotos = Dictionary(uniqueKeysWithValues:
+                try profilePhotoRepository.loadPhotos().map { ($0.profileId, $0) }
+            )
+            for item in bundle.profilePhotos {
+                let photo = item.photo
+                guard distances[photo.profileId] != nil,
+                      let author = profileMap[photo.profileId],
+                      SignedEntityVerifier.verify(photo, author: author, imageData: item.data),
+                      savedPhotos[photo.profileId].map({ $0.revision < photo.revision }) ?? true
+                else { continue }
+                try profilePhotoRepository.save(photo, imageData: item.data)
+            }
             let imageMap = bundle.images.reduce(into: [UUID: Data]()) { result, image in
                 result[image.id] = image.data
             }

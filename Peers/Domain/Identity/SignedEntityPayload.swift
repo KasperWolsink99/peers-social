@@ -22,6 +22,12 @@ enum SignedEntityPayload {
             .append(description).append(imageId).append(imageHash).append(createdAt).data
     }
 
+    static func profilePhoto(profileId: ProfileID, imageHash: Data, revision: UInt64,
+                             formatVersion: Int) -> Data {
+        CanonicalEncoder(domain: "peers:profile-photo:v\(formatVersion)").append(profileId)
+            .append(imageHash).append(revision).data
+    }
+
     static func comment(id: UUID, postId: UUID, authorId: ProfileID, body: String,
                         createdAt: Date, formatVersion: Int) -> Data {
         CanonicalEncoder(domain: "peers:comment:v\(formatVersion)").append(id).append(postId)

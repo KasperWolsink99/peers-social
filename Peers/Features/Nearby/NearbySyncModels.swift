@@ -10,18 +10,34 @@ struct NearbySyncImage: Codable {
     let data: Data
 }
 
+struct NearbySyncProfilePhoto: Codable {
+    let photo: ProfilePhoto
+    let data: Data
+}
+
 struct NearbySyncBundle: Codable {
     let profiles: [Profile]
     let posts: [Post]
     let images: [NearbySyncImage]
+    let profilePhotos: [NearbySyncProfilePhoto]
     let likes: [Like]
     let comments: [Comment]
     let deletions: [DeletionTombstone]
 }
 
 enum ConnectionGraph {
+    struct Reachability {
+        let distances: [ProfileID: Int]
+        let introducers: [ProfileID: Set<ProfileID>]
+    }
+
     static func distances(from origin: ProfileID, profiles: [ProfileID: Profile],
                           connections: [ProfileConnection], limit: Int = 3) -> [ProfileID: Int] {
+        reachability(from: origin, profiles: profiles, connections: connections, limit: limit).distances
+    }
+
+    static func reachability(from origin: ProfileID, profiles: [ProfileID: Profile],
+                             connections: [ProfileConnection], limit: Int = 3) -> Reachability {
         let active = connections.filter(\.isConnected)
         let records = Dictionary(grouping: active) {
             EdgeKey($0.profileId, $0.connectedProfileId)
@@ -43,20 +59,37 @@ enum ConnectionGraph {
             adjacency[second.id, default: []].insert(first.id)
         }
 
-        var result = [origin: 0]
+        var distances = [origin: 0]
         var queue = [origin]
         var index = 0
         while index < queue.count {
             let current = queue[index]
             index += 1
-            let distance = result[current] ?? 0
+            let distance = distances[current] ?? 0
             guard distance < limit else { continue }
-            for neighbour in adjacency[current, default: []] where result[neighbour] == nil {
-                result[neighbour] = distance + 1
+            for neighbour in adjacency[current, default: []] where distances[neighbour] == nil {
+                distances[neighbour] = distance + 1
                 queue.append(neighbour)
             }
         }
-        return result
+
+        var introducers: [ProfileID: Set<ProfileID>] = [:]
+        for profileID in distances.keys where distances[profileID] == 1 {
+            introducers[profileID] = [profileID]
+        }
+        if limit >= 2 {
+            for distance in 2...limit {
+                for profileID in distances.keys where distances[profileID] == distance {
+                    let predecessors = adjacency[profileID, default: []].filter {
+                        distances[$0] == distance - 1
+                    }
+                    introducers[profileID] = predecessors.reduce(into: Set<ProfileID>()) {
+                        $0.formUnion(introducers[$1, default: []])
+                    }
+                }
+            }
+        }
+        return Reachability(distances: distances, introducers: introducers)
     }
 
     private struct EdgeKey: Hashable {
