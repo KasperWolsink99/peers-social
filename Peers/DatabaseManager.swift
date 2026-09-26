@@ -18,6 +18,21 @@ enum DatabaseSchema {
         static let imageId = SQLite.Expression<String>("imageId")
     }
 
+    enum Likes {
+        static let table = Table("likes")
+        static let postId = SQLite.Expression<String>("postId")
+        static let profileId = SQLite.Expression<String>("profileId")
+    }
+
+    enum Comments {
+        static let table = Table("comments")
+        static let id = SQLite.Expression<String>("id")
+        static let postId = SQLite.Expression<String>("postId")
+        static let authorId = SQLite.Expression<String>("authorId")
+        static let body = SQLite.Expression<String>("body")
+        static let createdAt = SQLite.Expression<Double>("createdAt")
+    }
+
     enum AppState {
         static let table = Table("appState")
         static let key = SQLite.Expression<String>("key")
@@ -46,6 +61,7 @@ final class DatabaseManager {
         connection = try Connection(
             databaseDirectory.appendingPathComponent("peers.sqlite3").path
         )
+        try connection.execute("PRAGMA foreign_keys = ON")
         try migrate()
     }
 
@@ -63,6 +79,47 @@ final class DatabaseManager {
             table.column(DatabaseSchema.Posts.description)
             table.column(DatabaseSchema.Posts.imageId)
         })
+
+        try connection.run(DatabaseSchema.Likes.table.create(ifNotExists: true) { table in
+            table.column(DatabaseSchema.Likes.postId)
+            table.column(DatabaseSchema.Likes.profileId)
+            table.primaryKey(DatabaseSchema.Likes.postId, DatabaseSchema.Likes.profileId)
+            table.foreignKey(
+                DatabaseSchema.Likes.postId,
+                references: DatabaseSchema.Posts.table,
+                DatabaseSchema.Posts.id,
+                delete: .cascade
+            )
+            table.foreignKey(
+                DatabaseSchema.Likes.profileId,
+                references: DatabaseSchema.Profiles.table,
+                DatabaseSchema.Profiles.id,
+                delete: .cascade
+            )
+        })
+
+        try connection.run(DatabaseSchema.Comments.table.create(ifNotExists: true) { table in
+            table.column(DatabaseSchema.Comments.id, primaryKey: true)
+            table.column(DatabaseSchema.Comments.postId)
+            table.column(DatabaseSchema.Comments.authorId)
+            table.column(DatabaseSchema.Comments.body)
+            table.column(DatabaseSchema.Comments.createdAt)
+            table.foreignKey(
+                DatabaseSchema.Comments.postId,
+                references: DatabaseSchema.Posts.table,
+                DatabaseSchema.Posts.id,
+                delete: .cascade
+            )
+            table.foreignKey(
+                DatabaseSchema.Comments.authorId,
+                references: DatabaseSchema.Profiles.table,
+                DatabaseSchema.Profiles.id,
+                delete: .cascade
+            )
+        })
+
+        try connection.execute("CREATE INDEX IF NOT EXISTS likes_postId ON likes(postId)")
+        try connection.execute("CREATE INDEX IF NOT EXISTS comments_postId ON comments(postId)")
 
         try connection.run(DatabaseSchema.AppState.table.create(ifNotExists: true) { table in
             table.column(DatabaseSchema.AppState.key, primaryKey: true)

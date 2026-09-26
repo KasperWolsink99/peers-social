@@ -14,10 +14,14 @@ final class AppState: ObservableObject {
     @Published private(set) var posts: [Post] = []
     @Published private(set) var profiles: [UUID: Profile] = [:]
     @Published private(set) var postImages: [UUID: Data] = [:]
+    @Published private(set) var likeCounts: [UUID: Int] = [:]
+    @Published private(set) var likedPostIds: Set<UUID> = []
+    @Published private(set) var commentsByPost: [UUID: [Comment]] = [:]
     @Published private(set) var postErrorMessage: String?
 
     private var profileRepository: ProfileRepositoryProtocol?
     private var postRepository: PostRepositoryProtocol?
+    private var interactionRepository: InteractionRepositoryProtocol?
 
     init() {
         bootstrapDatabase()
@@ -87,9 +91,65 @@ final class AppState: ObservableObject {
         postErrorMessage = nil
     }
 
+    func toggleLike(postId: UUID, profileId: UUID) {
+        guard let interactionRepository else {
+            postErrorMessage = "The database is unavailable."
+            return
+        }
+
+        let shouldLike = !likedPostIds.contains(postId)
+        do {
+            try interactionRepository.setLiked(shouldLike, postId: postId, profileId: profileId)
+            if shouldLike {
+                likedPostIds.insert(postId)
+                likeCounts[postId, default: 0] += 1
+            } else {
+                likedPostIds.remove(postId)
+                likeCounts[postId] = max(0, likeCounts[postId, default: 0] - 1)
+            }
+            postErrorMessage = nil
+        } catch {
+            postErrorMessage = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func addComment(to postId: UUID, body: String, authorId: UUID) -> Bool {
+        guard let interactionRepository else {
+            postErrorMessage = "The database is unavailable."
+            return false
+        }
+
+        let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBody.isEmpty else { return false }
+
+        let comment = Comment(postId: postId, authorId: authorId, body: trimmedBody)
+        do {
+            try interactionRepository.addComment(comment)
+            commentsByPost[postId, default: []].append(comment)
+            postErrorMessage = nil
+            return true
+        } catch {
+            postErrorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func deleteComment(_ comment: Comment, currentProfileId: UUID) {
+        guard comment.authorId == currentProfileId, let interactionRepository else { return }
+
+        do {
+            try interactionRepository.deleteComment(id: comment.id, authorId: currentProfileId)
+            commentsByPost[comment.postId]?.removeAll { $0.id == comment.id }
+            postErrorMessage = nil
+        } catch {
+            postErrorMessage = error.localizedDescription
+        }
+    }
+
 #if DEBUG
     func loadSampleData() {
-        guard let profileRepository, let postRepository else {
+        guard let profileRepository, let postRepository, let interactionRepository else {
             postErrorMessage = "The database is unavailable."
             return
         }
@@ -97,7 +157,8 @@ final class AppState: ObservableObject {
         do {
             try FixtureLoader.load(
                 profileRepository: profileRepository,
-                postRepository: postRepository
+                postRepository: postRepository,
+                interactionRepository: interactionRepository
             )
             loadProfiles()
             loadPosts()
@@ -112,10 +173,12 @@ final class AppState: ObservableObject {
             let databaseManager = try DatabaseManager()
             profileRepository = ProfileRepository(database: databaseManager.connection)
             postRepository = PostRepository(database: databaseManager.connection)
+            interactionRepository = InteractionRepository(database: databaseManager.connection)
             loadProfile()
         } catch {
             profileRepository = nil
             postRepository = nil
+            interactionRepository = nil
             profileState = .failed(error.localizedDescription)
         }
     }
@@ -170,6 +233,29 @@ final class AppState: ObservableObject {
             posts = loadedPosts
             postImages = loadedImages
             postErrorMessage = nil
+            loadInteractions()
+        } catch {
+            postErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func loadInteractions() {
+        guard let interactionRepository else { return }
+
+        do {
+            let likes = try interactionRepository.loadLikes()
+            likeCounts = Dictionary(grouping: likes, by: \.postId).mapValues(\.count)
+
+            if case .ready(let profile) = profileState {
+                likedPostIds = Set(likes.lazy.filter { $0.profileId == profile.id }.map(\.postId))
+            } else {
+                likedPostIds = []
+            }
+
+            commentsByPost = Dictionary(
+                grouping: try interactionRepository.loadComments(),
+                by: \.postId
+            )
         } catch {
             postErrorMessage = error.localizedDescription
         }

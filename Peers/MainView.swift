@@ -60,7 +60,9 @@ struct MainView: View {
                                 PostCard(
                                     post: post,
                                     imageData: appState.postImages[post.imageId],
-                                    profile: appState.profiles[post.posterId]
+                                    profile: appState.profiles[post.posterId],
+                                    currentProfile: profile,
+                                    appState: appState
                                 )
                             }
                         }
@@ -138,6 +140,9 @@ private struct PostCard: View {
     let post: Post
     let imageData: Data?
     let profile: Profile?
+    let currentProfile: Profile
+    @ObservedObject var appState: AppState
+    @State private var isShowingComments = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -179,7 +184,55 @@ private struct PostCard: View {
                 Text(post.description)
                     .font(.body)
                     .lineSpacing(3)
-                    .padding(16)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+            }
+
+            HStack(spacing: 22) {
+                Button {
+                    appState.toggleLike(postId: post.id, profileId: currentProfile.id)
+                } label: {
+                    Label(
+                        "\(appState.likeCounts[post.id, default: 0])",
+                        systemImage: appState.likedPostIds.contains(post.id) ? "heart.fill" : "heart"
+                    )
+                    .foregroundStyle(appState.likedPostIds.contains(post.id) ? .red : .primary)
+                }
+                .accessibilityLabel(appState.likedPostIds.contains(post.id) ? "Unlike post" : "Like post")
+
+                Button {
+                    isShowingComments = true
+                } label: {
+                    Label(
+                        "\(appState.commentsByPost[post.id, default: []].count)",
+                        systemImage: "bubble.left"
+                    )
+                }
+                .foregroundStyle(.primary)
+
+                Spacer()
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(16)
+
+            if let latestComment = appState.commentsByPost[post.id]?.last {
+                Button {
+                    isShowingComments = true
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(appState.profiles[latestComment.authorId]?.username ?? "peer")
+                            .fontWeight(.semibold)
+                        Text(latestComment.body)
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                }
+                .buttonStyle(.plain)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -188,5 +241,118 @@ private struct PostCard: View {
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(PeersTheme.border))
         .shadow(color: .black.opacity(0.05), radius: 16, y: 8)
         .padding(.horizontal, 16)
+        .sheet(isPresented: $isShowingComments) {
+            CommentsView(
+                post: post,
+                currentProfile: currentProfile,
+                appState: appState
+            )
+        }
+    }
+}
+
+private struct CommentsView: View {
+    let post: Post
+    let currentProfile: Profile
+    @ObservedObject var appState: AppState
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var commentBody = ""
+
+    private var comments: [Comment] {
+        appState.commentsByPost[post.id, default: []]
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if comments.isEmpty {
+                    VStack(spacing: 14) {
+                        Image(systemName: "bubble.left.and.bubble.right")
+                            .font(.system(size: 36))
+                            .foregroundStyle(PeersTheme.accent)
+                        Text("No Comments Yet")
+                            .font(.title3.bold())
+                        Text("Be the first to join the conversation.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(comments) { comment in
+                        CommentRow(
+                            comment: comment,
+                            profile: appState.profiles[comment.authorId]
+                        )
+                        .swipeActions {
+                            if comment.authorId == currentProfile.id {
+                                Button("Delete", role: .destructive) {
+                                    appState.deleteComment(comment, currentProfileId: currentProfile.id)
+                                }
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+            }
+            .navigationTitle("Comments")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                HStack(alignment: .bottom, spacing: 10) {
+                    TextField("Add a comment…", text: $commentBody, axis: .vertical)
+                        .lineLimit(1...4)
+                        .textFieldStyle(.roundedBorder)
+
+                    Button {
+                        if appState.addComment(
+                            to: post.id,
+                            body: commentBody,
+                            authorId: currentProfile.id
+                        ) {
+                            commentBody = ""
+                            dismiss()
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.title)
+                            .foregroundStyle(PeersTheme.accent)
+                    }
+                    .disabled(commentBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel("Send comment")
+                }
+                .padding()
+                .background(.bar)
+            }
+        }
+    }
+}
+
+private struct CommentRow: View {
+    let comment: Comment
+    let profile: Profile?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            PeerAvatar(name: profile?.name ?? "Peer", size: 36)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(profile?.name ?? "Peer")
+                        .font(.subheadline.bold())
+                    Spacer()
+                    Text(comment.createdAt, style: .relative)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text(comment.body)
+                    .font(.subheadline)
+            }
+        }
+        .padding(.vertical, 4)
     }
 }

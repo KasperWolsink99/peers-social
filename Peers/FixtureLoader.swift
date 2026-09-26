@@ -10,7 +10,8 @@ enum FixtureLoader {
 
     static func load(
         profileRepository: ProfileRepositoryProtocol,
-        postRepository: PostRepositoryProtocol
+        postRepository: PostRepositoryProtocol,
+        interactionRepository: InteractionRepositoryProtocol
     ) throws {
         for profile in profiles {
             try profileRepository.save(profile)
@@ -22,6 +23,18 @@ enum FixtureLoader {
                 id: fixture.post.imageId
             )
             try postRepository.save(fixture.post)
+        }
+
+        for like in likes {
+            try interactionRepository.setLiked(
+                true,
+                postId: like.postId,
+                profileId: like.profileId
+            )
+        }
+
+        for comment in comments {
+            try interactionRepository.addComment(comment)
         }
     }
 
@@ -76,6 +89,45 @@ enum FixtureLoader {
             ),
             colors: [.systemIndigo, .systemPurple],
             symbolName: "fork.knife"
+        )
+    ]
+
+    private static let likes = [
+        Like(postId: posts[0].post.id, profileId: profiles[1].id),
+        Like(postId: posts[0].post.id, profileId: profiles[2].id),
+        Like(postId: posts[1].post.id, profileId: profiles[0].id),
+        Like(postId: posts[2].post.id, profileId: profiles[0].id),
+        Like(postId: posts[2].post.id, profileId: profiles[1].id)
+    ]
+
+    private static let comments = [
+        Comment(
+            id: UUID(uuidString: "D1000000-0000-0000-0000-000000000001")!,
+            postId: posts[0].post.id,
+            authorId: profiles[1].id,
+            body: "That looks like the perfect morning spot.",
+            createdAt: Date(timeIntervalSince1970: 1_735_732_800)
+        ),
+        Comment(
+            id: UUID(uuidString: "D1000000-0000-0000-0000-000000000002")!,
+            postId: posts[0].post.id,
+            authorId: profiles[2].id,
+            body: "Adding this place to my list!",
+            createdAt: Date(timeIntervalSince1970: 1_735_733_100)
+        ),
+        Comment(
+            id: UUID(uuidString: "D1000000-0000-0000-0000-000000000003")!,
+            postId: posts[1].post.id,
+            authorId: profiles[2].id,
+            body: "The colors are beautiful today.",
+            createdAt: Date(timeIntervalSince1970: 1_735_819_200)
+        ),
+        Comment(
+            id: UUID(uuidString: "D1000000-0000-0000-0000-000000000004")!,
+            postId: posts[2].post.id,
+            authorId: profiles[0].id,
+            body: "Save me a plate next time!",
+            createdAt: Date(timeIntervalSince1970: 1_735_905_600)
         )
     ]
 

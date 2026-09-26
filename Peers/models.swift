@@ -27,3 +27,30 @@ struct Post {
         self.imageId = imageId
     }
 }
+
+struct Like {
+    let postId: UUID
+    let profileId: UUID
+}
+
+struct Comment: Identifiable {
+    let id: UUID
+    let postId: UUID
+    let authorId: UUID
+    let body: String
+    let createdAt: Date
+
+    init(
+        id: UUID = UUID(),
+        postId: UUID,
+        authorId: UUID,
+        body: String,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.postId = postId
+        self.authorId = authorId
+        self.body = body
+        self.createdAt = createdAt
+    }
+}
