@@ -42,7 +42,7 @@ final class NearbyService: NSObject, ObservableObject {
     var didReceiveSyncBundle: ((NearbySyncBundle) -> Bool)?
 
     private static let serviceId = "com.example.peers"
-    private static let protocolVersion = 4
+    private static let protocolVersion = 5
     private static let automaticSyncInterval: TimeInterval = 15 * 60
     private static let lastSyncDefaultsPrefix = "nearby.lastSuccessfulSync."
 
@@ -268,20 +268,29 @@ final class NearbyService: NSObject, ObservableObject {
             sessions[endpointId] = session
             finishIfReady(endpointId: endpointId)
 
-        case let .syncGraph(syncId, graph):
+        case let .syncGraph(syncId, graph, bundle):
             guard session.didFinish, let remoteProfile = session.remoteProfile else { return }
             session.incomingSyncIds.insert(syncId)
             sessions[endpointId] = session
             didReceiveSyncGraph?(graph)
-            if let bundle = makeSyncBundle?(remoteProfile.id) {
-                send(.syncBundle(id: syncId, bundle: bundle), to: endpointId)
-            }
+            let requestSucceeded = didReceiveSyncBundle?(bundle) == true
+            let responseBundle = makeSyncBundle?(remoteProfile.id)
+            send(
+                .syncBundle(
+                    id: syncId,
+                    bundle: responseBundle,
+                    requestSucceeded: requestSucceeded
+                ),
+                to: endpointId
+            )
 
-        case let .syncBundle(syncId, bundle):
+        case let .syncBundle(syncId, bundle, requestSucceeded):
             guard session.didFinish,
                   session.pendingSyncId == syncId,
                   let profileId = session.remoteProfile?.id else { return }
-            let succeeded = didReceiveSyncBundle?(bundle) == true
+            let succeeded = requestSucceeded && bundle.map {
+                didReceiveSyncBundle?($0) == true
+            } == true
             session.pendingSyncId = nil
             sessions[endpointId] = session
             if succeeded {
@@ -341,12 +350,13 @@ final class NearbyService: NSObject, ObservableObject {
         guard var session = sessions[endpointId], session.didFinish,
               session.pendingSyncId == nil,
               let profileId = session.remoteProfile?.id,
-              force || shouldAutomaticallySync(with: profileId) else { return }
+              force || shouldAutomaticallySync(with: profileId),
+              let bundle = makeSyncBundle?(profileId) else { return }
         let syncId = UUID()
         session.pendingSyncId = syncId
         sessions[endpointId] = session
         updatePeer(endpointId: endpointId, status: .syncing)
-        send(.syncGraph(id: syncId, graph: graph), to: endpointId)
+        send(.syncGraph(id: syncId, graph: graph, bundle: bundle), to: endpointId)
     }
 
     private func shouldAutomaticallySync(with profileId: ProfileID) -> Bool {
@@ -593,8 +603,8 @@ private extension NearbyService {
         case identity(profile: ProfileWire, challenge: Data)
         case proof(signature: Data)
         case connection(ConnectionWire)
-        case syncGraph(id: UUID, graph: NearbySyncGraph)
-        case syncBundle(id: UUID, bundle: NearbySyncBundle)
+        case syncGraph(id: UUID, graph: NearbySyncGraph, bundle: NearbySyncBundle)
+        case syncBundle(id: UUID, bundle: NearbySyncBundle?, requestSucceeded: Bool)
         case syncCompleted(id: UUID, succeeded: Bool)
     }
 
