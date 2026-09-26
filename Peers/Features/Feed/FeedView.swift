@@ -56,10 +56,11 @@ struct FeedView: View {
                             .padding(.horizontal, 20)
 
                             ForEach(appState.posts, id: \.id) { post in
+                                let author = appState.profiles[post.posterId]!
                                 PostCard(
                                     post: post,
                                     imageData: appState.postImages[post.imageId],
-                                    profile: appState.profiles[post.posterId],
+                                    profile: author,
                                     currentProfile: profile,
                                     appState: appState
                                 )

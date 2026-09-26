@@ -4,13 +4,13 @@ import UIKit
 struct PostCard: View {
     let post: Post
     let imageData: Data?
-    let profile: Profile?
+    let profile: Profile
     let currentProfile: Profile
     @ObservedObject var appState: AppState
     @State private var isShowingComments = false
 
     private var authorIntroducers: [Profile] {
-        profile.map { appState.introducers(for: $0.id) } ?? []
+        appState.introducers(for: profile.id)
     }
 
     var body: some View {
@@ -24,6 +24,7 @@ struct PostCard: View {
                         Image(uiImage: image)
                             .resizable()
                             .scaledToFill()
+                            .allowsHitTesting(false)
                     }
                     .clipped()
             } else {
@@ -35,6 +36,16 @@ struct PostCard: View {
                 }
                 .aspectRatio(4.0 / 3.0, contentMode: .fit)
             }
+
+            Text(
+                post.createdAt,
+                format: .dateTime.day().month(.abbreviated).year().hour().minute()
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
 
             if !authorIntroducers.isEmpty {
                 ConnectionIntroducersView(
@@ -103,7 +114,11 @@ struct PostCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PeersTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(PeersTheme.border))
+        .overlay {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(PeersTheme.border)
+                .allowsHitTesting(false)
+        }
         .shadow(color: .black.opacity(0.05), radius: 16, y: 8)
         .padding(.horizontal, 16)
         .sheet(isPresented: $isShowingComments) {
@@ -115,40 +130,32 @@ struct PostCard: View {
         }
     }
 
-    @ViewBuilder
     private var postAuthor: some View {
-        if let profile, profile.id != currentProfile.id {
-            NavigationLink {
-                ProfileView(
-                    profile: profile,
-                    currentProfile: currentProfile,
-                    appState: appState
-                )
-            } label: {
-                authorLabel
-                    .padding(16)
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("Opens profile")
-        } else {
+        NavigationLink {
+            ProfileView(
+                profile: profile,
+                currentProfile: currentProfile,
+                appState: appState
+            )
+        } label: {
             authorLabel
                 .padding(16)
         }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens profile")
     }
 
     private var authorLabel: some View {
         HStack(spacing: 10) {
-            PeerAvatar(name: profile?.name ?? "Peer",
-                       imageData: profile.flatMap { appState.profilePhoto(for: $0.id) })
+            PeerAvatar(name: profile.name,
+                       imageData: appState.profilePhoto(for: profile.id))
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(profile?.name ?? "Peer")
+                Text(profile.name)
                     .font(.subheadline.bold())
-                if let profile {
-                    Text("@\(profile.username)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Text("@\(profile.username)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
