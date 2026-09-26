@@ -52,9 +52,9 @@ final class PostRepository: PostRepositoryProtocol {
     }
 
     func save(_ post: Post) throws {
-        try database.run(DatabaseSchema.Posts.table.insert(
-            or: .replace,
-            DatabaseSchema.Posts.id <- post.id.uuidString,
+        let postId = post.id.uuidString
+        let table = DatabaseSchema.Posts.table
+        let values: [Setter] = [
             DatabaseSchema.Posts.posterId <- post.posterId,
             DatabaseSchema.Posts.description <- post.description,
             DatabaseSchema.Posts.imageId <- post.imageId.uuidString,
@@ -62,6 +62,12 @@ final class PostRepository: PostRepositoryProtocol {
             DatabaseSchema.Posts.createdAt <- post.createdAt.timeIntervalSince1970,
             DatabaseSchema.Posts.formatVersion <- Int64(post.formatVersion),
             DatabaseSchema.Posts.signature <- Blob(bytes: [UInt8](post.signature))
+        ]
+
+        try database.run(table.upsert(
+            [DatabaseSchema.Posts.id <- postId] + values,
+            onConflictOf: DatabaseSchema.Posts.id,
+            set: values
         ))
     }
 

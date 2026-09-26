@@ -13,10 +13,20 @@ enum SignedEntityVerifier {
 
     static func verify(_ profile: Profile) -> Bool {
         guard profile.formatVersion == EntityFormat.currentVersion,
+              profile.connectionCount >= 0,
               profile.id == SHA256.hash(data: profile.publicKey).hexString,
               let key = try? Curve25519.Signing.PublicKey(rawRepresentation: profile.publicKey)
         else { return false }
-        return key.isValidSignature(profile.signature, for: SignedEntityPayload.profile(
+        let payload = SignedEntityPayload.profile(
+            id: profile.id, publicKey: profile.publicKey, username: profile.username,
+            name: profile.name, bio: profile.bio,
+            postVisibility: profile.postVisibility.rawValue, connectionCount: profile.connectionCount,
+            revision: profile.revision,
+            formatVersion: profile.formatVersion
+        )
+        if key.isValidSignature(profile.signature, for: payload) { return true }
+        guard profile.connectionCount == 0 else { return false }
+        return key.isValidSignature(profile.signature, for: SignedEntityPayload.legacyProfile(
             id: profile.id, publicKey: profile.publicKey, username: profile.username,
             name: profile.name, bio: profile.bio,
             postVisibility: profile.postVisibility.rawValue, revision: profile.revision,

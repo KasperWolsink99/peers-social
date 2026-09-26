@@ -32,17 +32,23 @@ final class ProfileRepository: ProfileRepositoryProtocol {
     }
 
     func save(_ profile: Profile) throws {
-        try database.run(DatabaseSchema.Profiles.table.insert(
-            or: .replace,
-            DatabaseSchema.Profiles.id <- profile.id,
+        let table = DatabaseSchema.Profiles.table
+        let values: [Setter] = [
             DatabaseSchema.Profiles.username <- profile.username,
             DatabaseSchema.Profiles.name <- profile.name,
             DatabaseSchema.Profiles.bio <- profile.bio,
             DatabaseSchema.Profiles.postVisibility <- Int64(profile.postVisibility.rawValue),
+            DatabaseSchema.Profiles.connectionCount <- Int64(profile.connectionCount),
             DatabaseSchema.Profiles.publicKey <- Blob(bytes: [UInt8](profile.publicKey)),
             DatabaseSchema.Profiles.revision <- Int64(profile.revision),
             DatabaseSchema.Profiles.formatVersion <- Int64(profile.formatVersion),
             DatabaseSchema.Profiles.signature <- Blob(bytes: [UInt8](profile.signature))
+        ]
+
+        try database.run(table.upsert(
+            [DatabaseSchema.Profiles.id <- profile.id] + values,
+            onConflictOf: DatabaseSchema.Profiles.id,
+            set: values
         ))
     }
 
@@ -75,6 +81,7 @@ final class ProfileRepository: ProfileRepositoryProtocol {
             name: row[DatabaseSchema.Profiles.name],
             bio: row[DatabaseSchema.Profiles.bio],
             postVisibility: visibility,
+            connectionCount: Int(row[DatabaseSchema.Profiles.connectionCount]),
             revision: UInt64(row[DatabaseSchema.Profiles.revision]),
             formatVersion: Int(row[DatabaseSchema.Profiles.formatVersion]),
             signature: Data(row[DatabaseSchema.Profiles.signature].bytes)

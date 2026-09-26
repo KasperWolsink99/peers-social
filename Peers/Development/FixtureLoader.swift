@@ -91,16 +91,17 @@ enum FixtureLoader {
 
     private static func makePeople() throws -> [Person] {
         let values = [
-            ("maya", "Maya Chen", "Coffee, cameras, and long walks.", PostVisibility.friends),
-            ("noah", "Noah Williams", "Finding the best corners of the city.", .friends),
-            ("sofia", "Sofia Martins", "Food, friends, and small adventures.", .friends),
-            ("liam", "Liam Dubois", "A friend of Maya and Noah, two hops away.", .friendsOfFriends),
-            ("elena", "Elena Rossi", "In your extended network, three hops away.", .extendedNetwork)
+            ("maya", "Maya Chen", "Coffee, cameras, and long walks.", PostVisibility.friends, 2),
+            ("noah", "Noah Williams", "Finding the best corners of the city.", .friends, 2),
+            ("sofia", "Sofia Martins", "Food, friends, and small adventures.", .friends, 1),
+            ("liam", "Liam Dubois", "A friend of Maya and Noah, two hops away.", .friendsOfFriends, 3),
+            ("elena", "Elena Rossi", "In your extended network, three hops away.", .extendedNetwork, 1)
         ]
-        return try values.map { username, name, bio, visibility in
+        return try values.map { username, name, bio, visibility, connectionCount in
             let factory = SignedEntityFactory(identity: try .fixture(username))
             return Person(factory: factory, profile: try factory.profile(
-                username: username, name: name, bio: bio, postVisibility: visibility
+                username: username, name: name, bio: bio, postVisibility: visibility,
+                connectionCount: connectionCount
             ))
         }
     }

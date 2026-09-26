@@ -42,7 +42,7 @@ final class NearbyService: NSObject, ObservableObject {
     var didReceiveSyncBundle: ((NearbySyncBundle) -> Bool)?
 
     private static let serviceId = "com.example.peers"
-    private static let protocolVersion = 5
+    private static let protocolVersion = 6
     private static let automaticSyncInterval: TimeInterval = 15 * 60
     private static let lastSyncDefaultsPrefix = "nearby.lastSuccessfulSync."
 
@@ -93,6 +93,10 @@ final class NearbyService: NSObject, ObservableObject {
             errorMessage = error.localizedDescription
         }
 #endif
+    }
+
+    func updateCurrentProfile(_ profile: Profile) {
+        currentProfile = profile
     }
 
     func stop() {
@@ -615,6 +619,7 @@ private extension NearbyService {
         let name: String
         let bio: String
         let postVisibility: Int
+        let connectionCount: Int
         let revision: UInt64
         let formatVersion: Int
         let signature: Data
@@ -626,6 +631,7 @@ private extension NearbyService {
             name = profile.name
             bio = profile.bio
             postVisibility = profile.postVisibility.rawValue
+            connectionCount = profile.connectionCount
             revision = profile.revision
             formatVersion = profile.formatVersion
             signature = profile.signature
@@ -634,7 +640,8 @@ private extension NearbyService {
         var profile: Profile? {
             guard let visibility = PostVisibility(rawValue: postVisibility) else { return nil }
             return Profile(id: id, publicKey: publicKey, username: username, name: name, bio: bio,
-                           postVisibility: visibility, revision: revision,
+                           postVisibility: visibility, connectionCount: connectionCount,
+                           revision: revision,
                            formatVersion: formatVersion, signature: signature)
         }
     }

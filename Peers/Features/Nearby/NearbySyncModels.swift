@@ -36,28 +36,14 @@ enum ConnectionGraph {
         reachability(from: origin, profiles: profiles, connections: connections, limit: limit).distances
     }
 
+    static func connections(for profileId: ProfileID, profiles: [ProfileID: Profile],
+                            connections: [ProfileConnection]) -> Set<ProfileID> {
+        adjacency(profiles: profiles, connections: connections)[profileId, default: []]
+    }
+
     static func reachability(from origin: ProfileID, profiles: [ProfileID: Profile],
                              connections: [ProfileConnection], limit: Int = 3) -> Reachability {
-        let active = connections.filter(\.isConnected)
-        let records = Dictionary(grouping: active) {
-            EdgeKey($0.profileId, $0.connectedProfileId)
-        }
-        var adjacency: [ProfileID: Set<ProfileID>] = [:]
-
-        for (key, approvals) in records {
-            guard let first = profiles[key.first], let second = profiles[key.second],
-                  approvals.contains(where: { approval in
-                      approval.profileId == first.id && approval.connectedProfileId == second.id &&
-                      SignedEntityVerifier.verify(approval, author: first)
-                  }),
-                  approvals.contains(where: { approval in
-                      approval.profileId == second.id && approval.connectedProfileId == first.id &&
-                      SignedEntityVerifier.verify(approval, author: second)
-                  })
-            else { continue }
-            adjacency[first.id, default: []].insert(second.id)
-            adjacency[second.id, default: []].insert(first.id)
-        }
+        let adjacency = adjacency(profiles: profiles, connections: connections)
 
         var distances = [origin: 0]
         var queue = [origin]
@@ -90,6 +76,32 @@ enum ConnectionGraph {
             }
         }
         return Reachability(distances: distances, introducers: introducers)
+    }
+
+    private static func adjacency(profiles: [ProfileID: Profile],
+                                  connections: [ProfileConnection]) -> [ProfileID: Set<ProfileID>] {
+        let active = connections.filter(\.isConnected)
+        let records = Dictionary(grouping: active) {
+            EdgeKey($0.profileId, $0.connectedProfileId)
+        }
+        var adjacency: [ProfileID: Set<ProfileID>] = [:]
+
+        for (key, approvals) in records {
+            guard let first = profiles[key.first], let second = profiles[key.second],
+                  approvals.contains(where: { approval in
+                      approval.profileId == first.id && approval.connectedProfileId == second.id &&
+                      SignedEntityVerifier.verify(approval, author: first)
+                  }),
+                  approvals.contains(where: { approval in
+                      approval.profileId == second.id && approval.connectedProfileId == first.id &&
+                      SignedEntityVerifier.verify(approval, author: second)
+                  })
+            else { continue }
+            adjacency[first.id, default: []].insert(second.id)
+            adjacency[second.id, default: []].insert(first.id)
+        }
+
+        return adjacency
     }
 
     private struct EdgeKey: Hashable {

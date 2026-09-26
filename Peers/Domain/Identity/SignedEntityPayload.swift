@@ -9,8 +9,16 @@ enum SignedEntityPayload {
     }
 
     static func profile(id: ProfileID, publicKey: Data, username: String, name: String,
-                        bio: String, postVisibility: Int, revision: UInt64,
+                        bio: String, postVisibility: Int, connectionCount: Int, revision: UInt64,
                         formatVersion: Int) -> Data {
+        CanonicalEncoder(domain: "peers:profile:v\(formatVersion)").append(id).append(publicKey)
+            .append(username).append(name).append(bio).append(UInt64(postVisibility))
+            .append(UInt64(connectionCount)).append(revision).data
+    }
+
+    static func legacyProfile(id: ProfileID, publicKey: Data, username: String, name: String,
+                              bio: String, postVisibility: Int, revision: UInt64,
+                              formatVersion: Int) -> Data {
         CanonicalEncoder(domain: "peers:profile:v\(formatVersion)").append(id).append(publicKey)
             .append(username).append(name).append(bio).append(UInt64(postVisibility))
             .append(revision).data

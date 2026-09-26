@@ -18,8 +18,8 @@ final class AppState: ObservableObject {
     @Published private(set) var likeCounts: [UUID: Int] = [:]
     @Published private(set) var likedPostIds: Set<UUID> = []
     @Published private(set) var commentsByPost: [UUID: [Comment]] = [:]
-    @Published private(set) var connectionCount = 0
     @Published private(set) var connectedProfileIds: Set<ProfileID> = []
+    @Published private(set) var connectionIdsByProfile: [ProfileID: Set<ProfileID>] = [:]
     @Published private(set) var profileDistances: [ProfileID: Int] = [:]
     @Published private(set) var profileIntroducers: [ProfileID: Set<ProfileID>] = [:]
     @Published private(set) var postErrorMessage: String?
@@ -66,6 +66,12 @@ final class AppState: ObservableObject {
 
     func isConnected(to profileId: ProfileID) -> Bool {
         connectedProfileIds.contains(profileId)
+    }
+
+    func connections(for profileId: ProfileID) -> [Profile] {
+        connectionIdsByProfile[profileId, default: []]
+            .compactMap { profiles[$0] }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     func canViewPosts(from profile: Profile) -> Bool {
@@ -131,7 +137,8 @@ final class AppState: ObservableObject {
         do {
             let updated = try entityFactory.profile(
                 username: profile.username, name: profile.name, bio: profile.bio,
-                postVisibility: visibility, revision: profile.revision + 1
+                postVisibility: visibility, connectionCount: profile.connectionCount,
+                revision: profile.revision + 1
             )
             try profileRepository.saveCurrent(updated)
             profileState = .ready(updated)
@@ -155,6 +162,7 @@ final class AppState: ObservableObject {
                 name: profile.name,
                 bio: bio.trimmingCharacters(in: .whitespacesAndNewlines),
                 postVisibility: profile.postVisibility,
+                connectionCount: profile.connectionCount,
                 revision: profile.revision + 1
             )
             try profileRepository.saveCurrent(updated)
@@ -317,6 +325,7 @@ final class AppState: ObservableObject {
                 profilePhotoRepository: profilePhotoRepository,
                 currentFactory: entityFactory
             )
+            try refreshCurrentProfileConnectionCount()
             loadProfiles()
             loadPosts()
         } catch {
@@ -365,8 +374,9 @@ final class AppState: ObservableObject {
                 entityFactory = factory
                 profileState = .ready(profile)
                 loadProfiles()
+                try refreshCurrentProfileConnectionCount()
                 loadPosts()
-                nearbyService.start(profile: profile, factory: factory)
+                nearbyService.start(profile: currentProfile ?? profile, factory: factory)
             } else {
                 profileState = .needsProfile()
             }
@@ -413,6 +423,11 @@ final class AppState: ObservableObject {
 
         do {
             let connections = try connectionRepository.loadConnections()
+            connectionIdsByProfile = Dictionary(uniqueKeysWithValues: profiles.keys.map { profileId in
+                (profileId, ConnectionGraph.connections(
+                    for: profileId, profiles: profiles, connections: connections
+                ))
+            })
             let reachability = ConnectionGraph.reachability(
                 from: currentProfile.id, profiles: profiles, connections: connections
             )
@@ -420,7 +435,6 @@ final class AppState: ObservableObject {
             profileDistances = distances
             profileIntroducers = reachability.introducers
             connectedProfileIds = Set(distances.filter { $0.value == 1 }.map(\.key))
-            connectionCount = connectedProfileIds.count
             let loadedPosts = try postRepository.loadPosts().filter { post in
                 guard let author = profiles[post.posterId] else { return false }
                 return post.posterId == currentProfile.id ||
@@ -484,11 +498,37 @@ final class AppState: ObservableObject {
             }
             try connectionRepository.save(localConnection)
             try connectionRepository.save(remoteConnection)
+            try refreshCurrentProfileConnectionCount()
             loadProfiles()
             loadPosts()
         } catch {
             postErrorMessage = error.localizedDescription
         }
+    }
+
+    private func refreshCurrentProfileConnectionCount() throws {
+        guard let profileRepository, let connectionRepository, let entityFactory,
+              let profile = currentProfile else { return }
+        let loadedProfiles = try profileRepository.loadProfiles()
+        let profileMap = Dictionary(uniqueKeysWithValues: loadedProfiles.map { ($0.id, $0) })
+        let count = ConnectionGraph.connections(
+            for: profile.id,
+            profiles: profileMap,
+            connections: try connectionRepository.loadConnections()
+        ).count
+        guard count != profile.connectionCount else { return }
+        let updated = try entityFactory.profile(
+            username: profile.username,
+            name: profile.name,
+            bio: profile.bio,
+            postVisibility: profile.postVisibility,
+            connectionCount: count,
+            revision: profile.revision + 1
+        )
+        try profileRepository.saveCurrent(updated)
+        profileState = .ready(updated)
+        profiles[updated.id] = updated
+        nearbyService.updateCurrentProfile(updated)
     }
 
     private func makeNearbySyncGraph() -> NearbySyncGraph? {
@@ -528,6 +568,7 @@ final class AppState: ObservableObject {
                 try connectionRepository.save(connection)
                 savedConnections[key] = connection
             }
+            try refreshCurrentProfileConnectionCount()
             loadProfiles()
             loadPosts()
         } catch {

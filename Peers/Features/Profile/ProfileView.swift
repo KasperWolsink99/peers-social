@@ -169,9 +169,17 @@ struct ProfileView: View {
                 }
                 HStack(spacing: 18) {
                     profileStat(value: posts.count, label: "Posts")
-                    if isCurrentProfile {
-                        profileStat(value: appState.connectionCount, label: "Connections")
+                    NavigationLink {
+                        ProfileConnectionsView(
+                            profile: profile,
+                            currentProfile: currentProfile,
+                            appState: appState
+                        )
+                    } label: {
+                        profileStat(value: profile.connectionCount, label: "Connections")
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("View \(profile.connectionCount) connections")
                 }
                     .padding(.top, 5)
             }

@@ -18,15 +18,17 @@ final class SignedEntityFactory {
 
     func profile(username: String, name: String, bio: String,
                  postVisibility: PostVisibility = .friends,
+                 connectionCount: Int = 0,
                  revision: UInt64 = 1) throws -> Profile {
         let version = EntityFormat.currentVersion
         let signature = try identity.sign(SignedEntityPayload.profile(
             id: identity.profileId, publicKey: identity.publicKey, username: username, name: name,
-            bio: bio, postVisibility: postVisibility.rawValue,
+            bio: bio, postVisibility: postVisibility.rawValue, connectionCount: connectionCount,
             revision: revision, formatVersion: version
         ))
         return Profile(id: identity.profileId, publicKey: identity.publicKey, username: username,
                        name: name, bio: bio, postVisibility: postVisibility,
+                       connectionCount: connectionCount,
                        revision: revision, formatVersion: version,
                        signature: signature)
     }
