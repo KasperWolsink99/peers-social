@@ -1,0 +1,95 @@
+import SwiftUI
+
+enum PeersTheme {
+    static let accent = Color(red: 0.39, green: 0.30, blue: 0.95)
+    static let accentSoft = accent.opacity(0.12)
+    static let background = Color(uiColor: .systemGroupedBackground)
+    static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+    static let border = Color.primary.opacity(0.07)
+}
+
+struct PeersBackground: View {
+    var body: some View {
+        ZStack {
+            PeersTheme.background
+            Circle()
+                .fill(PeersTheme.accent.opacity(0.10))
+                .frame(width: 280, height: 280)
+                .blur(radius: 15)
+                .offset(x: 150, y: -330)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+struct PeerAvatar: View {
+    let name: String
+    var size: CGFloat = 44
+
+    private var initials: String {
+        let words = name.split(separator: " ").prefix(2)
+        let result = words.compactMap(\.first).map(String.init).joined()
+        return result.isEmpty ? "P" : result.uppercased()
+    }
+
+    var body: some View {
+        Text(initials)
+            .font(.system(size: size * 0.34, weight: .bold, design: .rounded))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(LinearGradient(
+                colors: [PeersTheme.accent, Color(red: 0.73, green: 0.35, blue: 0.94)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ))
+            .clipShape(Circle())
+            .overlay(Circle().stroke(.white.opacity(0.7), lineWidth: 2))
+            .shadow(color: PeersTheme.accent.opacity(0.22), radius: 8, y: 4)
+            .accessibilityLabel("\(name)'s profile")
+    }
+}
+
+struct PeersField<Content: View>: View {
+    let title: String
+    let icon: String
+    let content: Content
+
+    init(title: String, icon: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.icon = icon
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased())
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.secondary)
+                .tracking(0.8)
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Image(systemName: icon)
+                    .foregroundStyle(PeersTheme.accent)
+                    .frame(width: 20)
+                content
+            }
+            .padding(16)
+            .background(PeersTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(PeersTheme.border))
+        }
+    }
+}
+
+struct PeersPrimaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.headline)
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+            .background(PeersTheme.accent.opacity(configuration.isPressed ? 0.78 : 1))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .shadow(color: PeersTheme.accent.opacity(0.24), radius: 12, y: 6)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .animation(.easeOut(duration: 0.16), value: configuration.isPressed)
+    }
+}

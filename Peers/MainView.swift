@@ -8,29 +8,54 @@ struct MainView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if appState.posts.isEmpty {
-                    VStack(spacing: 16) {
-                        Image(systemName: "photo.on.rectangle.angled")
-                            .font(.system(size: 48))
-                            .foregroundStyle(.secondary)
+            ZStack {
+                PeersBackground()
 
-                        Text("No Posts Yet")
+                if appState.posts.isEmpty {
+                    VStack(spacing: 18) {
+                        ZStack {
+                            Circle()
+                                .fill(PeersTheme.accentSoft)
+                                .frame(width: 112, height: 112)
+                            Image(systemName: "photo.stack.fill")
+                                .font(.system(size: 42, weight: .medium))
+                                .foregroundStyle(PeersTheme.accent)
+                        }
+
+                        Text("Start the conversation")
                             .font(.title2.bold())
 
-                        Text("Share the first photo with your peers.")
+                        Text("Share a moment and give your nearby\npeers something to talk about.")
+                            .font(.subheadline)
+                            .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
 
-                        Button("Create Post") {
+                        Button {
                             appState.clearPostError()
                             isCreatingPost = true
+                        } label: {
+                            Label("Share your first post", systemImage: "plus")
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(PeersPrimaryButtonStyle())
+                        .padding(.top, 8)
                     }
-                    .padding()
+                    .padding(28)
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: 24) {
+                        LazyVStack(spacing: 18) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("YOUR CIRCLE")
+                                        .font(.caption2.bold())
+                                        .tracking(1.2)
+                                        .foregroundStyle(PeersTheme.accent)
+                                    Text("Latest moments")
+                                        .font(.title2.bold())
+                                }
+                                Spacer()
+                            }
+                            .padding(.horizontal, 20)
+
                             ForEach(appState.posts, id: \.id) { post in
                                 PostCard(
                                     post: post,
@@ -39,7 +64,7 @@ struct MainView: View {
                                 )
                             }
                         }
-                        .padding(.vertical)
+                        .padding(.vertical, 18)
                     }
                     .refreshable {
                         appState.reloadPosts()
@@ -47,13 +72,18 @@ struct MainView: View {
                 }
             }
             .navigationTitle("Peers")
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         appState.clearPostError()
                         isCreatingPost = true
                     } label: {
-                        Image(systemName: "plus.square")
+                        Image(systemName: "plus")
+                            .font(.body.bold())
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(PeersTheme.accent, in: Circle())
                     }
                     .accessibilityLabel("Create post")
                 }
@@ -86,6 +116,7 @@ struct MainView: View {
                 Text(appState.postErrorMessage ?? "An unknown error occurred.")
             }
         }
+        .tint(PeersTheme.accent)
     }
 }
 
@@ -95,15 +126,13 @@ private struct PostCard: View {
     let profile: Profile?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "person.crop.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(.tint)
+                PeerAvatar(name: profile?.name ?? "Peer")
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(profile?.name ?? "Peer")
-                        .font(.subheadline.weight(.semibold))
+                        .font(.subheadline.bold())
                     if let profile {
                         Text("@\(profile.username)")
                             .font(.caption)
@@ -111,14 +140,14 @@ private struct PostCard: View {
                     }
                 }
             }
-            .padding(.horizontal)
+            .padding(16)
 
             if let imageData, let image = UIImage(data: imageData) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
                     .frame(maxWidth: .infinity)
-                    .aspectRatio(1, contentMode: .fill)
+                    .aspectRatio(4.0 / 3.0, contentMode: .fill)
                     .clipped()
             } else {
                 ZStack {
@@ -127,14 +156,20 @@ private struct PostCard: View {
                         .font(.largeTitle)
                         .foregroundStyle(.secondary)
                 }
-                .aspectRatio(1, contentMode: .fit)
+                .aspectRatio(4.0 / 3.0, contentMode: .fit)
             }
 
             if !post.description.isEmpty {
                 Text(post.description)
                     .font(.body)
-                    .padding(.horizontal)
+                    .lineSpacing(3)
+                    .padding(16)
             }
         }
+        .background(PeersTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(PeersTheme.border))
+        .shadow(color: .black.opacity(0.05), radius: 16, y: 8)
+        .padding(.horizontal, 16)
     }
 }

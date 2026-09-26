@@ -15,33 +15,60 @@ struct ProfileCreationView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Profile") {
-                    TextField("Username", text: $username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+            ZStack {
+                PeersBackground()
 
-                    TextField("Name", text: $name)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Image(systemName: "person.2.fill")
+                                .font(.system(size: 28, weight: .semibold))
+                                .foregroundStyle(PeersTheme.accent)
+                                .frame(width: 58, height: 58)
+                                .background(PeersTheme.accentSoft, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            Text("Welcome to Peers")
+                                .font(.largeTitle.bold())
+                            Text("Create a profile so the people around you know who they're sharing with.")
+                                .foregroundStyle(.secondary)
+                                .lineSpacing(3)
+                        }
 
-                    TextField("Bio", text: $bio, axis: .vertical)
-                        .lineLimit(3...6)
-                }
+                        VStack(spacing: 18) {
+                            PeersField(title: "Username", icon: "at") {
+                                TextField("yourhandle", text: $username)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            }
+                            PeersField(title: "Name", icon: "person.fill") {
+                                TextField("Your name", text: $name)
+                            }
+                            PeersField(title: "Bio", icon: "text.alignleft") {
+                                TextField("A little about you", text: $bio, axis: .vertical)
+                                    .lineLimit(3...5)
+                            }
+                        }
 
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .foregroundStyle(.red)
+                        if let errorMessage {
+                            Label(errorMessage, systemImage: "exclamationmark.circle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                        }
+
+                        Button("Create my profile") {
+                            onSave(username, name, bio)
+                        }
+                        .buttonStyle(PeersPrimaryButtonStyle())
+                        .disabled(!canSave)
+                        .opacity(canSave ? 1 : 0.45)
                     }
-                }
-
-                Section {
-                    Button("Save Profile") {
-                        onSave(username, name, bio)
-                    }
-                    .disabled(!canSave)
+                    .padding(24)
                 }
             }
-            .navigationTitle("Create Profile")
+            .toolbar(.hidden, for: .navigationBar)
         }
+        .tint(PeersTheme.accent)
     }
 }

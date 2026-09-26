@@ -15,35 +15,61 @@ struct CreatePostView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Photo") {
-                    PhotosPicker(selection: $selectedItem, matching: .images) {
-                        if let imageData, let image = UIImage(data: imageData) {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxWidth: .infinity, maxHeight: 320)
-                        } else {
-                            Label("Choose a Photo", systemImage: "photo.badge.plus")
-                                .frame(maxWidth: .infinity, minHeight: 120)
+            ZStack {
+                PeersBackground()
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        Text("Share something that feels worth remembering.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+
+                        PhotosPicker(selection: $selectedItem, matching: .images) {
+                            if let imageData, let image = UIImage(data: imageData) {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(maxWidth: .infinity, maxHeight: 380)
+                                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                            } else {
+                                VStack(spacing: 14) {
+                                    Image(systemName: "photo.badge.plus")
+                                        .font(.system(size: 36, weight: .medium))
+                                        .foregroundStyle(PeersTheme.accent)
+                                    Text("Choose a photo").font(.headline)
+                                    Text("Tap to browse your photo library")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 220)
+                                .background(PeersTheme.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                        .stroke(PeersTheme.accent.opacity(0.22), style: StrokeStyle(lineWidth: 1.5, dash: [7]))
+                                )
+                            }
+                        }
+
+                        if isLoadingImage {
+                            ProgressView("Preparing photo…")
+                                .frame(maxWidth: .infinity)
+                        }
+
+                        PeersField(title: "Caption", icon: "text.quote") {
+                            TextField("What's happening?", text: $description, axis: .vertical)
+                                .lineLimit(3...8)
+                        }
+
+                        if let message = imageErrorMessage ?? errorMessage {
+                            Label(message, systemImage: "exclamationmark.circle.fill")
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
                         }
                     }
-
-                    if isLoadingImage {
-                        ProgressView("Loading photo…")
-                    }
-                }
-
-                Section("Caption") {
-                    TextField("Write a caption…", text: $description, axis: .vertical)
-                        .lineLimit(3...8)
-                }
-
-                if let message = imageErrorMessage ?? errorMessage {
-                    Section {
-                        Text(message)
-                            .foregroundStyle(.red)
-                    }
+                    .padding(20)
                 }
             }
             .navigationTitle("New Post")
@@ -56,11 +82,13 @@ struct CreatePostView: View {
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Share") {
+                    Button {
                         guard let imageData else { return }
                         if onSave(description, imageData) {
                             dismiss()
                         }
+                    } label: {
+                        Text("Share").fontWeight(.bold)
                     }
                     .disabled(imageData == nil || isLoadingImage)
                 }
@@ -89,6 +117,7 @@ struct CreatePostView: View {
                 }
             }
         }
+        .tint(PeersTheme.accent)
     }
 }
 
