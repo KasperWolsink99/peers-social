@@ -1,19 +1,13 @@
 import Foundation
 import SQLite
 
-protocol PostRepositoryProtocol {
-    func loadPosts() throws -> [Post]
-    func loadPosts(for profileIds: Set<ProfileID>) throws -> [Post]
-    func save(_ post: Post) throws
-    func saveImage(_ data: Data, id: UUID) throws
-    func loadImage(id: UUID) throws -> Data?
-}
-
 final class PostRepository: PostRepositoryProtocol {
     private let database: Connection
+    private let imageDirectory: URL
 
-    init(database: Connection) {
+    init(database: Connection, imageDirectory: URL) {
         self.database = database
+        self.imageDirectory = imageDirectory
     }
 
     func loadPosts() throws -> [Post] {
@@ -72,7 +66,7 @@ final class PostRepository: PostRepositoryProtocol {
     }
 
     func saveImage(_ data: Data, id: UUID) throws {
-        let directory = try imageDirectory()
+        let directory = imageDirectory
         try FileManager.default.createDirectory(
             at: directory,
             withIntermediateDirectories: true
@@ -81,26 +75,13 @@ final class PostRepository: PostRepositoryProtocol {
     }
 
     func loadImage(id: UUID) throws -> Data? {
-        let fileURL = try imageDirectory().appendingPathComponent(id.uuidString)
+        let fileURL = imageDirectory.appendingPathComponent(id.uuidString)
 
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             return nil
         }
 
         return try Data(contentsOf: fileURL)
-    }
-
-    private func imageDirectory() throws -> URL {
-        let applicationSupport = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
-
-        return applicationSupport
-            .appendingPathComponent("Peers", isDirectory: true)
-            .appendingPathComponent("Images", isDirectory: true)
     }
 }
 

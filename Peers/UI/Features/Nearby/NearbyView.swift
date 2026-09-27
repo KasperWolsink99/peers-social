@@ -2,14 +2,13 @@ import SwiftUI
 
 struct NearbyView: View {
     @ObservedObject var appState: AppState
-    @ObservedObject var nearbyService: NearbyService
 
     private var connectedPeers: [NearbyPeer] {
-        nearbyService.peers.filter { appState.isConnected(to: $0.profileId) }
+        appState.nearbyPeers.filter { appState.isConnected(to: $0.profileId) }
     }
 
     private var newPeers: [NearbyPeer] {
-        nearbyService.peers.filter { !appState.isConnected(to: $0.profileId) }
+        appState.nearbyPeers.filter { !appState.isConnected(to: $0.profileId) }
     }
 
     private var offlineConnections: [Profile] {
@@ -40,11 +39,11 @@ struct NearbyView: View {
                             Image(systemName: "dot.radiowaves.left.and.right")
                                 .font(.title2)
                                 .foregroundStyle(.secondary)
-                            Text(nearbyService.errorMessage == nil
+                            Text(appState.nearbyErrorMessage == nil
                                  ? "No nearby users"
                                  : "Nearby unavailable")
                                 .font(.headline)
-                            Text(nearbyService.errorMessage
+                            Text(appState.nearbyErrorMessage
                                  ?? "Keep this screen open while looking for people nearby.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
@@ -63,10 +62,10 @@ struct NearbyView: View {
             .alert(
                 "Connection request",
                 isPresented: Binding(
-                    get: { nearbyService.incomingRequest != nil },
+                    get: { appState.incomingNearbyRequest != nil },
                     set: { if !$0 { appState.respondToNearbyRequest(accept: false) } }
                 ),
-                presenting: nearbyService.incomingRequest
+                presenting: appState.incomingNearbyRequest
             ) { _ in
                 Button("Decline", role: .cancel) {
                     appState.respondToNearbyRequest(accept: false)
@@ -87,7 +86,7 @@ struct NearbyView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(profile.name).font(.headline)
                 Text("@\(profile.username)").foregroundStyle(.secondary)
-                if let date = nearbyService.lastSyncDate(for: profile.id) {
+                if let date = appState.lastSyncDate(for: profile.id) {
                     Text("Last synced \(date, style: .relative)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -115,7 +114,7 @@ struct NearbyView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(profile.name).font(.headline)
                             Text("@\(profile.username)").foregroundStyle(.secondary)
-                            if let date = nearbyService.lastSyncDate(for: profile.id) {
+                            if let date = appState.lastSyncDate(for: profile.id) {
                                 Text("Last synced \(date, style: .relative)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)

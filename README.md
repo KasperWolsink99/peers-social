@@ -2,6 +2,58 @@
 
 A minimal SwiftUI iOS app configured for [Google Nearby Connections for Swift](https://developers.google.com/nearby/connections/swift/get-started).
 
+## Code structure
+
+The project remains a single Xcode application target, organized into ordinary
+folders. Xcode's synchronized `Peers` group includes the source files automatically.
+
+```text
+Peers/
+  App/                 Startup and production dependency construction
+    Development/       Debug sample-data generation
+  UI/                  SwiftUI views and the thin AppState observation adapter
+    Features/
+    DesignSystem/
+  Application/
+    API/               PeersApplication, application state, repository contracts
+    Domain/            Models, signing, connection graphs, visibility rules
+    Storage/           SQLite, image files, Keychain, sync metadata
+    Sync/              Sync sessions, wire protocol, data preparation and merging
+      Transport/       Nearby implementation of PeerTransport
+```
+
+```text
+SwiftUI -> AppState -> PeersApplication -> Domain rules / Repository interfaces
+                              |
+                              +-> SyncDataService -> Repository interfaces
+                              |
+                              +-> SyncEngine -> PeerTransport -> NearbyTransport
+```
+
+`PeersApplication` is the production entry point for actions and queries. It
+publishes state with Combine and runs on the main actor. `AppState` forwards
+operations and observation to SwiftUI; views do not access the sync engine or
+storage directly. Existing synchronous operation results and error state are
+retained. Sync requests initiate an exchange; peer status and last-successful-sync
+dates expose its progress and outcome.
+
+`AppComposition` constructs production dependencies. Repository creation is a
+throwing closure so startup failures remain visible and retryable. Database and
+image directories are injected, as are the identity key store, clock, scheduler,
+sync metadata store, and transport. Production keeps the existing database path,
+image paths, Keychain identifiers, and UserDefaults keys.
+
+The sync engine owns authentication, packet encoding/chunking, protocol version 7,
+and graph-before-content exchange. It calls application callbacks to prepare or
+apply data. Only `NearbyTransport` imports the Nearby SDK; the simulator restriction
+lives there, so a future alternative transport can run the same engine in a
+simulator. Transport callbacks and scheduled actions must run on the main queue.
+
+A future test HTTP adapter can call `PeersApplication` directly, without SwiftUI.
+A harness can supply isolated repositories and keys, controlled time and sync
+metadata, and an implementation of `PeerTransport` that carries the same packets.
+Neither an HTTP server nor an alternative transport is included yet.
+
 ## Run
 
 1. Open `Peers.xcodeproj` in Xcode.

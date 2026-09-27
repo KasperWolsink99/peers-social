@@ -1,11 +1,6 @@
 import Foundation
 import Security
 
-protocol PrivateKeyStore {
-    func save(_ data: Data) throws
-    func load() throws -> Data?
-}
-
 final class KeychainPrivateKeyStore: PrivateKeyStore {
     private let service = "nl.kasperwolsink.peers.identity"
     private let account = "current-profile-signing-key"
@@ -40,14 +35,3 @@ final class KeychainPrivateKeyStore: PrivateKeyStore {
     }
 }
 
-enum IdentityError: LocalizedError {
-    case keychain(OSStatus)
-    case missingPrivateKey
-
-    var errorDescription: String? {
-        switch self {
-        case .keychain(let status): "Unable to access the signing key (\(status))."
-        case .missingPrivateKey: "The profile signing key is unavailable."
-        }
-    }
-}

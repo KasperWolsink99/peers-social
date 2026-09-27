@@ -1,16 +1,14 @@
 import Foundation
 import SQLite
 
-protocol ProfilePhotoRepositoryProtocol {
-    func loadPhotos() throws -> [ProfilePhoto]
-    func save(_ photo: ProfilePhoto, imageData: Data) throws
-    func loadImage(profileId: ProfileID) throws -> Data?
-}
-
 final class ProfilePhotoRepository: ProfilePhotoRepositoryProtocol {
     private let database: Connection
+    private let imageDirectory: URL
 
-    init(database: Connection) { self.database = database }
+    init(database: Connection, imageDirectory: URL) {
+        self.database = database
+        self.imageDirectory = imageDirectory
+    }
 
     func loadPhotos() throws -> [ProfilePhoto] {
         try database.prepare(DatabaseSchema.ProfilePhotos.table).map { row in
@@ -25,7 +23,7 @@ final class ProfilePhotoRepository: ProfilePhotoRepositoryProtocol {
     }
 
     func save(_ photo: ProfilePhoto, imageData: Data) throws {
-        let directory = try imageDirectory()
+        let directory = imageDirectory
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try imageData.write(to: directory.appendingPathComponent(photo.profileId), options: .atomic)
         try database.run(DatabaseSchema.ProfilePhotos.table.insert(
@@ -39,15 +37,8 @@ final class ProfilePhotoRepository: ProfilePhotoRepositoryProtocol {
     }
 
     func loadImage(profileId: ProfileID) throws -> Data? {
-        let url = try imageDirectory().appendingPathComponent(profileId)
+        let url = imageDirectory.appendingPathComponent(profileId)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         return try Data(contentsOf: url)
-    }
-
-    private func imageDirectory() throws -> URL {
-        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                    appropriateFor: nil, create: true)
-            .appendingPathComponent("Peers", isDirectory: true)
-            .appendingPathComponent("ProfilePhotos", isDirectory: true)
     }
 }

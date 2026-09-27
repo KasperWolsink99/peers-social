@@ -1,15 +1,6 @@
 import Foundation
 import SQLite
 
-protocol InteractionRepositoryProtocol {
-    func loadLikes() throws -> [Like]
-    func save(_ like: Like) throws
-    func loadComments() throws -> [Comment]
-    func addComment(_ comment: Comment) throws
-    func deleteComment(_ tombstone: DeletionTombstone) throws
-    func loadDeletions() throws -> [DeletionTombstone]
-}
-
 final class InteractionRepository: InteractionRepositoryProtocol {
     private let database: Connection
 

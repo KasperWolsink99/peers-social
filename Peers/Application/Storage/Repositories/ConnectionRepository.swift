@@ -1,12 +1,6 @@
 import Foundation
 import SQLite
 
-protocol ConnectionRepositoryProtocol {
-    func loadConnections() throws -> [ProfileConnection]
-    func loadConnections(profileId: ProfileID) throws -> [ProfileConnection]
-    func save(_ connection: ProfileConnection) throws
-}
-
 final class ConnectionRepository: ConnectionRepositoryProtocol {
     private let database: SQLite.Connection
 

@@ -11,7 +11,7 @@ struct MainView: View {
                     Label("Feed", systemImage: "house.fill")
                 }
 
-            NearbyView(appState: appState, nearbyService: appState.nearbyService)
+            NearbyView(appState: appState)
                 .tabItem {
                     Label("Nearby", systemImage: "dot.radiowaves.left.and.right")
                 }

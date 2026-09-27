@@ -8,8 +8,10 @@ enum ProfileState {
     case failed(String)
 }
 
+/// Production application entry point, shared by presentation and future harness adapters.
+/// Actions run on the main actor; state changes are published through Combine.
 @MainActor
-final class AppState: ObservableObject {
+final class PeersApplication: ObservableObject {
     @Published private(set) var profileState: ProfileState = .loading
     @Published private(set) var posts: [Post] = []
     @Published private(set) var profiles: [ProfileID: Profile] = [:]
@@ -24,40 +26,66 @@ final class AppState: ObservableObject {
     @Published private(set) var profileIntroducers: [ProfileID: Set<ProfileID>] = [:]
     @Published private(set) var postErrorMessage: String?
 
-    let nearbyService = NearbyService()
+    private let syncEngine: SyncEngine
+    private let makeRepositories: () throws -> ApplicationRepositories
+    private let clock: ApplicationClock
+    private var syncObservation: AnyCancellable?
+#if DEBUG
+    var loadFixtures: ((ApplicationRepositories, SignedEntityFactory) throws -> Void)?
+#endif
 
     private var profileRepository: ProfileRepositoryProtocol?
     private var postRepository: PostRepositoryProtocol?
     private var profilePhotoRepository: ProfilePhotoRepositoryProtocol?
     private var interactionRepository: InteractionRepositoryProtocol?
     private var connectionRepository: ConnectionRepositoryProtocol?
-    private let identityService = IdentityService()
+    private let identityService: IdentityService
     private var entityFactory: SignedEntityFactory?
+    private var syncDataService: SyncDataService?
     private var likeSequences: [UUID: UInt64] = [:]
 
-    init() {
-        nearbyService.didEstablishConnection = { [weak self] profile, localConnection, remoteConnection in
+    init(syncEngine: SyncEngine, identityService: IdentityService,
+         clock: ApplicationClock,
+         makeRepositories: @escaping () throws -> ApplicationRepositories) {
+        self.syncEngine = syncEngine
+        self.identityService = identityService
+        self.clock = clock
+        self.makeRepositories = makeRepositories
+        syncObservation = syncEngine.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        syncEngine.didEstablishConnection = { [weak self] profile, localConnection, remoteConnection in
             self?.saveNearbyConnection(
                 profile: profile,
                 localConnection: localConnection,
                 remoteConnection: remoteConnection
             )
         }
-        nearbyService.isExistingConnection = { [weak self] profileId in
+        syncEngine.isExistingConnection = { [weak self] profileId in
             self?.isConnected(to: profileId) == true
         }
-        nearbyService.makeSyncGraph = { [weak self] in self?.makeNearbySyncGraph() }
-        nearbyService.didReceiveSyncGraph = { [weak self] graph in
+        syncEngine.makeSyncGraph = { [weak self] in self?.makeNearbySyncGraph() }
+        syncEngine.didReceiveSyncGraph = { [weak self] graph in
             self?.receiveNearbySyncGraph(graph) == true
         }
-        nearbyService.makeSyncBundle = { [weak self] profileId in
+        syncEngine.makeSyncBundle = { [weak self] profileId in
             self?.makeNearbySyncBundle(for: profileId)
         }
-        nearbyService.didReceiveSyncBundle = { [weak self] bundle in
+        syncEngine.didReceiveSyncBundle = { [weak self] bundle in
             self?.receiveNearbySyncBundle(bundle) == true
         }
-        bootstrapDatabase()
+        bootstrapStorage()
     }
+
+    var nearbyPeers: [NearbyPeer] { syncEngine.peers }
+    var incomingNearbyRequest: IncomingNearbyRequest? { syncEngine.incomingRequest }
+    var nearbyErrorMessage: String? { syncEngine.errorMessage }
+
+    func lastSyncDate(for profileId: ProfileID) -> Date? {
+        syncEngine.lastSyncDate(for: profileId)
+    }
+
+    func requestSync() { syncEngine.syncConnectedPeers(force: true) }
 
     var currentProfile: Profile? {
         guard case .ready(let profile) = profileState else { return nil }
@@ -75,8 +103,8 @@ final class AppState: ObservableObject {
     }
 
     func canViewPosts(from profile: Profile) -> Bool {
-        profile.id == currentProfile?.id ||
-        profileDistances[profile.id].map { $0 <= profile.postVisibility.rawValue } == true
+        ContentVisibility.canViewPosts(from: profile, viewerId: currentProfile?.id,
+                                       distances: profileDistances)
     }
 
     func introducers(for profileId: ProfileID) -> [Profile] {
@@ -92,11 +120,11 @@ final class AppState: ObservableObject {
     }
 
     func requestNearbyConnection(to peer: NearbyPeer) {
-        nearbyService.requestConnection(to: peer)
+        syncEngine.requestConnection(to: peer)
     }
 
     func respondToNearbyRequest(accept: Bool) {
-        nearbyService.respondToIncomingRequest(accept: accept)
+        syncEngine.respondToIncomingRequest(accept: accept)
     }
 
     func saveProfile(username: String, name: String, bio: String, imageData: Data?,
@@ -125,7 +153,7 @@ final class AppState: ObservableObject {
             loadProfiles()
             loadProfilePhotos()
             loadPosts()
-            nearbyService.start(profile: profile, factory: factory)
+            syncEngine.start(profile: profile, factory: factory)
         } catch {
             profileState = .needsProfile(errorMessage: error.localizedDescription)
         }
@@ -143,7 +171,7 @@ final class AppState: ObservableObject {
             try profileRepository.saveCurrent(updated)
             profileState = .ready(updated)
             profiles[updated.id] = updated
-            nearbyService.start(profile: updated, factory: entityFactory)
+            syncEngine.start(profile: updated, factory: entityFactory)
             loadPosts()
         } catch {
             postErrorMessage = error.localizedDescription
@@ -182,7 +210,7 @@ final class AppState: ObservableObject {
             profileState = .ready(updated)
             profiles[updated.id] = updated
             postErrorMessage = nil
-            nearbyService.start(profile: updated, factory: entityFactory)
+            syncEngine.start(profile: updated, factory: entityFactory)
             loadPosts()
             return true
         } catch {
@@ -193,7 +221,7 @@ final class AppState: ObservableObject {
 
     func retryLoading() {
         if profileRepository == nil {
-            bootstrapDatabase()
+            bootstrapStorage()
         } else {
             loadProfile()
         }
@@ -209,7 +237,7 @@ final class AppState: ObservableObject {
         do {
             let post = try entityFactory.post(
                 description: description.trimmingCharacters(in: .whitespacesAndNewlines),
-                imageData: imageData
+                imageData: imageData, createdAt: clock.now
             )
             guard post.posterId == posterId else { throw IdentityError.missingPrivateKey }
             try postRepository.saveImage(imageData, id: post.imageId)
@@ -217,7 +245,7 @@ final class AppState: ObservableObject {
             postImages[post.imageId] = imageData
             posts.insert(post, at: 0)
             postErrorMessage = nil
-            nearbyService.syncConnectedPeers()
+            syncEngine.syncConnectedPeers()
             return true
         } catch {
             postErrorMessage = error.localizedDescription
@@ -257,7 +285,7 @@ final class AppState: ObservableObject {
                 likeCounts[postId] = max(0, likeCounts[postId, default: 0] - 1)
             }
             postErrorMessage = nil
-            nearbyService.syncConnectedPeers()
+            syncEngine.syncConnectedPeers()
         } catch {
             postErrorMessage = error.localizedDescription
         }
@@ -274,12 +302,12 @@ final class AppState: ObservableObject {
         guard !trimmedBody.isEmpty else { return false }
 
         do {
-            let comment = try entityFactory.comment(postId: postId, body: trimmedBody)
+            let comment = try entityFactory.comment(postId: postId, body: trimmedBody, createdAt: clock.now)
             guard comment.authorId == authorId else { throw IdentityError.missingPrivateKey }
             try interactionRepository.addComment(comment)
             commentsByPost[postId, default: []].append(comment)
             postErrorMessage = nil
-            nearbyService.syncConnectedPeers()
+            syncEngine.syncConnectedPeers()
             return true
         } catch {
             postErrorMessage = error.localizedDescription
@@ -295,7 +323,7 @@ final class AppState: ObservableObject {
             try interactionRepository.deleteComment(try entityFactory.deletion(for: comment))
             commentsByPost[comment.postId]?.removeAll { $0.id == comment.id }
             postErrorMessage = nil
-            nearbyService.syncConnectedPeers()
+            syncEngine.syncConnectedPeers()
         } catch {
             postErrorMessage = error.localizedDescription
         }
@@ -317,14 +345,12 @@ final class AppState: ObservableObject {
         }
 
         do {
-            try FixtureLoader.load(
-                profileRepository: profileRepository,
-                postRepository: postRepository,
-                interactionRepository: interactionRepository,
-                connectionRepository: connectionRepository,
-                profilePhotoRepository: profilePhotoRepository,
-                currentFactory: entityFactory
-            )
+            guard let loadFixtures else { return }
+            try loadFixtures(ApplicationRepositories(
+                profiles: profileRepository, posts: postRepository,
+                photos: profilePhotoRepository, interactions: interactionRepository,
+                connections: connectionRepository
+            ), entityFactory)
             try refreshCurrentProfileConnectionCount()
             loadProfiles()
             loadPosts()
@@ -334,14 +360,15 @@ final class AppState: ObservableObject {
     }
 #endif
 
-    private func bootstrapDatabase() {
+    private func bootstrapStorage() {
         do {
-            let databaseManager = try DatabaseManager()
-            profileRepository = ProfileRepository(database: databaseManager.connection)
-            profilePhotoRepository = ProfilePhotoRepository(database: databaseManager.connection)
-            postRepository = PostRepository(database: databaseManager.connection)
-            interactionRepository = InteractionRepository(database: databaseManager.connection)
-            connectionRepository = ConnectionRepository(database: databaseManager.connection)
+            let repositories = try makeRepositories()
+            profileRepository = repositories.profiles
+            profilePhotoRepository = repositories.photos
+            postRepository = repositories.posts
+            interactionRepository = repositories.interactions
+            connectionRepository = repositories.connections
+            syncDataService = SyncDataService(repositories: repositories)
             loadProfile()
         } catch {
             profileRepository = nil
@@ -349,6 +376,7 @@ final class AppState: ObservableObject {
             postRepository = nil
             interactionRepository = nil
             connectionRepository = nil
+            syncDataService = nil
             profileState = .failed(error.localizedDescription)
         }
     }
@@ -364,7 +392,7 @@ final class AppState: ObservableObject {
         do {
             if let profile = try profileRepository.loadCurrentProfile() {
                 guard SignedEntityVerifier.verify(profile) else {
-                    throw AppStateError.invalidCurrentProfile
+                    throw ApplicationError.invalidCurrentProfile
                 }
                 guard let identity = try identityService.loadIdentity(),
                       identity.profileId == profile.id else {
@@ -376,7 +404,7 @@ final class AppState: ObservableObject {
                 loadProfiles()
                 try refreshCurrentProfileConnectionCount()
                 loadPosts()
-                nearbyService.start(profile: currentProfile ?? profile, factory: factory)
+                syncEngine.start(profile: currentProfile ?? profile, factory: factory)
             } else {
                 profileState = .needsProfile()
             }
@@ -437,8 +465,8 @@ final class AppState: ObservableObject {
             connectedProfileIds = Set(distances.filter { $0.value == 1 }.map(\.key))
             let loadedPosts = try postRepository.loadPosts().filter { post in
                 guard let author = profiles[post.posterId] else { return false }
-                return post.posterId == currentProfile.id ||
-                    distances[post.posterId].map { $0 <= author.postVisibility.rawValue } == true
+                return ContentVisibility.canViewPosts(from: author, viewerId: currentProfile.id,
+                                                      distances: distances)
             }
             var loadedImages: [UUID: Data] = [:]
 
@@ -528,16 +556,12 @@ final class AppState: ObservableObject {
         try profileRepository.saveCurrent(updated)
         profileState = .ready(updated)
         profiles[updated.id] = updated
-        nearbyService.updateCurrentProfile(updated)
+        syncEngine.updateCurrentProfile(updated)
     }
 
     private func makeNearbySyncGraph() -> NearbySyncGraph? {
-        guard let profileRepository, let connectionRepository else { return nil }
         do {
-            return NearbySyncGraph(
-                profiles: try profileRepository.loadProfiles().filter(SignedEntityVerifier.verify),
-                connections: try connectionRepository.loadConnections()
-            )
+            return try syncDataService?.makeGraph()
         } catch {
             postErrorMessage = error.localizedDescription
             return nil
@@ -545,29 +569,9 @@ final class AppState: ObservableObject {
     }
 
     private func receiveNearbySyncGraph(_ graph: NearbySyncGraph) -> Bool {
-        guard let profileRepository, let connectionRepository else { return false }
+        guard let syncDataService else { return false }
         do {
-            var verifiedProfiles = profiles
-            for profile in graph.profiles where SignedEntityVerifier.verify(profile) {
-                if verifiedProfiles[profile.id].map({ $0.revision < profile.revision }) ?? true {
-                    try profileRepository.save(profile)
-                    verifiedProfiles[profile.id] = profile
-                }
-            }
-            var savedConnections = Dictionary(
-                uniqueKeysWithValues: try connectionRepository.loadConnections().map {
-                    ("\($0.profileId):\($0.connectedProfileId)", $0)
-                }
-            )
-            for connection in graph.connections {
-                guard let author = verifiedProfiles[connection.profileId],
-                      SignedEntityVerifier.verify(connection, author: author) else { continue }
-                let key = "\(connection.profileId):\(connection.connectedProfileId)"
-                guard savedConnections[key].map({ $0.sequence < connection.sequence }) ?? true
-                else { continue }
-                try connectionRepository.save(connection)
-                savedConnections[key] = connection
-            }
+            try syncDataService.applyGraph(graph, profiles: profiles)
             try refreshCurrentProfileConnectionCount()
             loadProfiles()
             loadPosts()
@@ -579,48 +583,8 @@ final class AppState: ObservableObject {
     }
 
     private func makeNearbySyncBundle(for recipientId: ProfileID) -> NearbySyncBundle? {
-        guard let profileRepository, let profilePhotoRepository, let connectionRepository,
-              let postRepository, let interactionRepository else { return nil }
         do {
-            let allProfiles = try profileRepository.loadProfiles()
-            let profileMap = Dictionary(uniqueKeysWithValues: allProfiles.map { ($0.id, $0) })
-            let distances = ConnectionGraph.distances(
-                from: recipientId, profiles: profileMap,
-                connections: try connectionRepository.loadConnections()
-            )
-            let eligiblePosts = try postRepository.loadPosts().filter { post in
-                guard let author = profileMap[post.posterId], let distance = distances[post.posterId]
-                else { return false }
-                return distance <= author.postVisibility.rawValue
-            }
-            let postIds = Set(eligiblePosts.map(\.id))
-            let likes = try interactionRepository.loadLikes().filter { postIds.contains($0.postId) }
-            let comments = try interactionRepository.loadComments().filter { postIds.contains($0.postId) }
-            let profileIds = Set(eligiblePosts.map(\.posterId) + likes.map(\.profileId) +
-                                 comments.map(\.authorId))
-            let bundledProfileIds = profileIds.union(distances.keys)
-            var images: [NearbySyncImage] = []
-            for post in eligiblePosts {
-                if let data = try postRepository.loadImage(id: post.imageId),
-                   SignedEntityVerifier.verify(post, author: profileMap[post.posterId]!, imageData: data) {
-                    images.append(NearbySyncImage(id: post.imageId, data: data))
-                }
-            }
-            var profilePhotos: [NearbySyncProfilePhoto] = []
-            for photo in try profilePhotoRepository.loadPhotos()
-                where distances[photo.profileId] != nil {
-                guard let author = profileMap[photo.profileId],
-                      let data = try profilePhotoRepository.loadImage(profileId: photo.profileId),
-                      SignedEntityVerifier.verify(photo, author: author, imageData: data)
-                else { continue }
-                profilePhotos.append(NearbySyncProfilePhoto(photo: photo, data: data))
-            }
-            return NearbySyncBundle(
-                profiles: allProfiles.filter { bundledProfileIds.contains($0.id) },
-                posts: eligiblePosts, images: images, profilePhotos: profilePhotos,
-                likes: likes, comments: comments,
-                deletions: try interactionRepository.loadDeletions()
-            )
+            return try syncDataService?.makeBundle(for: recipientId)
         } catch {
             postErrorMessage = error.localizedDescription
             return nil
@@ -628,70 +592,9 @@ final class AppState: ObservableObject {
     }
 
     private func receiveNearbySyncBundle(_ bundle: NearbySyncBundle) -> Bool {
-        guard let profileRepository, let profilePhotoRepository, let connectionRepository,
-              let postRepository, let interactionRepository, let currentProfile else { return false }
+        guard let syncDataService, let currentProfile else { return false }
         do {
-            var profileMap = profiles
-            for profile in bundle.profiles where SignedEntityVerifier.verify(profile) {
-                if profileMap[profile.id].map({ $0.revision < profile.revision }) ?? true {
-                    try profileRepository.save(profile)
-                    profileMap[profile.id] = profile
-                }
-            }
-            let distances = ConnectionGraph.distances(
-                from: currentProfile.id, profiles: profileMap,
-                connections: try connectionRepository.loadConnections()
-            )
-            let savedPhotos = Dictionary(uniqueKeysWithValues:
-                try profilePhotoRepository.loadPhotos().map { ($0.profileId, $0) }
-            )
-            for item in bundle.profilePhotos {
-                let photo = item.photo
-                guard distances[photo.profileId] != nil,
-                      let author = profileMap[photo.profileId],
-                      SignedEntityVerifier.verify(photo, author: author, imageData: item.data),
-                      savedPhotos[photo.profileId].map({ $0.revision < photo.revision }) ?? true
-                else { continue }
-                try profilePhotoRepository.save(photo, imageData: item.data)
-            }
-            let imageMap = bundle.images.reduce(into: [UUID: Data]()) { result, image in
-                result[image.id] = image.data
-            }
-            var acceptedPostIds: Set<UUID> = []
-            for post in bundle.posts {
-                guard let author = profileMap[post.posterId],
-                      let distance = distances[post.posterId],
-                      distance <= author.postVisibility.rawValue,
-                      let image = imageMap[post.imageId],
-                      SignedEntityVerifier.verify(post, author: author, imageData: image)
-                else { continue }
-                try postRepository.saveImage(image, id: post.imageId)
-                try postRepository.save(post)
-                acceptedPostIds.insert(post.id)
-            }
-            var savedLikes = Dictionary(
-                uniqueKeysWithValues: try interactionRepository.loadLikes().map {
-                    ("\($0.postId.uuidString):\($0.profileId)", $0)
-                }
-            )
-            for like in bundle.likes where acceptedPostIds.contains(like.postId) {
-                guard let author = profileMap[like.profileId],
-                      SignedEntityVerifier.verify(like, author: author) else { continue }
-                let key = "\(like.postId.uuidString):\(like.profileId)"
-                guard savedLikes[key].map({ $0.sequence < like.sequence }) ?? true else { continue }
-                try interactionRepository.save(like)
-                savedLikes[key] = like
-            }
-            for comment in bundle.comments where acceptedPostIds.contains(comment.postId) {
-                guard let author = profileMap[comment.authorId],
-                      SignedEntityVerifier.verify(comment, author: author) else { continue }
-                try interactionRepository.addComment(comment)
-            }
-            for deletion in bundle.deletions {
-                guard let author = profileMap[deletion.authorId],
-                      SignedEntityVerifier.verify(deletion, author: author) else { continue }
-                try interactionRepository.deleteComment(deletion)
-            }
+            try syncDataService.applyBundle(bundle, profiles: profiles, currentProfile: currentProfile)
             loadProfiles()
             loadPosts()
             return true
@@ -702,7 +605,7 @@ final class AppState: ObservableObject {
     }
 }
 
-private enum AppStateError: LocalizedError {
+private enum ApplicationError: LocalizedError {
     case invalidCurrentProfile
 
     var errorDescription: String? {

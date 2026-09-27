@@ -4,7 +4,7 @@ import Foundation
 final class IdentityService {
     private let keyStore: PrivateKeyStore
 
-    init(keyStore: PrivateKeyStore = KeychainPrivateKeyStore()) { self.keyStore = keyStore }
+    init(keyStore: PrivateKeyStore) { self.keyStore = keyStore }
 
     func createIdentity() throws -> SigningIdentity {
         let identity = SigningIdentity(privateKey: Curve25519.Signing.PrivateKey())

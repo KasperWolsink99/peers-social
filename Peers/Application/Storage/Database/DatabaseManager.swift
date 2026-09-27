@@ -90,15 +90,8 @@ final class DatabaseManager {
     private static let schemaVersion = 5
     let connection: Connection
 
-    init() throws {
+    init(directory databaseDirectory: URL) throws {
         let fileManager = FileManager.default
-        let applicationSupport = try fileManager.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
-        let databaseDirectory = applicationSupport.appendingPathComponent("Peers", isDirectory: true)
         try fileManager.createDirectory(
             at: databaseDirectory,
             withIntermediateDirectories: true
