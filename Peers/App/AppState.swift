@@ -48,7 +48,7 @@ final class AppState: ObservableObject {
         }
         nearbyService.makeSyncGraph = { [weak self] in self?.makeNearbySyncGraph() }
         nearbyService.didReceiveSyncGraph = { [weak self] graph in
-            self?.receiveNearbySyncGraph(graph)
+            self?.receiveNearbySyncGraph(graph) == true
         }
         nearbyService.makeSyncBundle = { [weak self] profileId in
             self?.makeNearbySyncBundle(for: profileId)
@@ -544,8 +544,8 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func receiveNearbySyncGraph(_ graph: NearbySyncGraph) {
-        guard let profileRepository, let connectionRepository else { return }
+    private func receiveNearbySyncGraph(_ graph: NearbySyncGraph) -> Bool {
+        guard let profileRepository, let connectionRepository else { return false }
         do {
             var verifiedProfiles = profiles
             for profile in graph.profiles where SignedEntityVerifier.verify(profile) {
@@ -571,8 +571,10 @@ final class AppState: ObservableObject {
             try refreshCurrentProfileConnectionCount()
             loadProfiles()
             loadPosts()
+            return true
         } catch {
             postErrorMessage = error.localizedDescription
+            return false
         }
     }
 
