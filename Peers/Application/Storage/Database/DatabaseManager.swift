@@ -69,6 +69,7 @@ enum DatabaseSchema {
     }
 
     enum Deletions {
+        static let deletedAt = SQLite.Expression<Double>("deletedAt")
         static let table = Table("deletions")
         static let entityKind = SQLite.Expression<String>("entityKind")
         static let entityId = SQLite.Expression<String>("entityId")
@@ -87,7 +88,6 @@ enum DatabaseSchema {
 }
 
 final class DatabaseManager {
-    private static let schemaVersion = 5
     let connection: Connection
 
     init(directory databaseDirectory: URL) throws {
@@ -101,15 +101,10 @@ final class DatabaseManager {
             databaseDirectory.appendingPathComponent("peers.sqlite3").path
         )
         try connection.execute("PRAGMA foreign_keys = ON")
-        try migrate()
+        try createSchema()
     }
 
-    private func migrate() throws {
-        let version = try connection.scalar("PRAGMA user_version") as? Int64 ?? 0
-        if version < 3 {
-            try resetLegacySchema()
-        }
-
+    private func createSchema() throws {
         try connection.run(DatabaseSchema.Profiles.table.create(ifNotExists: true) { table in
             table.column(DatabaseSchema.Profiles.id, primaryKey: true)
             table.column(DatabaseSchema.Profiles.username)
@@ -122,13 +117,6 @@ final class DatabaseManager {
             table.column(DatabaseSchema.Profiles.formatVersion)
             table.column(DatabaseSchema.Profiles.signature)
         })
-
-        if version >= 3 && version < 5 {
-            try connection.run(DatabaseSchema.Profiles.table.addColumn(
-                DatabaseSchema.Profiles.connectionCount,
-                defaultValue: 0
-            ))
-        }
 
         try connection.run(DatabaseSchema.Posts.table.create(ifNotExists: true) { table in
             table.column(DatabaseSchema.Posts.id, primaryKey: true)
@@ -221,15 +209,18 @@ final class DatabaseManager {
             )
         })
 
-        try connection.run(DatabaseSchema.Deletions.table.create(ifNotExists: true) { table in
-            table.column(DatabaseSchema.Deletions.entityKind)
-            table.column(DatabaseSchema.Deletions.entityId)
-            table.column(DatabaseSchema.Deletions.authorId)
-            table.column(DatabaseSchema.Deletions.sequence)
-            table.column(DatabaseSchema.Deletions.formatVersion)
-            table.column(DatabaseSchema.Deletions.signature)
-            table.primaryKey(DatabaseSchema.Deletions.entityKind, DatabaseSchema.Deletions.entityId)
-        })
+        try connection.execute("""
+            CREATE TABLE IF NOT EXISTS deletions (
+                entityKind TEXT NOT NULL CHECK (entityKind IN ('post', 'comment')),
+                entityId TEXT NOT NULL,
+                authorId TEXT NOT NULL,
+                deletedAt REAL NOT NULL,
+                sequence INTEGER NOT NULL,
+                formatVersion INTEGER NOT NULL,
+                signature BLOB NOT NULL,
+                PRIMARY KEY (entityKind, entityId, authorId)
+            )
+            """)
 
         try connection.execute("CREATE INDEX IF NOT EXISTS likes_postId ON likes(postId)")
         try connection.execute("CREATE INDEX IF NOT EXISTS comments_postId ON comments(postId)")
@@ -239,19 +230,6 @@ final class DatabaseManager {
             table.column(DatabaseSchema.AppState.key, primaryKey: true)
             table.column(DatabaseSchema.AppState.value)
         })
-        try connection.execute("PRAGMA user_version = \(Self.schemaVersion)")
     }
 
-    private func resetLegacySchema() throws {
-        try connection.transaction {
-            try connection.execute("DROP TABLE IF EXISTS comments")
-            try connection.execute("DROP TABLE IF EXISTS likes")
-            try connection.execute("DROP TABLE IF EXISTS connections")
-            try connection.execute("DROP TABLE IF EXISTS posts")
-            try connection.execute("DROP TABLE IF EXISTS profilePhotos")
-            try connection.execute("DROP TABLE IF EXISTS profiles")
-            try connection.execute("DROP TABLE IF EXISTS deletions")
-            try connection.execute("DROP TABLE IF EXISTS appState")
-        }
-    }
 }

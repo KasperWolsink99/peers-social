@@ -108,6 +108,10 @@ final class AppState: ObservableObject {
         application.addComment(to: postId, body: body, authorId: authorId)
     }
 
+    func deletePost(_ post: Post) {
+        application.deletePost(post)
+    }
+
     func deleteComment(_ comment: Comment, currentProfileId: ProfileID) {
         application.deleteComment(comment, currentProfileId: currentProfileId)
     }

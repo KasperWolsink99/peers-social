@@ -74,17 +74,25 @@ final class InteractionRepository: InteractionRepositoryProtocol {
         ))
     }
 
-    func deleteComment(_ tombstone: DeletionTombstone) throws {
+    func applyDeletion(_ tombstone: DeletionTombstone) throws {
         try database.transaction {
             try database.run(DatabaseSchema.Deletions.table.insert(
                 or: .replace,
                 DatabaseSchema.Deletions.entityKind <- tombstone.entityKind.rawValue,
                 DatabaseSchema.Deletions.entityId <- tombstone.entityId.uuidString,
                 DatabaseSchema.Deletions.authorId <- tombstone.authorId,
+                DatabaseSchema.Deletions.deletedAt <- tombstone.deletedAt.timeIntervalSince1970,
                 DatabaseSchema.Deletions.sequence <- Int64(tombstone.sequence),
                 DatabaseSchema.Deletions.formatVersion <- Int64(tombstone.formatVersion),
                 DatabaseSchema.Deletions.signature <- Blob(bytes: [UInt8](tombstone.signature))
             ))
+            if tombstone.entityKind == .post {
+                try database.run(DatabaseSchema.Posts.table.filter(
+                    DatabaseSchema.Posts.id == tombstone.entityId.uuidString &&
+                    DatabaseSchema.Posts.posterId == tombstone.authorId
+                ).delete())
+                return
+            }
             let comment = DatabaseSchema.Comments.table.filter(
                 DatabaseSchema.Comments.id == tombstone.entityId.uuidString &&
                 DatabaseSchema.Comments.authorId == tombstone.authorId
@@ -101,6 +109,7 @@ final class InteractionRepository: InteractionRepositoryProtocol {
             return DeletionTombstone(
                 entityKind: kind, entityId: id,
                 authorId: row[DatabaseSchema.Deletions.authorId],
+                deletedAt: Date(timeIntervalSince1970: row[DatabaseSchema.Deletions.deletedAt]),
                 sequence: UInt64(row[DatabaseSchema.Deletions.sequence]),
                 formatVersion: Int(row[DatabaseSchema.Deletions.formatVersion]),
                 signature: Data(row[DatabaseSchema.Deletions.signature].bytes)

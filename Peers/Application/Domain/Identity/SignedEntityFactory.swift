@@ -89,14 +89,25 @@ final class SignedEntityFactory {
                                  formatVersion: version, signature: signature)
     }
 
-    func deletion(for comment: Comment, sequence: UInt64 = 1) throws -> DeletionTombstone {
-        let version = EntityFormat.currentVersion
+    func deletion(for comment: Comment, deletedAt: Date = Date(), sequence: UInt64 = 1) throws -> DeletionTombstone {
+        guard comment.authorId == identity.profileId else { throw IdentityError.missingPrivateKey }
+        return try deletion(kind: .comment, id: comment.id, deletedAt: deletedAt, sequence: sequence)
+    }
+
+    func deletion(for post: Post, deletedAt: Date = Date(), sequence: UInt64 = 1) throws -> DeletionTombstone {
+        guard post.posterId == identity.profileId else { throw IdentityError.missingPrivateKey }
+        return try deletion(kind: .post, id: post.id, deletedAt: deletedAt, sequence: sequence)
+    }
+
+    private func deletion(kind: DeletedEntityKind, id: UUID, deletedAt: Date,
+                          sequence: UInt64) throws -> DeletionTombstone {
+        let version = DeletionTombstone.currentFormatVersion
         let signature = try identity.sign(SignedEntityPayload.deletion(
-            entityKind: .comment, entityId: comment.id, authorId: identity.profileId,
-            sequence: sequence, formatVersion: version
+            entityKind: kind, entityId: id, authorId: identity.profileId,
+            sequence: sequence, deletedAt: deletedAt, formatVersion: version
         ))
-        return DeletionTombstone(entityKind: .comment, entityId: comment.id,
-                                 authorId: identity.profileId, sequence: sequence,
+        return DeletionTombstone(entityKind: kind, entityId: id,
+                                 authorId: identity.profileId, deletedAt: deletedAt, sequence: sequence,
                                  formatVersion: version, signature: signature)
     }
 }

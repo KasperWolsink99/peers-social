@@ -45,8 +45,8 @@ Nearby is replaced with a disabled transport by default. Supplying the complete
 [socket relay configuration](test-socket-transport.md) enables multi-instance
 peer synchronization through the real sync engine. The runner controls proximity;
 HTTP exposes the application's existing discovery state, connection approval and
-explicit sync actions. Controlled time, restart persistence, comments and likes
-are not exposed over HTTP yet. The ordinary UI remains usable against the isolated
+explicit sync actions. Deletions and interactions are documented below. Controlled
+time and persistence across app relaunches are not exposed over HTTP yet. The ordinary UI remains usable against the isolated
 test instance.
 
 ## Contract
@@ -55,7 +55,8 @@ Requests and responses use JSON, with `Content-Type: application/json` on POSTs.
 Binary image fields are base64 strings. Dates are JSON numbers containing Unix
 epoch milliseconds. Identifiers are strings; treat them as opaque. Optional fields
 are omitted from responses when absent. No private signing keys are returned.
-The DTOs are independent of Swift's internal sync encoding.
+Ordinary DTOs are independent of Swift's internal sync encoding; the diagnostic
+sync endpoints below intentionally expose signed bundle fields.
 
 | Method | Path | Result |
 | --- | --- | --- |
@@ -181,3 +182,34 @@ Source files are under `Peers/App/Development/HTTP/`:
 
 All application calls execute on the main actor. No HTTP operation bypasses the
 production application API to insert records directly into repositories.
+
+## Deletion scenarios and controlled sync delivery
+
+The Debug adapter also exposes these shared-suite operations. They require a
+profile and use the production application actions and repositories:
+
+| Method | Path | Request / result |
+| --- | --- | --- |
+| POST | `/posts/delete` | `{"id":"post UUID"}`; 200 `{"deleted":true}` |
+| POST | `/comments` | `{"postId":"post UUID","body":"text"}`; 201 `{"comment":...}` |
+| POST | `/comments/delete` | `{"id":"comment UUID"}`; 200 `{"deleted":true}` |
+| POST | `/likes/toggle` | `{"id":"post UUID"}`; 200 `{"liked":true/false}` |
+| GET | `/test/storage` | Persisted `posts`, `comments`, `likes`, `deletions`, and `validDeletionSignatures` |
+| POST | `/test/images` | `{"id":"image UUID"}`; whether its file exists on disk |
+| GET | `/test/sync/inventory` | Production sync inventory |
+| POST | `/test/sync/export` | `{"recipientId":"profile ID","inventory":null}`; production bundle; optionally supply a recipient inventory |
+| POST | `/test/sync/import` | Production bundle; 200 `{"applied":true}` after production validation/application |
+
+Deletion of missing content returns 404 `not_found`; deletion by someone other
+than its author returns 409 `not_author`. Empty comments return 400
+`invalid_comment`. The HTTP adapter invokes the confirmed action directly.
+
+Ordinary peer scenarios use `/peers`, `/sync`, and the socket relay. Bundle
+export/import is only for deterministic stale-content, ordering and tampering
+scenarios: it bypasses transport/authentication framing, but not entity signature
+validation, tombstone reconciliation, storage, or application refresh. A successful
+import response means the bundle was processed, not that every entity was accepted.
+Tests assert resulting storage. These diagnostic bundles expose signed entity
+fields, never private keys. Their JSON dates use Unix milliseconds; UUID-keyed
+maps retain Swift Codable's representation. The relay remains opaque and does not
+parse or rewrite production messages.

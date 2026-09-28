@@ -120,9 +120,8 @@ ambient proxy configuration for localhost traffic.
 All test data is generated through HTTP application operations. GET `/feed`
 reloads persisted data, so the post round-trip exercises storage as well as the
 in-memory create operation. It does not verify persistence across app restarts:
-relaunching intentionally creates a fresh data namespace. Signature bytes are
-not exposed by the HTTP adapter, so these tests do not independently verify
-cryptographic signatures.
+relaunching intentionally creates a fresh data namespace. Deletion diagnostics expose signed records and the production verifier result;
+the Python suite does not implement a second cryptographic verifier.
 
 Peer synchronization uses a local socket relay and the two automatically selected
 simulators. To select specific devices and run only peer scenarios:
@@ -143,3 +142,35 @@ invocation, framing, lifecycle semantics and Android integration requirements, a
 [the HTTP API contract](../docs/test-http-api.md) for peer controls and observable
 sync state. Interaction endpoints and broader cross-user visibility scenarios are
 still future work.
+
+## Deletion business scenarios
+
+`test_deletions.py` groups assertions by user scenario: deleting a post includes
+its comments, likes, image file, tombstone, timestamp/signature, and preservation
+of unrelated content. Comment deletion likewise checks that the surrounding post
+and interactions remain intact. It also covers ownership rejection, ordinary
+socket sync, repeated sync, offline/stale content, deletion arriving first,
+tampered tombstones before and after content.
+
+Single-app deletion cases use the normal launcher. Two-app cases
+use `peer_apps` and `PeerRelay`, with real independent app databases/identities.
+The relay controls discovery and disconnection and forwards unchanged production
+packets. Controlled replay/tampering cases use the documented Debug bundle
+endpoints to exercise production validation deterministically; they do not claim
+to test transport framing for injected bundles. There are no in-process virtual
+peers and no UI tests.
+
+```sh
+./scripts/test.sh --device FIRST_UDID --peer-device SECOND_UDID -k deletions
+```
+
+The onward-propagation case needs a third **already booted** simulator with the
+same Debug build installed. Run pytest directly with all three identifiers:
+
+```sh
+tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests/test_deletions.py \
+  --ios-device FIRST_UDID --ios-peer-device SECOND_UDID --ios-third-device THIRD_UDID
+```
+
+Without the second or third device, the corresponding cases explicitly skip.
+The shell wrapper only prepares two devices; it does not install/boot the third.

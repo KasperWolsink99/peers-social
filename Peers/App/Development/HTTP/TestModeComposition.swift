@@ -62,6 +62,7 @@ enum TestModeComposition {
                     connections: ConnectionRepository(database: database))
             })
     }
+
 }
 
 private struct TestFileKeyStore: PrivateKeyStore {

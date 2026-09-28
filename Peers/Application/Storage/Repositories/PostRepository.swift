@@ -65,6 +65,17 @@ final class PostRepository: PostRepositoryProtocol {
         ))
     }
 
+    func removeUnusedImages() throws {
+        guard FileManager.default.fileExists(atPath: imageDirectory.path) else { return }
+        let used = Set(try loadPosts().map { $0.imageId.uuidString })
+        for file in try FileManager.default.contentsOfDirectory(at: imageDirectory,
+                                                               includingPropertiesForKeys: nil) {
+            guard UUID(uuidString: file.lastPathComponent) != nil,
+                  !used.contains(file.lastPathComponent) else { continue }
+            try FileManager.default.removeItem(at: file)
+        }
+    }
+
     func saveImage(_ data: Data, id: UUID) throws {
         let directory = imageDirectory
         try FileManager.default.createDirectory(

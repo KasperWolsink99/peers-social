@@ -18,6 +18,7 @@ def pytest_addoption(parser):
     group.addoption("--platform", choices=["ios"], default="ios")
     group.addoption("--ios-device", default="booted", help="Booted simulator UDID (default: sole booted simulator)")
     group.addoption("--ios-peer-device", help="Second booted simulator with the Debug app installed; enables sync scenarios")
+    group.addoption("--ios-third-device", help="Third booted simulator for onward-propagation scenarios")
     group.addoption("--bundle-id", default="nl.kasperwolsink.peers")
     group.addoption("--startup-timeout", type=float, default=30, help="Seconds to wait for HTTP readiness")
 
@@ -129,3 +130,23 @@ def peer_apps(pytestconfig, tmp_path, request, seen_runs):
             launcher, pytestconfig, tmp_path / endpoint, seen_runs, relay.environment(endpoint)
         )) for launcher, endpoint in zip(launchers, ("alice", "bob"))]
         yield clients[0], clients[1], relay
+
+
+@pytest.fixture
+def three_peer_apps(pytestconfig, tmp_path, request, seen_runs):
+    devices = [pytestconfig.getoption(name) for name in
+               ("--ios-device", "--ios-peer-device", "--ios-third-device")]
+    if not all(devices):
+        pytest.skip("Pass three simulator UDIDs for onward-propagation scenarios")
+    if "booted" in devices or len(set(devices)) != 3:
+        raise pytest.UsageError("Select three distinct booted simulator UDIDs")
+    if hasattr(pytestconfig, "workerinput"):
+        raise pytest.UsageError("Run simulator scenarios serially")
+    request.node.peers_log_directory = tmp_path
+    with ExitStack() as stack:
+        relay = stack.enter_context(PeerRelay())
+        clients = [stack.enter_context(running_app(
+            IOSLauncher(device, pytestconfig.getoption("--bundle-id")), pytestconfig,
+            tmp_path / endpoint, seen_runs, relay.environment(endpoint)
+        )) for device, endpoint in zip(devices, ("alice", "bob", "charlie"))]
+        yield *clients, relay

@@ -65,6 +65,36 @@ class AppClient:
         self.expect(self.request("POST", "/sync", json={}), 202)
 
 
+    def delete_post(self, post_id: str) -> None:
+        self.expect(self.request("POST", "/posts/delete", json={"id": post_id}), 200)
+
+    def add_comment(self, post_id: str, body: str) -> dict:
+        return self.expect(self.request("POST", "/comments", json={"postId": post_id, "body": body}), 201)["comment"]
+
+    def delete_comment(self, comment_id: str) -> None:
+        self.expect(self.request("POST", "/comments/delete", json={"id": comment_id}), 200)
+
+    def toggle_like(self, post_id: str) -> None:
+        self.expect(self.request("POST", "/likes/toggle", json={"id": post_id}), 200)
+
+    def storage(self) -> dict:
+        return self.expect(self.request("GET", "/test/storage"), 200)
+
+    def image_exists(self, image_id: str) -> bool:
+        return self.expect(self.request("POST", "/test/images", json={"id": image_id}), 200)["exists"]
+
+    def inventory(self) -> dict:
+        return self.expect(self.request("GET", "/test/sync/inventory"), 200)
+
+    def export_bundle(self, recipient_id: str, inventory: dict | None = None) -> dict:
+        return self.expect(self.request("POST", "/test/sync/export", json={
+            "recipientId": recipient_id, "inventory": inventory,
+        }), 200)
+
+    def import_bundle(self, bundle: dict) -> None:
+        self.expect(self.request("POST", "/test/sync/import", json=bundle), 200)
+
+
 def wait_until(read, predicate, *, timeout: float = 15):
     """Poll observable state, never retry a mutation. Include last state on failure."""
     deadline = time.monotonic() + timeout

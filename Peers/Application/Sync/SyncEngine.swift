@@ -15,7 +15,7 @@ final class SyncEngine: ObservableObject {
     var makeSyncBundle: ((ProfileID, NearbySyncInventory) -> NearbySyncBundle?)?
     var didReceiveSyncBundle: ((NearbySyncBundle) -> Bool)?
 
-    private static let protocolVersion = 8
+    private static let protocolVersion = 9
     private static let automaticSyncInterval: TimeInterval = 15 * 60
 
     private var currentProfile: Profile?

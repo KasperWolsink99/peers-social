@@ -5,6 +5,7 @@ struct ProfilePostDetail: View {
     let profile: Profile
     let currentProfile: Profile
     @ObservedObject var appState: AppState
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ZStack {
@@ -20,6 +21,9 @@ struct ProfilePostDetail: View {
                 )
                 .padding(.vertical, 18)
             }
+        }
+        .onChange(of: appState.posts.contains { $0.id == post.id }) { exists in
+            if !exists { dismiss() }
         }
         .navigationTitle("Post")
         .navigationBarTitleDisplayMode(.inline)

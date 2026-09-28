@@ -24,14 +24,7 @@ enum SignedEntityVerifier {
             revision: profile.revision,
             formatVersion: profile.formatVersion
         )
-        if key.isValidSignature(profile.signature, for: payload) { return true }
-        guard profile.connectionCount == 0 else { return false }
-        return key.isValidSignature(profile.signature, for: SignedEntityPayload.legacyProfile(
-            id: profile.id, publicKey: profile.publicKey, username: profile.username,
-            name: profile.name, bio: profile.bio,
-            postVisibility: profile.postVisibility.rawValue, revision: profile.revision,
-            formatVersion: profile.formatVersion
-        ))
+        return key.isValidSignature(profile.signature, for: payload)
     }
 
     static func verify(_ post: Post, author: Profile, imageData: Data? = nil) -> Bool {
@@ -82,10 +75,15 @@ enum SignedEntityVerifier {
     }
 
     static func verify(_ deletion: DeletionTombstone, author: Profile) -> Bool {
-        deletion.formatVersion == EntityFormat.currentVersion && deletion.authorId == author.id &&
-        verifies(deletion.signature, payload: SignedEntityPayload.deletion(
+        guard deletion.formatVersion == DeletionTombstone.currentFormatVersion,
+              deletion.authorId == author.id,
+              deletion.sequence > 0, deletion.sequence <= UInt64(Int64.max),
+              deletion.deletedAt.timeIntervalSince1970.isFinite,
+              abs(deletion.deletedAt.timeIntervalSince1970) < 1_000_000_000_000
+        else { return false }
+        return verifies(deletion.signature, payload: SignedEntityPayload.deletion(
             entityKind: deletion.entityKind, entityId: deletion.entityId,
-            authorId: deletion.authorId, sequence: deletion.sequence,
+            authorId: deletion.authorId, sequence: deletion.sequence, deletedAt: deletion.deletedAt,
             formatVersion: deletion.formatVersion
         ), publicKey: author.publicKey)
     }
