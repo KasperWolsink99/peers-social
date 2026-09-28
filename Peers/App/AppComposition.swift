@@ -4,8 +4,27 @@ import Foundation
 /// its own repositories, key store, clock, scheduler, metadata, and transport.
 @MainActor
 enum AppComposition {
+#if DEBUG
+    // Retained for the app lifetime; no listener exists without explicit opt-in.
+    private static var testServer: TestHTTPServer?
+#endif
     static func makeAppState() -> AppState {
-        AppState(application: makeApplication())
+#if DEBUG
+        if ProcessInfo.processInfo.environment["PEERS_TEST_MODE"] == "1" {
+            do {
+                let configuration = try TestModeConfiguration()
+                let application = TestModeComposition.makeApplication(configuration: configuration)
+                let server = try TestHTTPServer(application: application, configuration: configuration)
+                testServer = server
+                server.start()
+                return AppState(application: application)
+            } catch {
+                // Fail closed: a bad test launch must never open production storage.
+                fatalError("Test-mode startup failed: \(error)")
+            }
+        }
+#endif
+        return AppState(application: makeApplication())
     }
 
     static func makeApplication() -> PeersApplication {

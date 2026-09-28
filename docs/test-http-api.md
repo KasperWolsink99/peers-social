@@ -1,0 +1,154 @@
+# Test HTTP API (version 1)
+
+The adapter calls the same `PeersApplication` instance as the UI. It is compiled
+only in Debug and starts only when `PEERS_TEST_MODE=1` is present in the app's
+process environment. Normal launches do not create an HTTP listener.
+
+## Start an instance
+
+In Xcode, edit the Peers scheme's **Run > Arguments > Environment Variables**:
+
+```text
+PEERS_TEST_MODE       1
+PEERS_TEST_HTTP_PORT  8765
+```
+
+Use a Debug configuration and launch the app in an iOS simulator or as a Mac
+Catalyst app. The port defaults to 8765; valid explicit values are 1 through 65535.
+Use a different port for each concurrent instance. Keep the app running in the
+foreground; this is not an iOS background server.
+
+The listener binds only to IPv4 loopback (`127.0.0.1`). The Mac test runner can
+connect to a simulator or local Catalyst instance at `http://127.0.0.1:8765`.
+A physical device's loopback interface is not directly accessible from your Mac.
+The adapter uses Apple's Network framework without an additional package dependency;
+[`requiredLocalEndpoint`](https://developer.apple.com/documentation/network/nwparameters/requiredlocalendpoint)
+sets the listener's local address and port.
+
+Wait for `GET /health` to return HTTP 200 with `ready: true`. A profile is not
+required for readiness. The Xcode console logs the listening URL and `runID`.
+Invalid startup configuration or a listener failure terminates the test launch
+rather than switching to production storage. A port already in use is a startup
+failure; a runner should compare the health `runID` with the launched instance's
+console log when reusing a port.
+
+## Isolation and scope
+
+Every launch creates a fresh UUID-named directory under the app's temporary
+`PeersHTTPTests` directory. The database, post images, profile photos and signing
+key all live there. Sync metadata is in memory. Production data, Keychain entries
+and UserDefaults are not used. The directory is left for temporary-file cleanup;
+relaunching creates a new namespace and does not restore the previous test run.
+There is no reset endpoint or caller-supplied storage path in this version.
+
+Nearby is replaced with a disabled transport. This first adapter supports local
+profile/post/feed scenarios. Peer sync, connection control, controlled time,
+restart persistence scenarios, comments and likes are not exposed over HTTP yet.
+Testing synchronization between instances still needs an alternative peer
+transport. The ordinary UI remains usable against the isolated test instance.
+
+## Contract
+
+Requests and responses use JSON, with `Content-Type: application/json` on POSTs.
+Binary image fields are base64 strings. Dates are JSON numbers containing Unix
+epoch milliseconds. Identifiers are strings; treat them as opaque. Optional fields
+are omitted from responses when absent. No private signing keys are returned.
+The DTOs are independent of Swift's internal sync encoding.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| GET | `/health` | Readiness, API version, run ID, profile state and transport mode |
+| GET | `/profile` | Current profile, or 409 when not created |
+| POST | `/profile` | Create the local profile; 201 on success, 409 if one already exists |
+| POST | `/posts` | Create a signed post using the current identity; 201 on success |
+| GET | `/feed` | Reload persisted application data and return the visible posts |
+
+POST `/profile` accepts:
+
+```json
+{"username":"alice","name":"Alice","bio":"Hello","postVisibility":1}
+```
+
+`username` and `name` are required strings. `bio` defaults to an empty string.
+`postVisibility` defaults to 1: 1 means friends, 2 friends of friends, and 3 the
+extended network. Optional `imageBase64` supplies profile image bytes.
+
+The response is `{"profile":{...}}`. Profile fields are `id`, `username`, `name`,
+`bio` and numeric `postVisibility`. Application trimming and signing are performed
+by `PeersApplication`.
+
+POST `/posts` requires `description` and `imageBase64`. The author is taken from
+the current profile, not from the HTTP request. The response is `{"post":{...}}`.
+GET `/feed` returns `{"posts":[...]}`. Each post contains `id`, `posterId`,
+`description`, `imageId`, `createdAt`, and `imageBase64` when the image is available.
+These operations require a profile; otherwise they return 409 `profile_required`.
+The feed's ordering is the application's ordering.
+
+A healthy new instance responds to GET `/health` with:
+
+```json
+{"apiVersion":1,"peerTransport":"disabled","profileState":"needsProfile","ready":true,"runID":"<run UUID>"}
+```
+
+`profileState` is `loading`, `needsProfile`, `ready` or `failed`. Loading and failed
+instances respond with 503 and `ready: false`; an available profile error is
+included as an `error` string. Health is informational; other error responses use
+this envelope:
+
+```json
+{"error":{"code":"profile_required","message":"Create a profile first."}}
+```
+
+Errors include 400 for malformed HTTP/JSON/base64 or an invalid visibility value,
+404 for an unknown path, 405 for an unsupported method (`Allow` is supplied),
+409 for application prerequisites, 411 for a POST without Content-Length,
+413 for an oversized body, 415 for a non-JSON POST, 417 for an Expect header,
+431 for oversized headers, and 500/503 for application or startup state failures.
+Storage operations retain the production API's failure semantics: a failed write
+may have partially persisted data. Mutations are not idempotent; do not blindly
+retry a timed-out POST.
+
+## Example workflow
+
+After launching the app in test mode, run these commands from your Mac:
+
+```sh
+curl --fail-with-body http://127.0.0.1:8765/health
+
+curl --fail-with-body http://127.0.0.1:8765/profile \
+  -H 'Content-Type: application/json' \
+  --data-binary '{"username":"alice","name":"Alice","bio":"HTTP test","postVisibility":1}'
+
+# A small PNG encoded as base64.
+curl --fail-with-body http://127.0.0.1:8765/posts \
+  -H 'Content-Type: application/json' \
+  --data-binary '{"description":"First test post","imageBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="}'
+
+curl --fail-with-body http://127.0.0.1:8765/feed
+```
+
+The created post should appear in the feed with the same ID returned by the POST.
+This exercises application signing, storage and feed selection without the UI.
+
+## HTTP subset and implementation
+
+The server accepts HTTP/1.0 and HTTP/1.1 (Host is required for HTTP/1.1), one request
+per connection, and closes the connection after the response. POSTs require a
+Content-Length; transfer encodings, `Expect: 100-continue`, query strings, and
+persistent/pipelined requests are not supported. Clients should send a new
+request after consuming each response. `curl --data-binary` supplies the length;
+use `-H 'Expect:'` if your client adds an Expect header for a large body.
+
+Headers are limited to 16 KiB and JSON request bodies to 12 MiB, including base64
+expansion. The server accepts at most 16 simultaneous connections and closes each
+connection after 15 seconds if it has not finished. Extra connections are closed.
+
+Source files are under `Peers/App/Development/HTTP/`:
+
+- `TestModeComposition.swift`: isolated application dependencies and configuration.
+- `TestHTTPServer.swift`: loopback listener, connection lifetime and main-actor dispatch.
+- `TestHTTPProtocol.swift`: incremental request framing and JSON response encoding.
+- `TestHTTPRouter.swift`: endpoint mapping and DTOs for a future Android adapter to match.
+
+All application calls execute on the main actor. No HTTP operation bypasses the
+production application API to insert records directly into repositories.

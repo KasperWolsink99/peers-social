@@ -49,10 +49,10 @@ apply data. Only `NearbyTransport` imports the Nearby SDK; the simulator restric
 lives there, so a future alternative transport can run the same engine in a
 simulator. Transport callbacks and scheduled actions must run on the main queue.
 
-A future test HTTP adapter can call `PeersApplication` directly, without SwiftUI.
-A harness can supply isolated repositories and keys, controlled time and sync
-metadata, and an implementation of `PeerTransport` that carries the same packets.
-Neither an HTTP server nor an alternative transport is included yet.
+A Debug-only HTTP adapter calls `PeersApplication` directly when explicitly enabled
+with `PEERS_TEST_MODE=1`. It provides isolated profile/post/feed scenarios with peer
+networking disabled. See [the test HTTP API guide](docs/test-http-api.md) for startup,
+JSON contracts and curl examples. An alternative peer transport is not included yet.
 
 ## Run
 
