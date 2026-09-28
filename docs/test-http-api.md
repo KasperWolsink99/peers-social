@@ -41,11 +41,13 @@ and UserDefaults are not used. The directory is left for temporary-file cleanup;
 relaunching creates a new namespace and does not restore the previous test run.
 There is no reset endpoint or caller-supplied storage path in this version.
 
-Nearby is replaced with a disabled transport. This first adapter supports local
-profile/post/feed scenarios. Peer sync, connection control, controlled time,
-restart persistence scenarios, comments and likes are not exposed over HTTP yet.
-Testing synchronization between instances still needs an alternative peer
-transport. The ordinary UI remains usable against the isolated test instance.
+Nearby is replaced with a disabled transport by default. Supplying the complete
+[socket relay configuration](test-socket-transport.md) enables multi-instance
+peer synchronization through the real sync engine. The runner controls proximity;
+HTTP exposes the application's existing discovery state, connection approval and
+explicit sync actions. Controlled time, restart persistence, comments and likes
+are not exposed over HTTP yet. The ordinary UI remains usable against the isolated
+test instance.
 
 ## Contract
 
@@ -62,6 +64,10 @@ The DTOs are independent of Swift's internal sync encoding.
 | POST | `/profile` | Create the local profile; 201 on success, 409 if one already exists |
 | POST | `/posts` | Create a signed post using the current identity; 201 on success |
 | GET | `/feed` | Reload persisted application data and return the visible posts |
+| GET | `/peers` | Discovered peers, incoming approval, last successful sync dates and error |
+| POST | `/peers/connect` | Request a connection or sync with an existing connected peer; 202 |
+| POST | `/peers/respond` | Accept/reject the matching incoming connection request; 202 |
+| POST | `/sync` | Request immediate sync with authenticated connected peers; 202 |
 
 POST `/profile` accepts:
 
@@ -98,6 +104,29 @@ this envelope:
 ```json
 {"error":{"code":"profile_required","message":"Create a profile first."}}
 ```
+
+Socket-mode health returns `peerTransport: "socket"`. HTTP readiness does not mean
+the relay is registered: the peer transport starts after profile creation.
+
+All `/peers` and `/sync` operations require a profile. GET `/peers` returns:
+
+```json
+{"peers":[{"endpointId":"bob","profileId":"<opaque ID>","username":"bob","status":"connected","lastSyncAt":1780000000000}]}
+```
+
+Peer statuses are `available`, `requesting`, `authenticating`, `syncing`, `connected`
+or `failed`. A failed peer includes `error`. `lastSyncAt` is Unix milliseconds and
+is omitted until the first successful sync. Optional top-level `incomingRequest`
+contains `endpointId`, `profileId`, `username`; optional `error` is the sync engine's
+error message. With no discovered peers, `peers` is an empty array.
+
+POST `/peers/connect` takes `{"endpointId":"bob"}`; a missing peer returns 404
+`peer_not_found`, an in-progress attempt returns 409 `peer_busy`. POST
+`/peers/respond` takes `{"endpointId":"alice","accept":true}`; a mismatched or
+absent request returns 409 `request_not_found`. POST `/sync` takes `{}`. These
+actions return `202 {"accepted":true}`, meaning the application action was invoked,
+not that connection or synchronization completed. Poll `/peers` and `/feed` with a
+deadline. No connected peers makes `/sync` a no-op, as in the production API.
 
 Errors include 400 for malformed HTTP/JSON/base64 or an invalid visibility value,
 404 for an unknown path, 405 for an unsupported method (`Allow` is supplied),

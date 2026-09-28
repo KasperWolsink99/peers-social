@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import socket
 import time
@@ -9,12 +10,14 @@ import requests
 
 from support.client import AppClient
 from support.launchers.ios import IOSLauncher
+from support.relay import PeerRelay
 
 
 def pytest_addoption(parser):
     group = parser.getgroup("peers")
     group.addoption("--platform", choices=["ios"], default="ios")
     group.addoption("--ios-device", default="booted", help="Booted simulator UDID (default: sole booted simulator)")
+    group.addoption("--ios-peer-device", help="Second booted simulator with the Debug app installed; enables sync scenarios")
     group.addoption("--bundle-id", default="nl.kasperwolsink.peers")
     group.addoption("--startup-timeout", type=float, default=30, help="Seconds to wait for HTTP readiness")
 
@@ -33,13 +36,13 @@ def seen_runs():
 
 def log_tail(directory):
     sections = []
-    for path in sorted(directory.glob("*.log")):
+    for path in sorted(directory.rglob("*.log")):
         sections.append(f"{path}:\n{path.read_text(errors='replace')[-6000:]}")
     return "\n".join(sections)
 
 
-@pytest.fixture
-def app(launcher, pytestconfig, tmp_path, request, seen_runs):
+@contextmanager
+def running_app(launcher, pytestconfig, tmp_path, seen_runs, transport_environment=None):
     timeout = pytestconfig.getoption("--startup-timeout")
     if timeout <= 0:
         raise pytest.UsageError("--startup-timeout must be positive")
@@ -50,9 +53,9 @@ def app(launcher, pytestconfig, tmp_path, request, seen_runs):
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     client = AppClient(f"http://127.0.0.1:{port}")
-    request.node.peers_log_directory = tmp_path
+    tmp_path.mkdir(parents=True, exist_ok=True)
     try:
-        launcher.start(port, tmp_path)
+        launcher.start(port, tmp_path, transport_environment=transport_environment)
         deadline = time.monotonic() + timeout
         last_status = "No response"
         while time.monotonic() < deadline:
@@ -64,7 +67,7 @@ def app(launcher, pytestconfig, tmp_path, request, seen_runs):
                     health = client.expect(response, 200)
                     if health.get("ready") is True:
                         assert health.get("apiVersion") == 1, health
-                        assert health.get("peerTransport") == "disabled", health
+                        assert health.get("peerTransport") == ("socket" if transport_environment else "disabled"), health
                         assert health.get("profileState") == "needsProfile", health
                         run_id = health.get("runID")
                         assert isinstance(run_id, str) and run_id, health
@@ -98,3 +101,31 @@ def pytest_runtest_makereport(item, call):
 @pytest.fixture
 def photo_bytes():
     return (Path(__file__).parent / "fixtures" / "photo.png").read_bytes()
+
+
+@pytest.fixture
+def app(launcher, pytestconfig, tmp_path, request, seen_runs):
+    request.node.peers_log_directory = tmp_path
+    with running_app(launcher, pytestconfig, tmp_path, seen_runs) as client:
+        yield client
+
+
+@pytest.fixture
+def peer_apps(pytestconfig, tmp_path, request, seen_runs):
+    second_device = pytestconfig.getoption("--ios-peer-device")
+    if not second_device:
+        pytest.skip("Pass --ios-device and --ios-peer-device for two-app sync scenarios")
+    if hasattr(pytestconfig, "workerinput"):
+        raise pytest.UsageError("Run simulator scenarios serially")
+    first_device = pytestconfig.getoption("--ios-device")
+    if first_device == "booted" or first_device == second_device:
+        raise pytest.UsageError("Select two distinct booted simulator UDIDs")
+    bundle_id = pytestconfig.getoption("--bundle-id")
+    launchers = [IOSLauncher(device, bundle_id) for device in (first_device, second_device)]
+    request.node.peers_log_directory = tmp_path
+    with ExitStack() as stack:
+        relay = stack.enter_context(PeerRelay())
+        clients = [stack.enter_context(running_app(
+            launcher, pytestconfig, tmp_path / endpoint, seen_runs, relay.environment(endpoint)
+        )) for launcher, endpoint in zip(launchers, ("alice", "bob"))]
+        yield clients[0], clients[1], relay

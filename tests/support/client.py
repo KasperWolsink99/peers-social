@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import time
 from typing import Any
 
 import requests
@@ -50,3 +51,27 @@ class AppClient:
 
     def get_feed(self) -> list[dict]:
         return self.expect(self.request("GET", "/feed"), 200)["posts"]
+
+    def peers(self) -> dict:
+        return self.expect(self.request("GET", "/peers"), 200)
+
+    def connect(self, endpoint: str) -> None:
+        self.expect(self.request("POST", "/peers/connect", json={"endpointId": endpoint}), 202)
+
+    def respond(self, endpoint: str, accept: bool) -> None:
+        self.expect(self.request("POST", "/peers/respond", json={"endpointId": endpoint, "accept": accept}), 202)
+
+    def sync(self) -> None:
+        self.expect(self.request("POST", "/sync", json={}), 202)
+
+
+def wait_until(read, predicate, *, timeout: float = 15):
+    """Poll observable state, never retry a mutation. Include last state on failure."""
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        last = read()
+        if predicate(last):
+            return last
+        time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+    raise AssertionError(f"State did not converge within {timeout}s; last observation: {last!r}")
