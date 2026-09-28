@@ -7,7 +7,6 @@ import Foundation
 final class TestHTTPRouter {
     private let application: PeersApplication
     private let configuration: TestModeConfiguration
-    private var peers: [String: TestHTTPRouter] = [:]
 
     init(application: PeersApplication, configuration: TestModeConfiguration) {
         self.application = application
@@ -16,23 +15,13 @@ final class TestHTTPRouter {
 
     func handle(_ request: TestHTTPRequest) -> TestHTTPResponse {
         do {
-            // Virtual peers have separate databases and signing identities, but no listeners.
-            if request.path.hasPrefix("/test/peers/"), request.path != "/test/peers/connect" {
-                let parts = request.path.split(separator: "/", maxSplits: 3)
-                guard parts.count == 4, let peer = peers[String(parts[2])] else {
-                    throw failure(404, "not_found", "Unknown test peer.")
-                }
-                return peer.handle(TestHTTPRequest(method: request.method, path: "/" + parts[3],
-                                                   headers: request.headers, body: request.body))
-            }
             let allowed: [String: [String]] = [
                 "/health": ["GET"], "/profile": ["GET", "POST"],
                 "/posts": ["POST"], "/feed": ["GET"], "/peers": ["GET"],
                 "/peers/connect": ["POST"], "/peers/respond": ["POST"], "/sync": ["POST"],
                 "/posts/delete": ["POST"], "/comments": ["POST"],
                 "/comments/delete": ["POST"], "/likes/toggle": ["POST"],
-                "/test/storage": ["GET"], "/test/images": ["POST"],
-                "/test/peers": ["POST"], "/test/peers/connect": ["POST"],
+                "/test/legacy-fixture": ["GET"], "/test/storage": ["GET"], "/test/images": ["POST"],
                 "/test/sync/export": ["POST"], "/test/sync/import": ["POST"],
                 "/test/sync/inventory": ["GET"]
             ]
@@ -154,6 +143,13 @@ final class TestHTTPRouter {
                 application.toggleLike(postId: input.id, profileId: profile.id)
                 try checkOperationError()
                 return try .json(["liked": application.likedPostIds.contains(input.id)])
+            case ("GET", "/test/legacy-fixture"):
+                _ = try requireProfile()
+                let file = configuration.directory.appendingPathComponent("legacy-fixture.json")
+                guard FileManager.default.fileExists(atPath: file.path) else {
+                    throw failure(404, "not_found", "No legacy fixture was requested.")
+                }
+                return TestHTTPResponse(status: 200, body: try Data(contentsOf: file))
             case ("GET", "/test/storage"):
                 _ = try requireProfile()
                 return try .json(application.testStorageSnapshot())
@@ -163,26 +159,6 @@ final class TestHTTPRouter {
                 let file = configuration.directory.appendingPathComponent("Images")
                     .appendingPathComponent(input.id.uuidString)
                 return try .json(["exists": FileManager.default.fileExists(atPath: file.path)])
-            case ("POST", "/test/peers"):
-                _ = try requireProfile()
-                let config = try TestModeConfiguration()
-                let peer = TestHTTPRouter(application: TestModeComposition.makeApplication(configuration: config),
-                                          configuration: config)
-                peers[config.runID] = peer
-                return try .json(["peerID": config.runID], status: 201)
-            case ("POST", "/test/peers/connect"):
-                _ = try requireProfile()
-                let input: ConnectPeer = try decode(request)
-                guard let peer = peers[input.peerID] else {
-                    throw failure(404, "not_found", "Unknown test peer.")
-                }
-                _ = try peer.requireProfile()
-                application.clearPostError()
-                peer.application.clearPostError()
-                try application.connectTestPeer(peer.application)
-                try checkOperationError()
-                try peer.checkOperationError()
-                return try .json(["connected": true])
             case ("GET", "/test/sync/inventory"):
                 _ = try requireProfile()
                 return try .json(application.testInventory())
@@ -287,7 +263,6 @@ final class TestHTTPRouter {
 // encoding and private signing details. Data uses JSON base64; dates use Unix ms.
 private struct EntityID: Decodable { let id: UUID }
 private struct CreateComment: Decodable { let postId: UUID; let body: String }
-private struct ConnectPeer: Decodable { let peerID: String }
 private struct ExportBundle: Decodable {
     let recipientId: ProfileID
     let inventory: NearbySyncInventory?

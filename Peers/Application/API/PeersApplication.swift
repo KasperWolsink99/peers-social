@@ -357,17 +357,6 @@ final class PeersApplication: ObservableObject {
 
 #if DEBUG
     // Test adapters use production actions and sync validation; no direct writes.
-    func connectTestPeer(_ peer: PeersApplication) throws {
-        guard let profile = currentProfile, let other = peer.currentProfile,
-              let factory = entityFactory, let otherFactory = peer.entityFactory else {
-            throw IdentityError.missingPrivateKey
-        }
-        let outgoing = try factory.connection(to: other.id)
-        let incoming = try otherFactory.connection(to: profile.id)
-        saveNearbyConnection(profile: other, localConnection: outgoing, remoteConnection: incoming)
-        peer.saveNearbyConnection(profile: profile, localConnection: incoming, remoteConnection: outgoing)
-    }
-
     func exportTestBundle(for recipientId: ProfileID,
                           inventory: NearbySyncInventory) throws -> NearbySyncBundle {
         guard let syncDataService else { throw IdentityError.missingPrivateKey }

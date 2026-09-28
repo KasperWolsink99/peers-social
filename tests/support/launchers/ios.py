@@ -30,7 +30,7 @@ class IOSLauncher:
 
     def start(self, port: int, log_directory: Path, *, transport_environment: dict[str, str] | None = None) -> None:
         env = os.environ.copy()
-        for key in ("PEERS_TEST_RELAY_HOST", "PEERS_TEST_RELAY_PORT", "PEERS_TEST_RELAY_TOKEN", "PEERS_TEST_ENDPOINT"):
+        for key in ("PEERS_TEST_LEGACY_SCHEMA", "PEERS_TEST_RELAY_HOST", "PEERS_TEST_RELAY_PORT", "PEERS_TEST_RELAY_TOKEN", "PEERS_TEST_ENDPOINT"):
             env.pop("SIMCTL_CHILD_" + key, None)
         env["SIMCTL_CHILD_PEERS_TEST_MODE"] = "1"
         env["SIMCTL_CHILD_PEERS_TEST_HTTP_PORT"] = str(port)
