@@ -1,0 +1,52 @@
+"""Platform-independent HTTP access. Mutations are never automatically retried."""
+from __future__ import annotations
+
+import base64
+from typing import Any
+
+import requests
+
+
+class AppClient:
+    def __init__(self, base_url: str, timeout: float = 5):
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self.session = requests.Session()
+        self.session.trust_env = False  # Local traffic must not use developer proxies.
+        self.session.headers["Connection"] = "close"
+
+    def close(self) -> None:
+        self.session.close()
+
+    def request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
+        kwargs.setdefault("timeout", self.timeout)
+        return self.session.request(method, self.base_url + path, allow_redirects=False, **kwargs)
+
+    @staticmethod
+    def expect(response: requests.Response, status: int) -> Any:
+        assert response.status_code == status, (
+            f"{response.request.method} {response.url}: expected {status}, "
+            f"got {response.status_code}: {response.text[:2000]}"
+        )
+        assert response.headers.get("Content-Type", "").split(";")[0] == "application/json"
+        return response.json()
+
+    def health(self) -> dict:
+        return self.expect(self.request("GET", "/health"), 200)
+
+    def create_profile(self, username: str = "alice", name: str = "Alice", **fields: Any) -> dict:
+        response = self.request("POST", "/profile", json={"username": username, "name": name, **fields})
+        return self.expect(response, 201)["profile"]
+
+    def get_profile(self) -> dict:
+        return self.expect(self.request("GET", "/profile"), 200)["profile"]
+
+    def create_post(self, description: str, image: bytes) -> dict:
+        response = self.request("POST", "/posts", json={
+            "description": description,
+            "imageBase64": base64.b64encode(image).decode("ascii"),
+        })
+        return self.expect(response, 201)["post"]
+
+    def get_feed(self) -> list[dict]:
+        return self.expect(self.request("GET", "/feed"), 200)["posts"]

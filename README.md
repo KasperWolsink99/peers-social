@@ -52,7 +52,21 @@ simulator. Transport callbacks and scheduled actions must run on the main queue.
 A Debug-only HTTP adapter calls `PeersApplication` directly when explicitly enabled
 with `PEERS_TEST_MODE=1`. It provides isolated profile/post/feed scenarios with peer
 networking disabled. See [the test HTTP API guide](docs/test-http-api.md) for startup,
-JSON contracts and curl examples. An alternative peer transport is not included yet.
+JSON contracts and curl examples. The [shared Python HTTP suite](tests/README.md)
+exercises profile, post and error-contract scenarios against an installed Debug app.
+An alternative peer transport is not included yet.
+
+## Run HTTP tests
+
+On a Mac with Xcode, an installed iOS simulator runtime, and Python 3.11+:
+
+```sh
+./scripts/test.sh
+```
+
+The script reports progress while setting up Python, booting a simulator, building
+and installing the Debug app, running the tests, and cleaning up. See the
+[shared test guide](tests/README.md) for options and log locations.
 
 ## Run
 

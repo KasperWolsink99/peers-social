@@ -18,6 +18,7 @@ final class TestHTTPRouter {
             let allowed: [String: [String]] = [
                 "/health": ["GET"], "/profile": ["GET", "POST"],
                 "/posts": ["POST"], "/feed": ["GET"]
+            ]
             guard let methods = allowed[request.path] else {
                 throw failure(404, "not_found", "No endpoint exists at this path.")
             }

@@ -1,0 +1,127 @@
+# Shared HTTP tests
+
+These pytest scenarios call the production application API through the test HTTP
+adapter. The assertions and HTTP client are platform-independent. The initial
+launcher supports an iOS simulator; Android will supply another launcher using
+the same HTTP contract.
+
+## One-command run
+
+From the repository root:
+
+```sh
+./scripts/test.sh
+```
+
+Requires macOS, full Xcode with an installed iOS simulator runtime, and Python
+3.11 or newer. The script handles everything else:
+
+1. Checks prerequisites.
+2. Creates the Python environment if needed and installs dependencies.
+3. Selects an available simulator and boots it if necessary.
+4. Builds the current Debug app, reusing previous build results when possible.
+5. Installs the app on the selected simulator.
+6. Runs pytest with live per-test results.
+7. Shuts down the simulator only if the script booted it.
+
+Each stage is announced. Long setup/build commands print a heartbeat every
+15 seconds. Full logs are saved under `build/test-logs/run.*`, and a failed
+command prints its last 60 log lines before stopping. Failed runs return a
+nonzero exit code. Cleanup also runs on interruption.
+
+By default, the script prefers a booted iOS simulator, then an available iPhone
+16 Pro, then another available device. It does not open the Simulator window;
+you may open it yourself to watch the app. The selected simulator's existing
+Peers installation is replaced with the current Debug build, and its running
+Peers process is restarted. Do not interact with that app during the suite.
+
+```sh
+# Only profile tests:
+./scripts/test.sh -k profiles
+
+# Choose a simulator and stop at the first failure:
+./scripts/test.sh --device YOUR-SIMULATOR-UDID -x
+
+# Show script usage:
+./scripts/test.sh --help
+```
+
+Additional arguments are forwarded to pytest. Run the script serially; its
+build directory and simulator lifecycle are not designed for concurrent runs.
+The first run needs network access for Python dependencies and Xcode packages.
+
+## Manual prerequisites
+
+For running pytest directly, you need a booted iOS simulator with an already-built
+Debug Peers app installed. The pytest launcher does not build/install the app or
+boot simulators; the shell script above performs those steps. Each test restarts
+the app because the HTTP adapter has no reset endpoint.
+
+## Manual install and run
+
+From the repository root:
+
+```sh
+python3 -m venv tests/.venv
+tests/.venv/bin/python -m pip install -r tests/requirements.txt
+
+# With exactly one booted simulator:
+tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests
+
+# Or select a particular already-booted simulator:
+tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests \
+  --ios-device YOUR-SIMULATOR-UDID
+
+# Run only the profile scenarios:
+tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests/test_profiles.py
+```
+
+Find simulator identifiers with `xcrun simctl list devices booted`.
+Additional options are `--bundle-id` (default `nl.kasperwolsink.peers`) and
+`--startup-timeout` (default 30 seconds). `--platform ios` is currently the only
+platform choice. No endpoint or test-mode environment configuration is needed
+in your Xcode scheme: the launcher sets `SIMCTL_CHILD_PEERS_TEST_MODE=1` and a
+fresh `SIMCTL_CHILD_PEERS_TEST_HTTP_PORT` for every launch.
+
+Run serially. Parallel pytest workers are rejected because relaunching one app
+would invalidate another test's state. Concurrent suites must use different
+simulators. The OS allocates an available localhost port before launch; there is
+a short bind handoff window, so a competing process can still cause a startup
+failure. Readiness checks verify API version, disabled transport, unconfigured
+profile state, and a run ID not seen by earlier tests in the session.
+
+HTTP calls have explicit timeouts and mutations are not retried. Readiness is
+polled against a deadline. The app must remain in the foreground while requests
+run. Startup failures report the latest response and application log tails.
+Failed scenarios attach the simulator app's stdout/stderr logs to pytest output;
+full files live in pytest's per-test temporary directories.
+
+## Layout and coverage
+
+```text
+conftest.py                 Launch, readiness, per-test isolation and cleanup
+support/client.py           Requests client and successful-operation helpers
+support/launchers/ios.py     simctl lifecycle only
+fixtures/photo.png          Deterministic 1x1 PNG; no external download
+test_profiles.py           Readiness, creation, defaults, trimming, visibility,
+                            retrieval and duplicate-profile rejection
+test_posts.py              Empty feed, post/image round-trip, authorship,
+                            multiple posts and profile prerequisites
+test_http_contract.py      Invalid JSON/types/base64, unknown paths, wrong
+                            methods/content types and state after rejection
+```
+
+`AppClient.request()` returns the raw Requests response so negative tests can
+inspect status, headers and error bodies. Success helpers check the documented
+status and JSON content type before returning decoded DTOs. Requests ignore
+ambient proxy configuration for localhost traffic.
+
+All test data is generated through HTTP application operations. GET `/feed`
+reloads persisted data, so the post round-trip exercises storage as well as the
+in-memory create operation. It does not verify persistence across app restarts:
+relaunching intentionally creates a fresh data namespace. Signature bytes are
+not exposed by the HTTP adapter, so these tests do not independently verify
+cryptographic signatures.
+
+Peer synchronization, interactions and cross-user visibility await additional
+endpoints and an alternative peer transport. See [the HTTP API contract](../docs/test-http-api.md).

@@ -5,3 +5,8 @@ build/
 *.xcuserstate
 xcuserdata/
 .idea/
+
+# Shared Python HTTP suite
+tests/.venv/
+__pycache__/
+.pytest_cache/
