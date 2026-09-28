@@ -43,7 +43,7 @@ def log_tail(directory):
 
 
 @contextmanager
-def running_app(launcher, pytestconfig, tmp_path, seen_runs, transport_environment=None, expected_profile="needsProfile"):
+def running_app(launcher, pytestconfig, tmp_path, seen_runs, transport_environment=None):
     timeout = pytestconfig.getoption("--startup-timeout")
     if timeout <= 0:
         raise pytest.UsageError("--startup-timeout must be positive")
@@ -68,8 +68,8 @@ def running_app(launcher, pytestconfig, tmp_path, seen_runs, transport_environme
                     health = client.expect(response, 200)
                     if health.get("ready") is True:
                         assert health.get("apiVersion") == 1, health
-                        assert health.get("peerTransport") == ("socket" if (transport_environment or {}).get("PEERS_TEST_RELAY_HOST") else "disabled"), health
-                        assert health.get("profileState") == expected_profile, health
+                        assert health.get("peerTransport") == ("socket" if transport_environment else "disabled"), health
+                        assert health.get("profileState") == "needsProfile", health
                         run_id = health.get("runID")
                         assert isinstance(run_id, str) and run_id, health
                         assert run_id not in seen_runs, "App reused a prior test's data namespace"
@@ -130,14 +130,6 @@ def peer_apps(pytestconfig, tmp_path, request, seen_runs):
             launcher, pytestconfig, tmp_path / endpoint, seen_runs, relay.environment(endpoint)
         )) for launcher, endpoint in zip(launchers, ("alice", "bob"))]
         yield clients[0], clients[1], relay
-
-
-@pytest.fixture
-def legacy_app(launcher, pytestconfig, tmp_path, request, seen_runs):
-    request.node.peers_log_directory = tmp_path
-    with running_app(launcher, pytestconfig, tmp_path, seen_runs,
-                     {"PEERS_TEST_LEGACY_SCHEMA": "5"}, expected_profile="ready") as client:
-        yield client
 
 
 @pytest.fixture

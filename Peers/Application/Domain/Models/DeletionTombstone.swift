@@ -10,8 +10,7 @@ struct DeletionTombstone: Codable {
     let entityKind: DeletedEntityKind
     let entityId: UUID
     let authorId: ProfileID
-    // Nil only for legacy tombstones whose signatures predate timestamps.
-    let deletedAt: Date?
+    let deletedAt: Date
     let sequence: UInt64
     let formatVersion: Int
     let signature: Data

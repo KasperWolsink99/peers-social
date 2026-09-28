@@ -81,7 +81,7 @@ final class InteractionRepository: InteractionRepositoryProtocol {
                 DatabaseSchema.Deletions.entityKind <- tombstone.entityKind.rawValue,
                 DatabaseSchema.Deletions.entityId <- tombstone.entityId.uuidString,
                 DatabaseSchema.Deletions.authorId <- tombstone.authorId,
-                DatabaseSchema.Deletions.deletedAt <- tombstone.deletedAt?.timeIntervalSince1970,
+                DatabaseSchema.Deletions.deletedAt <- tombstone.deletedAt.timeIntervalSince1970,
                 DatabaseSchema.Deletions.sequence <- Int64(tombstone.sequence),
                 DatabaseSchema.Deletions.formatVersion <- Int64(tombstone.formatVersion),
                 DatabaseSchema.Deletions.signature <- Blob(bytes: [UInt8](tombstone.signature))
@@ -109,7 +109,7 @@ final class InteractionRepository: InteractionRepositoryProtocol {
             return DeletionTombstone(
                 entityKind: kind, entityId: id,
                 authorId: row[DatabaseSchema.Deletions.authorId],
-                deletedAt: row[DatabaseSchema.Deletions.deletedAt].map { Date(timeIntervalSince1970: $0) },
+                deletedAt: Date(timeIntervalSince1970: row[DatabaseSchema.Deletions.deletedAt]),
                 sequence: UInt64(row[DatabaseSchema.Deletions.sequence]),
                 formatVersion: Int(row[DatabaseSchema.Deletions.formatVersion]),
                 signature: Data(row[DatabaseSchema.Deletions.signature].bytes)

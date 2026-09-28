@@ -239,30 +239,6 @@ def test_tampered_deletion_cannot_remove_or_suppress_content(peer_apps, photo_by
     assert len(bob.get_feed()) == 2
 
 
-def test_existing_installation_upgrades_without_losing_content_or_deletions(legacy_app):
-    app = legacy_app
-    fixture = app.expect(app.request("GET", "/test/legacy-fixture"), 200)
-    original, old_deletion = fixture["bundle"], fixture["deletion"]
-    state = app.storage()
-    assert state["posts"] == original["posts"]
-    assert state["likes"] == original["likes"]
-    assert state["comments"] == [c for c in original["comments"] if c["id"] != old_deletion["entityId"]]
-    assert state["deletions"] == [old_deletion]
-    assert state["validDeletionSignatures"] is True
-    assert "deletedAt" not in old_deletion  # Preserve unknown legacy time; do not invent one.
-    post = app.get_feed()[0]
-    assert post["imageBase64"] == original["images"][0]["data"]
-    assert app.image_exists(post["imageId"])
-    app.import_bundle(original)  # Old comment remains deleted after a stale sync.
-    assert app.storage() == state
-    comment = state["comments"][0]
-    app.delete_comment(comment["id"])
-    assert assert_comment_removed(app, post, comment)["deletedAt"] > 0
-    app.delete_post(post["id"])
-    assert assert_post_removed(app, post)["deletedAt"] > 0
-    assert old_deletion in app.storage()["deletions"]
-
-
 @pytest.mark.parametrize("kind", ["post", "comment"])
 def test_peer_relays_deletion_without_the_author_present(three_peer_apps, photo_bytes, kind):
     alice, bob, charlie, relay = three_peer_apps

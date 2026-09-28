@@ -213,12 +213,3 @@ Tests assert resulting storage. These diagnostic bundles expose signed entity
 fields, never private keys. Their JSON dates use Unix milliseconds; UUID-keyed
 maps retain Swift Codable's representation. The relay remains opaque and does not
 parse or rewrite production messages.
-
-For migration scenarios, the launcher can set `PEERS_TEST_LEGACY_SCHEMA=5`.
-Within the fresh, isolated run directory, the fixture seeds signed existing
-content and reconstructs the version-5 deletion table and schema marker, then
-closes the database before normal application bootstrap migrates it. It is not
-an archived old app binary. `GET /test/legacy-fixture` returns the original signed
-records and legacy tombstone for comparison (404 for ordinary runs). This fixture
-is the sole direct-storage seeding exception; normal HTTP mutations still go
-through application actions. Legacy runs start in profile state `ready`.

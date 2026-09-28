@@ -150,9 +150,9 @@ its comments, likes, image file, tombstone, timestamp/signature, and preservatio
 of unrelated content. Comment deletion likewise checks that the surrounding post
 and interactions remain intact. It also covers ownership rejection, ordinary
 socket sync, repeated sync, offline/stale content, deletion arriving first,
-tampered tombstones before and after content, and upgrade from schema version 5.
+tampered tombstones before and after content.
 
-Single-app deletion and migration cases use the normal launcher. Two-app cases
+Single-app deletion cases use the normal launcher. Two-app cases
 use `peer_apps` and `PeerRelay`, with real independent app databases/identities.
 The relay controls discovery and disconnection and forwards unchanged production
 packets. Controlled replay/tampering cases use the documented Debug bundle
@@ -174,7 +174,3 @@ tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests/test_deletions.py
 
 Without the second or third device, the corresponding cases explicitly skip.
 The shell wrapper only prepares two devices; it does not install/boot the third.
-The migration fixture generates an isolated pre-upgrade deletion schema with
-signed records, then lets normal startup migrate it. It verifies legacy signature
-preservation and stale-content rejection as well as new post/comment deletions;
-it does not test binary upgrades or restoration across simulator app installs.

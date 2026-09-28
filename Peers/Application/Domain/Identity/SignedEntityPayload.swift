@@ -16,14 +16,6 @@ enum SignedEntityPayload {
             .append(UInt64(connectionCount)).append(revision).data
     }
 
-    static func legacyProfile(id: ProfileID, publicKey: Data, username: String, name: String,
-                              bio: String, postVisibility: Int, revision: UInt64,
-                              formatVersion: Int) -> Data {
-        CanonicalEncoder(domain: "peers:profile:v\(formatVersion)").append(id).append(publicKey)
-            .append(username).append(name).append(bio).append(UInt64(postVisibility))
-            .append(revision).data
-    }
-
     static func post(id: UUID, posterId: ProfileID, description: String, imageId: UUID,
                      imageHash: Data, createdAt: Date, formatVersion: Int) -> Data {
         CanonicalEncoder(domain: "peers:post:v\(formatVersion)").append(id).append(posterId)
@@ -55,10 +47,10 @@ enum SignedEntityPayload {
     }
 
     static func deletion(entityKind: DeletedEntityKind, entityId: UUID, authorId: ProfileID,
-                         sequence: UInt64, deletedAt: Date? = nil, formatVersion: Int) -> Data {
+                         sequence: UInt64, deletedAt: Date, formatVersion: Int) -> Data {
         let encoder = CanonicalEncoder(domain: "peers:deletion:v\(formatVersion)").append(entityKind.rawValue)
             .append(entityId).append(authorId).append(sequence)
-        return deletedAt.map { encoder.append($0).data } ?? encoder.data
+        return encoder.append(deletedAt).data
     }
 }
 

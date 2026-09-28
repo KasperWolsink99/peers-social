@@ -21,7 +21,7 @@ final class TestHTTPRouter {
                 "/peers/connect": ["POST"], "/peers/respond": ["POST"], "/sync": ["POST"],
                 "/posts/delete": ["POST"], "/comments": ["POST"],
                 "/comments/delete": ["POST"], "/likes/toggle": ["POST"],
-                "/test/legacy-fixture": ["GET"], "/test/storage": ["GET"], "/test/images": ["POST"],
+                "/test/storage": ["GET"], "/test/images": ["POST"],
                 "/test/sync/export": ["POST"], "/test/sync/import": ["POST"],
                 "/test/sync/inventory": ["GET"]
             ]
@@ -143,13 +143,6 @@ final class TestHTTPRouter {
                 application.toggleLike(postId: input.id, profileId: profile.id)
                 try checkOperationError()
                 return try .json(["liked": application.likedPostIds.contains(input.id)])
-            case ("GET", "/test/legacy-fixture"):
-                _ = try requireProfile()
-                let file = configuration.directory.appendingPathComponent("legacy-fixture.json")
-                guard FileManager.default.fileExists(atPath: file.path) else {
-                    throw failure(404, "not_found", "No legacy fixture was requested.")
-                }
-                return TestHTTPResponse(status: 200, body: try Data(contentsOf: file))
             case ("GET", "/test/storage"):
                 _ = try requireProfile()
                 return try .json(application.testStorageSnapshot())
