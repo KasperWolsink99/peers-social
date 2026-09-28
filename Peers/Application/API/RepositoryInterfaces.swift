@@ -24,11 +24,12 @@ protocol InteractionRepositoryProtocol {
     func save(_ like: Like) throws
     func loadComments() throws -> [Comment]
     func addComment(_ comment: Comment) throws
-    func deleteComment(_ tombstone: DeletionTombstone) throws
+    func applyDeletion(_ tombstone: DeletionTombstone) throws
     func loadDeletions() throws -> [DeletionTombstone]
 }
 
 protocol PostRepositoryProtocol {
+    func removeUnusedImages() throws
     func loadPosts() throws -> [Post]
     func loadPosts(for profileIds: Set<ProfileID>) throws -> [Post]
     func save(_ post: Post) throws

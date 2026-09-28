@@ -8,6 +8,7 @@ struct PostCard: View {
     let currentProfile: Profile
     @ObservedObject var appState: AppState
     @State private var isShowingComments = false
+    @State private var isConfirmingDeletion = false
 
     private var authorIntroducers: [Profile] {
         appState.introducers(for: profile.id)
@@ -15,7 +16,18 @@ struct PostCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            postAuthor
+            HStack {
+                postAuthor
+                if post.posterId == currentProfile.id {
+                    Menu {
+                        Button("Delete", role: .destructive) { isConfirmingDeletion = true }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .padding(16)
+                    }
+                    .accessibilityLabel("Post options")
+                }
+            }
 
             if let imageData, let image = UIImage(data: imageData) {
                 Color.clear
@@ -121,6 +133,12 @@ struct PostCard: View {
         }
         .shadow(color: .black.opacity(0.05), radius: 16, y: 8)
         .padding(.horizontal, 16)
+        .alert("Are you sure you want to delete this post?", isPresented: $isConfirmingDeletion) {
+            Button("Cancel", role: .cancel) { }
+            Button("Delete", role: .destructive) { appState.deletePost(post) }
+        } message: {
+            Text("This will also delete its likes and comments. This cannot be undone.")
+        }
         .sheet(isPresented: $isShowingComments) {
             CommentsView(
                 post: post,

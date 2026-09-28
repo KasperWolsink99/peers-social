@@ -82,10 +82,20 @@ enum SignedEntityVerifier {
     }
 
     static func verify(_ deletion: DeletionTombstone, author: Profile) -> Bool {
-        deletion.formatVersion == EntityFormat.currentVersion && deletion.authorId == author.id &&
-        verifies(deletion.signature, payload: SignedEntityPayload.deletion(
+        guard deletion.authorId == author.id,
+              deletion.sequence > 0, deletion.sequence <= UInt64(Int64.max) else { return false }
+        switch deletion.formatVersion {
+        case 2:
+            guard deletion.entityKind == .comment, deletion.deletedAt == nil else { return false }
+        case DeletionTombstone.currentFormatVersion:
+            guard let date = deletion.deletedAt,
+                  date.timeIntervalSince1970.isFinite,
+                  abs(date.timeIntervalSince1970) < 1_000_000_000_000 else { return false }
+        default: return false
+        }
+        return verifies(deletion.signature, payload: SignedEntityPayload.deletion(
             entityKind: deletion.entityKind, entityId: deletion.entityId,
-            authorId: deletion.authorId, sequence: deletion.sequence,
+            authorId: deletion.authorId, sequence: deletion.sequence, deletedAt: deletion.deletedAt,
             formatVersion: deletion.formatVersion
         ), publicKey: author.publicKey)
     }

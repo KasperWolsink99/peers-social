@@ -7,6 +7,8 @@ struct CommentsView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var commentBody = ""
+    @State private var commentToDelete: Comment?
+    @State private var isConfirmingDeletion = false
 
     private var comments: [Comment] {
         appState.commentsByPost[post.id, default: []]
@@ -29,17 +31,40 @@ struct CommentsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List(comments) { comment in
-                        commentRow(comment)
-                            .swipeActions {
-                                if comment.authorId == currentProfile.id {
-                                    Button("Delete", role: .destructive) {
-                                        appState.deleteComment(comment, currentProfileId: currentProfile.id)
-                                    }
+                        HStack {
+                            commentRow(comment)
+                            if comment.authorId == currentProfile.id {
+                                Menu {
+                                    Button("Delete", role: .destructive) { confirmDeletion(comment) }
+                                } label: {
+                                    Image(systemName: "ellipsis").padding(8)
                                 }
+                                .accessibilityLabel("Comment options")
                             }
+                        }
+                        .swipeActions(allowsFullSwipe: false) {
+                            if comment.authorId == currentProfile.id {
+                                Button("Delete") { confirmDeletion(comment) }
+                                    .tint(.red)
+                            }
+                        }
                     }
                     .listStyle(.plain)
                 }
+            }
+            .alert("Are you sure you want to delete this comment?", isPresented: $isConfirmingDeletion) {
+                Button("Cancel", role: .cancel) { commentToDelete = nil }
+                Button("Delete", role: .destructive) {
+                    if let commentToDelete {
+                        appState.deleteComment(commentToDelete, currentProfileId: currentProfile.id)
+                    }
+                    commentToDelete = nil
+                }
+            } message: {
+                Text("This cannot be undone.")
+            }
+            .onChange(of: appState.posts.contains { $0.id == post.id }) { exists in
+                if !exists { dismiss() }
             }
             .navigationTitle("Comments")
             .navigationBarTitleDisplayMode(.inline)
@@ -49,32 +74,49 @@ struct CommentsView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                HStack(alignment: .bottom, spacing: 10) {
-                    TextField("Add a comment…", text: $commentBody, axis: .vertical)
-                        .lineLimit(1...4)
-                        .textFieldStyle(.roundedBorder)
-
-                    Button {
-                        if appState.addComment(
-                            to: post.id,
-                            body: commentBody,
-                            authorId: currentProfile.id
-                        ) {
-                            commentBody = ""
-                            dismiss()
-                        }
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.title)
-                            .foregroundStyle(PeersTheme.accent)
+                VStack(spacing: 8) {
+                    if let error = appState.postErrorMessage {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .padding(.horizontal)
                     }
-                    .disabled(commentBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityLabel("Send comment")
+                    commentComposer
                 }
-                .padding()
                 .background(.bar)
             }
         }
+    }
+
+    private var commentComposer: some View {
+        HStack(alignment: .bottom, spacing: 10) {
+            TextField("Add a comment…", text: $commentBody, axis: .vertical)
+                .lineLimit(1...4)
+                .textFieldStyle(.roundedBorder)
+
+            Button {
+                if appState.addComment(
+                    to: post.id,
+                    body: commentBody,
+                    authorId: currentProfile.id
+                ) {
+                    commentBody = ""
+                    dismiss()
+                }
+            } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.title)
+                    .foregroundStyle(PeersTheme.accent)
+            }
+            .disabled(commentBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityLabel("Send comment")
+        }
+        .padding()
+    }
+
+    private func confirmDeletion(_ comment: Comment) {
+        commentToDelete = comment
+        isConfirmingDeletion = true
     }
 
     @ViewBuilder

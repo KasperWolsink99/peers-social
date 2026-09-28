@@ -55,9 +55,10 @@ enum SignedEntityPayload {
     }
 
     static func deletion(entityKind: DeletedEntityKind, entityId: UUID, authorId: ProfileID,
-                         sequence: UInt64, formatVersion: Int) -> Data {
-        CanonicalEncoder(domain: "peers:deletion:v\(formatVersion)").append(entityKind.rawValue)
-            .append(entityId).append(authorId).append(sequence).data
+                         sequence: UInt64, deletedAt: Date? = nil, formatVersion: Int) -> Data {
+        let encoder = CanonicalEncoder(domain: "peers:deletion:v\(formatVersion)").append(entityKind.rawValue)
+            .append(entityId).append(authorId).append(sequence)
+        return deletedAt.map { encoder.append($0).data } ?? encoder.data
     }
 }
 

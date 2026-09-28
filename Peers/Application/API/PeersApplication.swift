@@ -270,6 +270,7 @@ final class PeersApplication: ObservableObject {
             return
         }
 
+        guard posts.contains(where: { $0.id == postId }) else { return }
         let shouldLike = !likedPostIds.contains(postId)
         do {
             let like = try entityFactory.like(
@@ -301,6 +302,7 @@ final class PeersApplication: ObservableObject {
             return false
         }
 
+        guard posts.contains(where: { $0.id == postId }) else { return false }
         let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedBody.isEmpty else { return false }
 
@@ -318,12 +320,33 @@ final class PeersApplication: ObservableObject {
         }
     }
 
+    func deletePost(_ post: Post) {
+        guard post.posterId == currentProfile?.id,
+              let interactionRepository, let postRepository, let entityFactory else { return }
+        do {
+            try interactionRepository.applyDeletion(
+                try entityFactory.deletion(for: post, deletedAt: clock.now)
+            )
+            posts.removeAll { $0.id == post.id }
+            postImages.removeValue(forKey: post.imageId)
+            commentsByPost.removeValue(forKey: post.id)
+            likeCounts.removeValue(forKey: post.id)
+            likedPostIds.remove(post.id)
+            likeSequences.removeValue(forKey: post.id)
+            postErrorMessage = nil
+            syncEngine.syncConnectedPeers()
+            try postRepository.removeUnusedImages()
+        } catch {
+            postErrorMessage = error.localizedDescription
+        }
+    }
+
     func deleteComment(_ comment: Comment, currentProfileId: ProfileID) {
-        guard comment.authorId == currentProfileId,
+        guard comment.authorId == currentProfileId, currentProfileId == currentProfile?.id,
               let interactionRepository, let entityFactory else { return }
 
         do {
-            try interactionRepository.deleteComment(try entityFactory.deletion(for: comment))
+            try interactionRepository.applyDeletion(try entityFactory.deletion(for: comment, deletedAt: clock.now))
             commentsByPost[comment.postId]?.removeAll { $0.id == comment.id }
             postErrorMessage = nil
             syncEngine.syncConnectedPeers()
@@ -483,6 +506,7 @@ final class PeersApplication: ObservableObject {
             postImages = loadedImages
             postErrorMessage = nil
             loadInteractions()
+            try postRepository.removeUnusedImages()
         } catch {
             postErrorMessage = error.localizedDescription
         }
@@ -612,6 +636,9 @@ final class PeersApplication: ObservableObject {
             loadPosts()
             return true
         } catch {
+            // Earlier entities (including deletions) may already have committed.
+            loadProfiles()
+            loadPosts()
             postErrorMessage = error.localizedDescription
             return false
         }

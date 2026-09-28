@@ -98,7 +98,13 @@ final class SyncDataService {
             from: recipientId, profiles: profileMap,
             connections: try connectionRepository.loadConnections()
         )
+        let deletions = try interactionRepository.loadDeletions().filter { deletion in
+            inventory.deletions[NearbySyncInventory.deletionKey(deletion)]
+                .map { $0 < deletion.sequence } ?? true
+        }
         let eligiblePosts = try postRepository.loadPosts().filter { post in
+            guard inventory.deletions["post:\(post.id.uuidString):\(post.posterId)"] == nil
+            else { return false }
             guard let author = profileMap[post.posterId], let distance = distances[post.posterId]
             else { return false }
             return ContentVisibility.permits(author: author, distance: distance)
@@ -112,7 +118,7 @@ final class SyncDataService {
             postIds.contains($0.postId) && !inventory.comments.contains($0.id)
         }
         let profileIds = Set(eligiblePosts.map(\.posterId) + likes.map(\.profileId) +
-                             comments.map(\.authorId))
+                             comments.map(\.authorId) + deletions.map(\.authorId))
         let bundledProfileIds = profileIds.union(distances.keys)
         var images: [NearbySyncImage] = []
         for post in eligiblePosts where inventory.images[post.imageId] != post.imageHash {
@@ -140,10 +146,7 @@ final class SyncDataService {
                 !inventory.posts.contains($0.id) || inventory.images[$0.imageId] != $0.imageHash
             }, images: images, profilePhotos: profilePhotos,
             likes: likes, comments: comments,
-            deletions: try interactionRepository.loadDeletions().filter { deletion in
-                inventory.deletions[NearbySyncInventory.deletionKey(deletion)]
-                    .map { $0 < deletion.sequence } ?? true
-            }
+            deletions: deletions
         )
     }
 
@@ -180,6 +183,19 @@ final class SyncDataService {
             try profilePhotoRepository.save(photo, imageData: item.data)
             savedPhotos[photo.profileId] = photo
         }
+        var savedDeletions = Dictionary(uniqueKeysWithValues:
+            try interactionRepository.loadDeletions().map {
+                (NearbySyncInventory.deletionKey($0), $0.sequence)
+            }
+        )
+        for deletion in bundle.deletions {
+            let key = NearbySyncInventory.deletionKey(deletion)
+            guard savedDeletions[key].map({ $0 < deletion.sequence }) ?? true,
+                  let author = profileMap[deletion.authorId],
+                  SignedEntityVerifier.verify(deletion, author: author) else { continue }
+            try interactionRepository.applyDeletion(deletion)
+            savedDeletions[key] = deletion.sequence
+        }
         let imageMap = bundle.images.reduce(into: [UUID: Data]()) { result, image in
             result[image.id] = image.data
         }
@@ -190,7 +206,8 @@ final class SyncDataService {
             return ContentVisibility.permits(author: author, distance: distances[post.posterId])
         }.map(\.id))
         for post in bundle.posts {
-            guard let author = profileMap[post.posterId],
+            guard savedDeletions["post:\(post.id.uuidString):\(post.posterId)"] == nil,
+                  let author = profileMap[post.posterId],
                   let distance = distances[post.posterId],
                   ContentVisibility.permits(author: author, distance: distance),
                   let image = try imageMap[post.imageId] ?? postRepository.loadImage(id: post.imageId),
@@ -216,11 +233,6 @@ final class SyncDataService {
             savedLikes[key] = like
         }
         var savedCommentIds = Set(try interactionRepository.loadComments().map(\.id))
-        var savedDeletions = Dictionary(uniqueKeysWithValues:
-            try interactionRepository.loadDeletions().map {
-                (NearbySyncInventory.deletionKey($0), $0.sequence)
-            }
-        )
         for comment in bundle.comments where acceptedPostIds.contains(comment.postId) {
             guard !savedCommentIds.contains(comment.id),
                   savedDeletions["comment:\(comment.id.uuidString):\(comment.authorId)"] == nil,
@@ -228,14 +240,6 @@ final class SyncDataService {
                   SignedEntityVerifier.verify(comment, author: author) else { continue }
             try interactionRepository.addComment(comment)
             savedCommentIds.insert(comment.id)
-        }
-        for deletion in bundle.deletions {
-            let key = NearbySyncInventory.deletionKey(deletion)
-            guard savedDeletions[key].map({ $0 < deletion.sequence }) ?? true,
-                  let author = profileMap[deletion.authorId],
-                  SignedEntityVerifier.verify(deletion, author: author) else { continue }
-            try interactionRepository.deleteComment(deletion)
-            savedDeletions[key] = deletion.sequence
         }
     }
 }

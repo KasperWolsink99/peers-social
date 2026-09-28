@@ -69,6 +69,7 @@ enum DatabaseSchema {
     }
 
     enum Deletions {
+        static let deletedAt = SQLite.Expression<Double?>("deletedAt")
         static let table = Table("deletions")
         static let entityKind = SQLite.Expression<String>("entityKind")
         static let entityId = SQLite.Expression<String>("entityId")
@@ -87,7 +88,7 @@ enum DatabaseSchema {
 }
 
 final class DatabaseManager {
-    private static let schemaVersion = 5
+    private static let schemaVersion = 6
     let connection: Connection
 
     init(directory databaseDirectory: URL) throws {
@@ -221,15 +222,35 @@ final class DatabaseManager {
             )
         })
 
-        try connection.run(DatabaseSchema.Deletions.table.create(ifNotExists: true) { table in
-            table.column(DatabaseSchema.Deletions.entityKind)
-            table.column(DatabaseSchema.Deletions.entityId)
-            table.column(DatabaseSchema.Deletions.authorId)
-            table.column(DatabaseSchema.Deletions.sequence)
-            table.column(DatabaseSchema.Deletions.formatVersion)
-            table.column(DatabaseSchema.Deletions.signature)
-            table.primaryKey(DatabaseSchema.Deletions.entityKind, DatabaseSchema.Deletions.entityId)
-        })
+        // Rebuild only the tombstone table, preserving existing signatures.
+        try connection.transaction {
+            if version >= 3 && version < 6 {
+                try connection.execute("ALTER TABLE deletions RENAME TO legacyDeletions")
+            }
+            try connection.execute("""
+                CREATE TABLE IF NOT EXISTS deletions (
+                    entityKind TEXT NOT NULL CHECK (entityKind IN ('post', 'comment')),
+                    entityId TEXT NOT NULL,
+                    authorId TEXT NOT NULL,
+                    deletedAt REAL,
+                    sequence INTEGER NOT NULL,
+                    formatVersion INTEGER NOT NULL,
+                    signature BLOB NOT NULL,
+                    CHECK (formatVersion = 2 OR deletedAt IS NOT NULL),
+                    PRIMARY KEY (entityKind, entityId, authorId)
+                )
+                """)
+            if version >= 3 && version < 6 {
+                try connection.execute("""
+                    INSERT INTO deletions
+                        (entityKind, entityId, authorId, sequence, formatVersion, signature)
+                    SELECT entityKind, entityId, authorId, sequence, formatVersion, signature
+                    FROM legacyDeletions
+                    """)
+                try connection.execute("DROP TABLE legacyDeletions")
+            }
+            try connection.execute("PRAGMA user_version = \(Self.schemaVersion)")
+        }
 
         try connection.execute("CREATE INDEX IF NOT EXISTS likes_postId ON likes(postId)")
         try connection.execute("CREATE INDEX IF NOT EXISTS comments_postId ON comments(postId)")
