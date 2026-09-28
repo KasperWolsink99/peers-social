@@ -43,7 +43,7 @@ image directories are injected, as are the identity key store, clock, scheduler,
 sync metadata store, and transport. Production keeps the existing database path,
 image paths, Keychain identifiers, and UserDefaults keys.
 
-The sync engine owns authentication, packet encoding/chunking, protocol version 7,
+The sync engine owns authentication, packet encoding/chunking, protocol version 8,
 and graph-before-content exchange. It calls application callbacks to prepare or
 apply data. Only `NearbyTransport` imports the Nearby SDK; the simulator restriction
 lives there, so a future alternative transport can run the same engine in a
@@ -82,14 +82,18 @@ Nearby peers must use the same service ID. If you replace `com.example.peers`, r
 
 ## Sync exchange
 
-After authentication, each sync exchanges graphs before selecting content:
+After authentication, sync exchanges inventories of entity IDs, versions and available image hashes before selecting content:
 
-1. The initiator sends `syncGraph` with its known profiles and connection records.
-2. The recipient verifies and merges that graph, then returns its merged graph in `syncGraphResponse`.
-3. The initiator verifies and merges the response, selects eligible content for the recipient, and sends `syncContent`.
-4. The recipient validates and applies that content, then selects content for the initiator and returns it in `syncBundle`.
+1. The initiator sends `syncInventory` describing its local data.
+2. The recipient returns its inventory and only missing or newer profiles and connections in `syncGraphResponse`.
+3. The initiator merges that graph, then sends its graph changes and eligible content missing from the recipient's inventory in `syncContent`.
+4. The recipient merges the graph before applying content, then returns only missing or newer content in `syncBundle`, using the initiator's inventory to avoid echoing received data.
 5. The initiator applies the response and sends `syncCompleted` with the result.
 
-Both devices therefore merge the other device's graph before preparing content. A graph processing failure ends the connection before content is sent. Content still undergoes signature and visibility checks on receipt, and syncs still send full eligible bundles rather than only changed records. Each exchange has its own sync ID, allowing both devices to initiate exchanges concurrently.
+Both devices merge the other's graph before preparing content. Visibility and signature checks still apply. Posts and comments are compared by ID; mutable profiles, connections, photos, likes and deletion records are compared by revision or sequence. Likes and comments can arrive without resending an existing post. Missing or corrupt image files are omitted from the inventory so peers can repair them; constructing an inventory therefore still reads and verifies local images.
 
-This exchange uses Nearby protocol version 7; devices using older protocol versions are excluded from discovery and connection requests.
+Graph records already sent in an exchange are excluded from its content bundle. Inventories are rebuilt for each exchange, so reconnects and interrupted transfers do not rely on a timestamp as proof of delivery. An unchanged sync transfers inventory metadata and empty changes, rather than post/image payloads.
+
+The lower profile ID schedules periodic syncs. Either user can request a sync; if both initiate together, the lower profile ID's exchange wins. Each exchange has its own sync ID.
+
+This exchange uses Nearby protocol version 8; devices using older protocol versions are excluded from discovery and connection requests. Both devices must run the updated app.

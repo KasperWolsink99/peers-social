@@ -64,12 +64,15 @@ final class PeersApplication: ObservableObject {
         syncEngine.isExistingConnection = { [weak self] profileId in
             self?.isConnected(to: profileId) == true
         }
-        syncEngine.makeSyncGraph = { [weak self] in self?.makeNearbySyncGraph() }
+        syncEngine.makeSyncInventory = { [weak self] in self?.makeNearbySyncInventory() }
+        syncEngine.makeSyncGraph = { [weak self] inventory in
+            self?.makeNearbySyncGraph(missingFrom: inventory)
+        }
         syncEngine.didReceiveSyncGraph = { [weak self] graph in
             self?.receiveNearbySyncGraph(graph) == true
         }
-        syncEngine.makeSyncBundle = { [weak self] profileId in
-            self?.makeNearbySyncBundle(for: profileId)
+        syncEngine.makeSyncBundle = { [weak self] profileId, inventory in
+            self?.makeNearbySyncBundle(for: profileId, missingFrom: inventory)
         }
         syncEngine.didReceiveSyncBundle = { [weak self] bundle in
             self?.receiveNearbySyncBundle(bundle) == true
@@ -559,9 +562,18 @@ final class PeersApplication: ObservableObject {
         syncEngine.updateCurrentProfile(updated)
     }
 
-    private func makeNearbySyncGraph() -> NearbySyncGraph? {
+    private func makeNearbySyncInventory() -> NearbySyncInventory? {
         do {
-            return try syncDataService?.makeGraph()
+            return try syncDataService?.makeInventory()
+        } catch {
+            postErrorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    private func makeNearbySyncGraph(missingFrom inventory: NearbySyncInventory) -> NearbySyncGraph? {
+        do {
+            return try syncDataService?.makeGraph(missingFrom: inventory)
         } catch {
             postErrorMessage = error.localizedDescription
             return nil
@@ -582,9 +594,10 @@ final class PeersApplication: ObservableObject {
         }
     }
 
-    private func makeNearbySyncBundle(for recipientId: ProfileID) -> NearbySyncBundle? {
+    private func makeNearbySyncBundle(for recipientId: ProfileID,
+                                      missingFrom inventory: NearbySyncInventory) -> NearbySyncBundle? {
         do {
-            return try syncDataService?.makeBundle(for: recipientId)
+            return try syncDataService?.makeBundle(for: recipientId, missingFrom: inventory)
         } catch {
             postErrorMessage = error.localizedDescription
             return nil
