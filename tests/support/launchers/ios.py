@@ -28,10 +28,14 @@ class IOSLauncher:
             raise RuntimeError(f"simctl {' '.join(arguments)} failed:\n{result.stderr}\n{result.stdout}")
         return result
 
-    def start(self, port: int, log_directory: Path) -> None:
+    def start(self, port: int, log_directory: Path, *, transport_environment: dict[str, str] | None = None) -> None:
         env = os.environ.copy()
+        for key in ("PEERS_TEST_RELAY_HOST", "PEERS_TEST_RELAY_PORT", "PEERS_TEST_RELAY_TOKEN", "PEERS_TEST_ENDPOINT"):
+            env.pop("SIMCTL_CHILD_" + key, None)
         env["SIMCTL_CHILD_PEERS_TEST_MODE"] = "1"
         env["SIMCTL_CHILD_PEERS_TEST_HTTP_PORT"] = str(port)
+        for key, value in (transport_environment or {}).items():
+            env["SIMCTL_CHILD_" + key] = value
         self._simctl("launch", "--terminate-running-process",
                      f"--stdout={log_directory / 'app.stdout.log'}",
                      f"--stderr={log_directory / 'app.stderr.log'}",

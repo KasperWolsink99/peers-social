@@ -38,6 +38,7 @@ final class SyncEngine: ObservableObject {
     private var sessions: [PeerEndpointID: Session] = [:]
     private var incomingTransfers: [PeerEndpointID: [UUID: IncomingTransfer]] = [:]
     private var syncTimers: [PeerEndpointID: ScheduledTask] = [:]
+    private var discoveredEndpoints: Set<PeerEndpointID> = []
 
     func start(profile: Profile, factory: SignedEntityFactory) {
         stop()
@@ -65,6 +66,7 @@ final class SyncEngine: ObservableObject {
         pendingIncomingHandlers.values.forEach { $0(false) }
         transport.stop()
         peers.removeAll()
+        discoveredEndpoints.removeAll()
         incomingRequest = nil
         errorMessage = nil
         pendingIncomingHandlers.removeAll()
@@ -436,6 +438,7 @@ extension SyncEngine: PeerTransportDelegate {
         guard let announcement = try? JSONDecoder().decode(Announcement.self, from: context),
               announcement.protocolVersion == Self.protocolVersion,
               announcement.profileId != currentProfile?.id else { return }
+        discoveredEndpoints.insert(endpointID)
 
         let found = NearbyPeer(
             endpointId: endpointID,
@@ -457,9 +460,17 @@ extension SyncEngine: PeerTransportDelegate {
     }
 
     func transportDidLose(_ endpointID: PeerEndpointID) {
-        guard sessions[endpointID] == nil else { return }
+        discoveredEndpoints.remove(endpointID)
+        // Discovery loss alone does not end an established or pending connection.
+        guard sessions[endpointID] == nil, pendingIncomingHandlers[endpointID] == nil else { return }
         syncTimers.removeValue(forKey: endpointID)?.invalidate()
         peers.removeAll { $0.endpointId == endpointID }
+    }
+
+    private func clearIncomingRequest(from endpointID: PeerEndpointID) {
+        let handler = pendingIncomingHandlers.removeValue(forKey: endpointID)
+        if incomingRequest?.endpointId == endpointID { incomingRequest = nil }
+        handler?(false)
     }
 
     func transportDidRequestConnection(from endpointID: PeerEndpointID,
@@ -533,11 +544,17 @@ extension SyncEngine: PeerTransportDelegate {
         case .connected:
             beginAuthentication(endpointId: endpointID)
         case .rejected:
+            clearIncomingRequest(from: endpointID)
             fail(endpointId: endpointID, message: "The connection request was declined.")
         case .disconnected:
+            clearIncomingRequest(from: endpointID)
             sessions.removeValue(forKey: endpointID)
             incomingTransfers.removeValue(forKey: endpointID)
             syncTimers.removeValue(forKey: endpointID)?.invalidate()
+            guard discoveredEndpoints.contains(endpointID) else {
+                peers.removeAll { $0.endpointId == endpointID }
+                return
+            }
             if let nearbyPeer = peer(endpointID) {
                 updatePeer(endpointId: endpointID, status: .available)
                 if isExistingConnection?(nearbyPeer.profileId) == true,

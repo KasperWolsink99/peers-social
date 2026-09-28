@@ -123,5 +123,20 @@ relaunching intentionally creates a fresh data namespace. Signature bytes are
 not exposed by the HTTP adapter, so these tests do not independently verify
 cryptographic signatures.
 
-Peer synchronization, interactions and cross-user visibility await additional
-endpoints and an alternative peer transport. See [the HTTP API contract](../docs/test-http-api.md).
+Peer synchronization uses the opt-in socket relay and two simulators:
+
+```sh
+./scripts/test.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
+```
+
+The script boots and installs on both devices and shuts down only devices it
+booted. Without a second device, `test_peer_sync.py` scenarios skip; existing local
+tests still use disabled transport. `test_relay.py` exercises the relay protocol
+without any simulator. Each multi-app scenario owns a fresh relay, two application
+namespaces, separate HTTP ports and per-app logs. Run serially.
+
+See [the socket transport contract](../docs/test-socket-transport.md) for manual
+invocation, framing, lifecycle semantics and Android integration requirements, and
+[the HTTP API contract](../docs/test-http-api.md) for peer controls and observable
+sync state. Interaction endpoints and broader cross-user visibility scenarios are
+still future work.

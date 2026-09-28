@@ -17,7 +17,8 @@ final class TestHTTPRouter {
         do {
             let allowed: [String: [String]] = [
                 "/health": ["GET"], "/profile": ["GET", "POST"],
-                "/posts": ["POST"], "/feed": ["GET"]
+                "/posts": ["POST"], "/feed": ["GET"], "/peers": ["GET"],
+                "/peers/connect": ["POST"], "/peers/respond": ["POST"], "/sync": ["POST"]
             ]
             guard let methods = allowed[request.path] else {
                 throw failure(404, "not_found", "No endpoint exists at this path.")
@@ -30,6 +31,35 @@ final class TestHTTPRouter {
             switch (request.method, request.path) {
             case ("GET", "/health"):
                 return try health()
+            case ("GET", "/peers"):
+                _ = try requireProfile()
+                return try .json(PeersDTO(application: application))
+            case ("POST", "/peers/connect"):
+                _ = try requireProfile()
+                let input: ConnectPeer = try decode(request)
+                guard let peer = application.nearbyPeers.first(where: { $0.endpointId == input.endpointId }) else {
+                    throw failure(404, "peer_not_found", "The endpoint is not discovered.")
+                }
+                switch peer.status {
+                case .available, .connected, .failed: break
+                default:
+                    throw failure(409, "peer_busy", "The peer is not available for a connection request.")
+                }
+                application.requestNearbyConnection(to: peer)
+                return try .json(ActionAccepted(), status: 202)
+            case ("POST", "/peers/respond"):
+                _ = try requireProfile()
+                let input: RespondPeer = try decode(request)
+                guard application.incomingNearbyRequest?.endpointId == input.endpointId else {
+                    throw failure(409, "request_not_found", "No incoming request matches this endpoint.")
+                }
+                application.respondToNearbyRequest(accept: input.accept)
+                return try .json(ActionAccepted(), status: 202)
+            case ("POST", "/sync"):
+                _ = try requireProfile()
+                let _: EmptyInput = try decode(request)
+                application.requestSync()
+                return try .json(ActionAccepted(), status: 202)
             case ("GET", "/profile"):
                 return try .json(ProfileEnvelope(profile: ProfileDTO(try requireProfile())))
             case ("POST", "/profile"):
@@ -87,7 +117,7 @@ final class TestHTTPRouter {
         }
         return try .json(HealthResponse(apiVersion: 1, runID: configuration.runID,
                                         ready: ready, profileState: state, error: profileError,
-                                        peerTransport: "disabled"), status: ready ? 200 : 503)
+                                        peerTransport: configuration.peerTransport), status: ready ? 200 : 503)
     }
 
     private var profileError: String? {
@@ -199,4 +229,46 @@ private struct PostDTO: Encodable {
 private struct ProfileEnvelope: Encodable { let profile: ProfileDTO }
 private struct PostEnvelope: Encodable { let post: PostDTO }
 private struct FeedEnvelope: Encodable { let posts: [PostDTO] }
+private struct ConnectPeer: Decodable { let endpointId: String }
+private struct RespondPeer: Decodable { let endpointId: String; let accept: Bool }
+private struct EmptyInput: Decodable {}
+private struct ActionAccepted: Encodable { let accepted = true }
+
+private struct PeersDTO: Encodable {
+    let peers: [PeerDTO]
+    let incomingRequest: IncomingDTO?
+    let error: String?
+
+    @MainActor init(application: PeersApplication) {
+        peers = application.nearbyPeers.map { PeerDTO(peer: $0, lastSyncAt: application.lastSyncDate(for: $0.profileId)) }
+        incomingRequest = application.incomingNearbyRequest.map {
+            IncomingDTO(endpointId: $0.endpointId, profileId: $0.profileId, username: $0.username)
+        }
+        error = application.nearbyErrorMessage
+    }
+}
+private struct IncomingDTO: Encodable { let endpointId: String; let profileId: String; let username: String }
+private struct PeerDTO: Encodable {
+    let endpointId: String
+    let profileId: String
+    let username: String
+    let status: String
+    let error: String?
+    let lastSyncAt: Date?
+
+    init(peer: NearbyPeer, lastSyncAt: Date?) {
+        endpointId = peer.endpointId; profileId = peer.profileId; username = peer.username
+        self.lastSyncAt = lastSyncAt
+        var message: String?
+        switch peer.status {
+        case .available: status = "available"
+        case .requesting: status = "requesting"
+        case .authenticating: status = "authenticating"
+        case .syncing: status = "syncing"
+        case .connected: status = "connected"
+        case .failed(let value): status = "failed"; message = value
+        }
+        error = message
+    }
+}
 #endif
