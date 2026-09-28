@@ -23,6 +23,14 @@ enum AppComposition {
                 fatalError("Test-mode startup failed: \(error)")
             }
         }
+        if ProcessInfo.processInfo.arguments.contains("--reset-state") {
+            do {
+                try resetLocalState()
+            } catch {
+                // Never start with partially reset storage or an old identity.
+                fatalError("Local-state reset failed: \(error)")
+            }
+        }
 #endif
         return AppState(application: makeApplication())
     }
@@ -40,11 +48,7 @@ enum AppComposition {
             identityService: IdentityService(keyStore: KeychainPrivateKeyStore()),
             clock: clock,
             makeRepositories: {
-                let support = try FileManager.default.url(
-                    for: .applicationSupportDirectory, in: .userDomainMask,
-                    appropriateFor: nil, create: true
-                )
-                let directory = support.appendingPathComponent("Peers", isDirectory: true)
+                let directory = try storageDirectory()
                 let database = try DatabaseManager(directory: directory).connection
                 return ApplicationRepositories(
                     profiles: ProfileRepository(database: database),
@@ -71,4 +75,27 @@ enum AppComposition {
 #endif
         return application
     }
+
+    private static func storageDirectory() throws -> URL {
+        let support = try FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask,
+            appropriateFor: nil, create: true
+        )
+        return support.appendingPathComponent("Peers", isDirectory: true)
+    }
+
+#if DEBUG
+    private static func resetLocalState() throws {
+        guard let bundleIdentifier = Bundle.main.bundleIdentifier else {
+            fatalError("Cannot reset local state without an app bundle identifier")
+        }
+        let directory = try storageDirectory()
+        if FileManager.default.fileExists(atPath: directory.path) {
+            // Includes SQLite sidecar files and both image directories.
+            try FileManager.default.removeItem(at: directory)
+        }
+        try KeychainPrivateKeyStore().delete()
+        UserDefaults.standard.removePersistentDomain(forName: bundleIdentifier)
+    }
+#endif
 }

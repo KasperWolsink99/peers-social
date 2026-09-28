@@ -79,6 +79,26 @@ building and installing the Debug app on both, running the whole test suite
 
 Xcode resolves `https://github.com/google/nearby.git` from its `main` branch. The bundle identifier is `nl.kasperwolsink.peers`. The initial Nearby service ID remains `com.example.peers`; these identifiers do not need to match.
 
+## Reset local state during development
+
+Debug builds support `--reset-state` when launched from Xcode, including on a
+physical iPhone:
+
+1. Choose **Product > Scheme > Edit Scheme**, then **Run > Arguments**.
+2. Add `--reset-state` under **Arguments Passed On Launch** and enable its checkbox.
+3. Run Peers on the selected device.
+4. Uncheck the argument afterward to preserve data on subsequent Xcode runs.
+
+Every launch with this argument deletes the local database (including SQLite
+sidecar files), saved post and profile images, app preferences including sync
+metadata, and Peers' identity signing key in Keychain. This happens before normal
+storage and sync initialization, so the app can create a fresh identity. If any
+throwing reset operation fails, startup stops and reports the error.
+
+Launching from the Home Screen does not pass the argument. Release builds ignore
+it. Isolated HTTP test mode (`PEERS_TEST_MODE=1`) takes precedence and does not reset
+production storage. Other devices retain their data and may sync it back later.
+
 ## Changing the service ID
 
 Nearby peers must use the same service ID. If you replace `com.example.peers`, regenerate the Bonjour service type by taking the first 12 hexadecimal characters of the SHA-256 hash, uppercasing them, and formatting the result as `_<HASH>._tcp`. Then update `NSBonjourServices` in `Peers/Info.plist`.
