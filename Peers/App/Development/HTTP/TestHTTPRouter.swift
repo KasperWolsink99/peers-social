@@ -7,6 +7,7 @@ import Foundation
 final class TestHTTPRouter {
     private let application: PeersApplication
     private let configuration: TestModeConfiguration
+    private var peers: [String: TestHTTPRouter] = [:]
 
     init(application: PeersApplication, configuration: TestModeConfiguration) {
         self.application = application
@@ -15,10 +16,25 @@ final class TestHTTPRouter {
 
     func handle(_ request: TestHTTPRequest) -> TestHTTPResponse {
         do {
+            // Virtual peers have separate databases and signing identities, but no listeners.
+            if request.path.hasPrefix("/test/peers/"), request.path != "/test/peers/connect" {
+                let parts = request.path.split(separator: "/", maxSplits: 3)
+                guard parts.count == 4, let peer = peers[String(parts[2])] else {
+                    throw failure(404, "not_found", "Unknown test peer.")
+                }
+                return peer.handle(TestHTTPRequest(method: request.method, path: "/" + parts[3],
+                                                   headers: request.headers, body: request.body))
+            }
             let allowed: [String: [String]] = [
                 "/health": ["GET"], "/profile": ["GET", "POST"],
                 "/posts": ["POST"], "/feed": ["GET"], "/peers": ["GET"],
-                "/peers/connect": ["POST"], "/peers/respond": ["POST"], "/sync": ["POST"]
+                "/peers/connect": ["POST"], "/peers/respond": ["POST"], "/sync": ["POST"],
+                "/posts/delete": ["POST"], "/comments": ["POST"],
+                "/comments/delete": ["POST"], "/likes/toggle": ["POST"],
+                "/test/storage": ["GET"], "/test/images": ["POST"],
+                "/test/peers": ["POST"], "/test/peers/connect": ["POST"],
+                "/test/sync/export": ["POST"], "/test/sync/import": ["POST"],
+                "/test/sync/inventory": ["GET"]
             ]
             guard let methods = allowed[request.path] else {
                 throw failure(404, "not_found", "No endpoint exists at this path.")
@@ -88,6 +104,103 @@ final class TestHTTPRouter {
                 }
                 // savePost inserts the newly created post at the front, synchronously.
                 return try .json(PostEnvelope(post: PostDTO(post, imageData: application.postImages[post.imageId])), status: 201)
+            case ("POST", "/posts/delete"):
+                let profile = try requireProfile()
+                let input: EntityID = try decode(request)
+                guard let post = application.posts.first(where: { $0.id == input.id }) else {
+                    throw failure(404, "not_found", "Post not found.")
+                }
+                guard post.posterId == profile.id else {
+                    throw failure(409, "not_author", "Only the author can delete this post.")
+                }
+                application.clearPostError()
+                application.deletePost(post)
+                try checkOperationError()
+                return try .json(["deleted": true])
+            case ("POST", "/comments"):
+                let profile = try requireProfile()
+                let input: CreateComment = try decode(request)
+                guard application.posts.contains(where: { $0.id == input.postId }) else {
+                    throw failure(404, "not_found", "Post not found.")
+                }
+                application.clearPostError()
+                guard application.addComment(to: input.postId, body: input.body, authorId: profile.id),
+                      let comment = application.commentsByPost[input.postId]?.last else {
+                    try checkOperationError()
+                    throw failure(400, "invalid_comment", "Comment must not be empty.")
+                }
+                return try .json(["comment": comment], status: 201)
+            case ("POST", "/comments/delete"):
+                let profile = try requireProfile()
+                let input: EntityID = try decode(request)
+                guard let comment = application.commentsByPost.values.flatMap({ $0 })
+                    .first(where: { $0.id == input.id }) else {
+                    throw failure(404, "not_found", "Comment not found.")
+                }
+                guard comment.authorId == profile.id else {
+                    throw failure(409, "not_author", "Only the author can delete this comment.")
+                }
+                application.clearPostError()
+                application.deleteComment(comment, currentProfileId: profile.id)
+                try checkOperationError()
+                return try .json(["deleted": true])
+            case ("POST", "/likes/toggle"):
+                let profile = try requireProfile()
+                let input: EntityID = try decode(request)
+                guard application.posts.contains(where: { $0.id == input.id }) else {
+                    throw failure(404, "not_found", "Post not found.")
+                }
+                application.clearPostError()
+                application.toggleLike(postId: input.id, profileId: profile.id)
+                try checkOperationError()
+                return try .json(["liked": application.likedPostIds.contains(input.id)])
+            case ("GET", "/test/storage"):
+                _ = try requireProfile()
+                return try .json(application.testStorageSnapshot())
+            case ("POST", "/test/images"):
+                _ = try requireProfile()
+                let input: EntityID = try decode(request)
+                let file = configuration.directory.appendingPathComponent("Images")
+                    .appendingPathComponent(input.id.uuidString)
+                return try .json(["exists": FileManager.default.fileExists(atPath: file.path)])
+            case ("POST", "/test/peers"):
+                _ = try requireProfile()
+                let config = try TestModeConfiguration()
+                let peer = TestHTTPRouter(application: TestModeComposition.makeApplication(configuration: config),
+                                          configuration: config)
+                peers[config.runID] = peer
+                return try .json(["peerID": config.runID], status: 201)
+            case ("POST", "/test/peers/connect"):
+                _ = try requireProfile()
+                let input: ConnectPeer = try decode(request)
+                guard let peer = peers[input.peerID] else {
+                    throw failure(404, "not_found", "Unknown test peer.")
+                }
+                _ = try peer.requireProfile()
+                application.clearPostError()
+                peer.application.clearPostError()
+                try application.connectTestPeer(peer.application)
+                try checkOperationError()
+                try peer.checkOperationError()
+                return try .json(["connected": true])
+            case ("GET", "/test/sync/inventory"):
+                _ = try requireProfile()
+                return try .json(application.testInventory())
+            case ("POST", "/test/sync/export"):
+                _ = try requireProfile()
+                let input: ExportBundle = try decode(request)
+                return try .json(application.exportTestBundle(for: input.recipientId,
+                                                              inventory: input.inventory ?? NearbySyncInventory()))
+            case ("POST", "/test/sync/import"):
+                _ = try requireProfile()
+                let bundle: NearbySyncBundle = try decode(request)
+                application.clearPostError()
+                guard application.importTestBundle(bundle) else {
+                    try checkOperationError()
+                    throw failure(500, "sync_failed", "Could not apply sync bundle.")
+                }
+                try checkOperationError()
+                return try .json(["applied": true])
             case ("GET", "/feed"):
                 _ = try requireProfile()
                 application.clearPostError()
@@ -157,7 +270,9 @@ final class TestHTTPRouter {
             throw failure(415, "json_required", "Use Content-Type: application/json.")
         }
         do {
-            return try JSONDecoder().decode(T.self, from: request.body)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .millisecondsSince1970
+            return try decoder.decode(T.self, from: request.body)
         } catch {
             throw failure(400, "invalid_json", "Invalid JSON fields, visibility value, or base64 data.")
         }
@@ -170,6 +285,14 @@ final class TestHTTPRouter {
 
 // Explicit DTOs keep the HTTP contract independent of Swift's synthesized wire
 // encoding and private signing details. Data uses JSON base64; dates use Unix ms.
+private struct EntityID: Decodable { let id: UUID }
+private struct CreateComment: Decodable { let postId: UUID; let body: String }
+private struct ConnectPeer: Decodable { let peerID: String }
+private struct ExportBundle: Decodable {
+    let recipientId: ProfileID
+    let inventory: NearbySyncInventory?
+}
+
 private struct CreateProfile: Decodable {
     let username: String
     let name: String

@@ -356,6 +356,56 @@ final class PeersApplication: ObservableObject {
     }
 
 #if DEBUG
+    // Test adapters use production actions and sync validation; no direct writes.
+    func connectTestPeer(_ peer: PeersApplication) throws {
+        guard let profile = currentProfile, let other = peer.currentProfile,
+              let factory = entityFactory, let otherFactory = peer.entityFactory else {
+            throw IdentityError.missingPrivateKey
+        }
+        let outgoing = try factory.connection(to: other.id)
+        let incoming = try otherFactory.connection(to: profile.id)
+        saveNearbyConnection(profile: other, localConnection: outgoing, remoteConnection: incoming)
+        peer.saveNearbyConnection(profile: profile, localConnection: incoming, remoteConnection: outgoing)
+    }
+
+    func exportTestBundle(for recipientId: ProfileID,
+                          inventory: NearbySyncInventory) throws -> NearbySyncBundle {
+        guard let syncDataService else { throw IdentityError.missingPrivateKey }
+        return try syncDataService.makeBundle(for: recipientId, missingFrom: inventory)
+    }
+
+    func importTestBundle(_ bundle: NearbySyncBundle) -> Bool {
+        receiveNearbySyncBundle(bundle)
+    }
+
+    func testInventory() throws -> NearbySyncInventory {
+        guard let syncDataService else { throw IdentityError.missingPrivateKey }
+        return try syncDataService.makeInventory()
+    }
+
+    struct TestStorageSnapshot: Encodable {
+        let posts: [Post]
+        let comments: [Comment]
+        let likes: [Like]
+        let deletions: [DeletionTombstone]
+        let validDeletionSignatures: Bool
+    }
+
+    func testStorageSnapshot() throws -> TestStorageSnapshot {
+        guard let postRepository, let interactionRepository else { throw IdentityError.missingPrivateKey }
+        let deletions = try interactionRepository.loadDeletions()
+        return TestStorageSnapshot(
+            posts: try postRepository.loadPosts(), comments: try interactionRepository.loadComments(),
+            likes: try interactionRepository.loadLikes(), deletions: deletions,
+            validDeletionSignatures: deletions.allSatisfy {
+                guard let author = profiles[$0.authorId] else { return false }
+                return SignedEntityVerifier.verify($0, author: author)
+            }
+        )
+    }
+#endif
+
+#if DEBUG
     func loadSampleData() {
         guard
             let profileRepository,
