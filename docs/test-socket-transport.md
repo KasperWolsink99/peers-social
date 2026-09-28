@@ -131,9 +131,11 @@ pending user approval has no artificial timeout.
 ./scripts/test.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
 ```
 
-The script builds once, boots/installs on both selected simulators, and shuts down
-only simulators it booted. Both must support the app's deployment target. Existing
-single-app tests continue to work without `--peer-device`; sync scenarios skip.
+By default, `./scripts/test.sh` automatically selects two distinct simulators and
+runs the whole suite. The options above override device selection and filter to
+peer tests. The script builds once, boots/installs on both selected simulators, and
+shuts down only simulators it booted. Both must support the app's deployment target.
+If fewer than two simulators are available, the script fails with setup guidance.
 For two already-booted simulators with the current Debug app installed:
 
 ```sh

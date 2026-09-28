@@ -6,8 +6,9 @@ usage() {
     cat <<'HELP'
 Usage: ./scripts/test.sh [--device SIMULATOR_UDID] [--peer-device SIMULATOR_UDID] [pytest options]
 
-Sets up Python, boots an available iOS simulator, builds and installs Peers,
-runs the HTTP tests, and shuts down the simulator only if this script booted it.
+Sets up Python, selects and boots two available iOS simulators, builds and installs
+Peers on both, and runs the whole test suite. Shuts down only simulators it booted.
+Use --device and --peer-device to override automatic selection.
 
 Examples:
   ./scripts/test.sh
@@ -132,7 +133,7 @@ run_logged 'Dependency installation' "$logs/dependencies.log" \
     "$python" -m pip install --disable-pip-version-check -r tests/requirements.txt
 
 step="simulator setup"
-progress '[3/7] Selecting and booting the simulator...'
+progress '[3/7] Selecting and booting two simulators...'
 run_logged 'Simulator discovery' "$logs/devices.json" xcrun simctl list devices available --json
 selection="$("$python" - "$logs/devices.json" "$requested_device" "$requested_peer_device" <<'PY'
 import json
@@ -143,28 +144,31 @@ devices = [device for runtime, group in catalog['devices'].items()
            if '.iOS-' in runtime for device in group if device.get('isAvailable', True)]
 requested = sys.argv[2]
 requested_peer = sys.argv[3]
-peer = next((d for d in devices if d['udid'] == requested_peer), None)
-if requested_peer and peer is None:
-    sys.exit('No matching available iOS peer simulator. Check --peer-device.')
 if requested and requested == requested_peer:
     sys.exit('--device and --peer-device must select different simulators.')
-devices = [d for d in devices if d['udid'] != requested_peer]
-if requested:
-    devices = [device for device in devices if device['udid'] == requested]
-else:
-    devices.sort(key=lambda device: (
-        device['state'] != 'Booted',
-        device['name'] != 'iPhone 16 Pro',
-        not device['name'].startswith('iPhone'), device['name']))
-if not devices:
-    sys.exit('No matching available iOS simulator. Install an iOS runtime in Xcode, or check --device.')
-device = devices[0]
+devices.sort(key=lambda device: (
+    device['state'] != 'Booted',
+    device['name'] != 'iPhone 16 Pro',
+    not device['name'].startswith('iPhone'), device['name']))
+
+def select_device(requested_id, excluded_id, option):
+    candidates = [d for d in devices if d['udid'] != excluded_id
+                  and (not requested_id or d['udid'] == requested_id)]
+    if not candidates:
+        if requested_id:
+            sys.exit(f'No matching available iOS simulator. Check {option}.')
+        sys.exit('The full test suite requires two available iOS simulators. '
+                 'Create a second iOS simulator in Xcode and rerun ./scripts/test.sh.')
+    return candidates[0]
+
+device = select_device(requested, requested_peer, '--device')
+peer = select_device(requested_peer, device['udid'], '--peer-device')
 print(device['udid'])
 print(device['state'])
 print(device['name'])
-if peer:
-    print(peer['udid'])
-    print(peer['state'])
+print(peer['udid'])
+print(peer['state'])
+print(peer['name'])
 PY
 )"
 device="$(printf '%s\n' "$selection" | sed -n '1p')"
@@ -176,15 +180,15 @@ if [[ "$device_state" != Booted ]]; then
     booted_here=1
 fi
 run_logged 'Simulator readiness' "$logs/bootstatus.log" xcrun simctl bootstatus "$device" -b
-if [[ -n "$requested_peer_device" ]]; then
-    peer_device="$(printf '%s\n' "$selection" | sed -n '4p')"
-    peer_state="$(printf '%s\n' "$selection" | sed -n '5p')"
-    if [[ "$peer_state" != Booted ]]; then
-        run_logged 'Peer simulator boot' "$logs/peer-boot.log" xcrun simctl boot "$peer_device"
-        peer_booted_here=1
-    fi
-    run_logged 'Peer simulator readiness' "$logs/peer-bootstatus.log" xcrun simctl bootstatus "$peer_device" -b
+peer_device="$(printf '%s\n' "$selection" | sed -n '4p')"
+peer_state="$(printf '%s\n' "$selection" | sed -n '5p')"
+peer_name="$(printf '%s\n' "$selection" | sed -n '6p')"
+printf '  Using peer %s (%s).\n' "$peer_name" "$peer_device"
+if [[ "$peer_state" != Booted ]]; then
+    run_logged 'Peer simulator boot' "$logs/peer-boot.log" xcrun simctl boot "$peer_device"
+    peer_booted_here=1
 fi
+run_logged 'Peer simulator readiness' "$logs/peer-bootstatus.log" xcrun simctl bootstatus "$peer_device" -b
 
 step="Debug app build"
 progress '[4/7] Building the Debug app (the first build can take several minutes)...'

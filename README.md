@@ -54,18 +54,21 @@ with `PEERS_TEST_MODE=1`. It provides isolated profile/post/feed scenarios with 
 networking disabled. See [the test HTTP API guide](docs/test-http-api.md) for startup,
 JSON contracts and curl examples. The [shared Python HTTP suite](tests/README.md)
 exercises profile, post and error-contract scenarios against an installed Debug app.
-An alternative peer transport is not included yet.
+Peer synchronization tests use a Debug-only TCP relay with two iOS simulators; see
+[the socket transport guide](docs/test-socket-transport.md).
 
 ## Run HTTP tests
 
-On a Mac with Xcode, an installed iOS simulator runtime, and Python 3.11+:
+On a Mac with Xcode, an installed iOS simulator runtime, two available iOS simulators,
+and Python 3.11+:
 
 ```sh
 ./scripts/test.sh
 ```
 
-The script reports progress while setting up Python, booting a simulator, building
-and installing the Debug app, running the tests, and cleaning up. See the
+The script reports progress while setting up Python, selecting and booting two simulators,
+building and installing the Debug app on both, running the whole test suite
+(including peer synchronization), and cleaning up. See the
 [shared test guide](tests/README.md) for options and log locations.
 
 ## Run

@@ -13,16 +13,16 @@ From the repository root:
 ./scripts/test.sh
 ```
 
-Requires macOS, full Xcode with an installed iOS simulator runtime, and Python
+Requires macOS, full Xcode with an installed iOS simulator runtime, two available iOS simulators, and Python
 3.11 or newer. The script handles everything else:
 
 1. Checks prerequisites.
 2. Creates the Python environment if needed and installs dependencies.
-3. Selects an available simulator and boots it if necessary.
+3. Selects two distinct available simulators and boots them if necessary.
 4. Builds the current Debug app, reusing previous build results when possible.
-5. Installs the app on the selected simulator.
-6. Runs pytest with live per-test results.
-7. Shuts down the simulator only if the script booted it.
+5. Installs the app on both selected simulators.
+6. Runs the whole pytest suite, including peer synchronization, with live per-test results.
+7. Shuts down only simulators the script booted.
 
 Each stage is announced. Long setup/build commands print a heartbeat every
 15 seconds. Full logs are saved under `build/test-logs/run.*`, and a failed
@@ -30,8 +30,9 @@ command prints its last 60 log lines before stopping. Failed runs return a
 nonzero exit code. Cleanup also runs on interruption.
 
 By default, the script prefers a booted iOS simulator, then an available iPhone
-16 Pro, then another available device. It does not open the Simulator window;
-you may open it yourself to watch the app. The selected simulator's existing
+16 Pro, then another available device. It chooses two distinct devices using this
+order; `--device` and `--peer-device` override either selection. It does not open the Simulator window;
+you may open it yourself to watch the app. Each selected simulator's existing
 Peers installation is replaced with the current Debug build, and its running
 Peers process is restarted. Do not interact with that app during the suite.
 
@@ -123,15 +124,17 @@ relaunching intentionally creates a fresh data namespace. Signature bytes are
 not exposed by the HTTP adapter, so these tests do not independently verify
 cryptographic signatures.
 
-Peer synchronization uses the opt-in socket relay and two simulators:
+Peer synchronization uses a local socket relay and the two automatically selected
+simulators. To select specific devices and run only peer scenarios:
 
 ```sh
 ./scripts/test.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
 ```
 
-The script boots and installs on both devices and shuts down only devices it
-booted. Without a second device, `test_peer_sync.py` scenarios skip; existing local
-tests still use disabled transport. `test_relay.py` exercises the relay protocol
+The script always requires two devices and reports an error if it cannot select
+both; create a second simulator in Xcode if needed. It boots and installs on both
+and shuts down only devices it booted. When invoking pytest directly without a
+second device, `test_peer_sync.py` scenarios skip; local tests use disabled transport. `test_relay.py` exercises the relay protocol
 without any simulator. Each multi-app scenario owns a fresh relay, two application
 namespaces, separate HTTP ports and per-app logs. Run serially.
 
