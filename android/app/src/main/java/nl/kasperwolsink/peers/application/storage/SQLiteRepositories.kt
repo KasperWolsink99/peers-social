@@ -27,8 +27,11 @@ object SQLiteRepositories {
             database.execSQL("""CREATE TABLE IF NOT EXISTS profile_photos (
                 profile_id TEXT PRIMARY KEY NOT NULL REFERENCES profiles(id), image_hash BLOB NOT NULL,
                 revision INTEGER NOT NULL, format_version INTEGER NOT NULL, signature BLOB NOT NULL)""")
+            createContentSchema(database)
             return ApplicationRepositories(SQLiteProfileRepository(database),
-                SQLiteProfilePhotoRepository(database, File(directory, "ProfilePhotos")), database::close)
+                SQLiteProfilePhotoRepository(database, File(directory, "ProfilePhotos")),
+                SQLitePostRepository(database, File(directory, "Images")),
+                SQLiteInteractionRepository(database), database::close)
         } catch (error: Exception) {
             database.close()
             throw error

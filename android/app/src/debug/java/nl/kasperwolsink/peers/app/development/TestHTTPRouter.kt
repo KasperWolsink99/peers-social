@@ -13,6 +13,14 @@ import nl.kasperwolsink.peers.application.api.ProfileAlreadyExists
 import nl.kasperwolsink.peers.application.api.ProfileState
 import nl.kasperwolsink.peers.application.domain.PostVisibility
 import nl.kasperwolsink.peers.application.domain.Profile
+import nl.kasperwolsink.peers.application.domain.Post
+import nl.kasperwolsink.peers.application.domain.Comment
+import nl.kasperwolsink.peers.application.domain.Like
+import nl.kasperwolsink.peers.application.domain.DeletionTombstone
+import nl.kasperwolsink.peers.application.api.ContentRejected
+import nl.kasperwolsink.peers.application.api.ContentRejection
+import java.util.UUID
+import java.util.Locale
 
 internal class HTTPFailure(val status: Int, val code: String, override val message: String) : Exception(message)
 internal data class HTTPRequest(val method: String, val path: String, val headers: Map<String, String>, val body: ByteArray)
@@ -28,6 +36,8 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
         val methods = when (request.path) {
             "/health" -> listOf("GET")
             "/profile" -> listOf("GET", "POST")
+            "/feed", "/test/storage" -> listOf("GET")
+            "/posts", "/posts/delete", "/comments", "/comments/delete", "/likes/toggle", "/test/images" -> listOf("POST")
             else -> throw HTTPFailure(404, "not_found", "No endpoint exists at this path.")
         }
         if (request.method !in methods) {
@@ -35,16 +45,24 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
                 .copy(headers = mapOf("Allow" to methods.joinToString(", ")))
         } else when {
             request.path == "/health" -> health()
-            request.method == "GET" -> {
+            request.path == "/profile" && request.method == "GET" -> {
                 requireAvailable()
                 val profile = application.currentProfile
                     ?: throw HTTPFailure(409, "profile_required", "Create a profile first.")
                 HTTPResponse(200, mapOf("profile" to dto(profile)))
             }
-            else -> createProfile(request)
+            request.path == "/profile" -> createProfile(request)
+            else -> content(request)
         }
     } catch (error: HTTPFailure) {
         failure(error)
+    } catch (error: ContentRejected) {
+        val (status, code) = when (error.reason) {
+            ContentRejection.NOT_FOUND -> 404 to "not_found"
+            ContentRejection.NOT_AUTHOR -> 409 to "not_author"
+            ContentRejection.INVALID_COMMENT -> 400 to "invalid_comment"
+        }
+        failure(HTTPFailure(status, code, error.message ?: "Content operation rejected."))
     } catch (error: Exception) {
         Log.e("Peers", "HTTP application operation failed", error)
         failure(HTTPFailure(500, "internal_error", "Could not complete the application operation."))
@@ -81,15 +99,7 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
     private fun createProfile(request: HTTPRequest): HTTPResponse {
         requireAvailable()
         if (application.currentProfile != null) throw HTTPFailure(409, "profile_exists", "This instance already has a profile.")
-        if (request.headers["content-type"]?.substringBefore(';')?.trim()?.lowercase() != "application/json") {
-            throw HTTPFailure(415, "json_required", "Use Content-Type: application/json.")
-        }
-        val input = try {
-            val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(request.body)).toString()
-            val json = gson.fromJson(text, JsonElement::class.java)
-            require(json != null && json.isJsonObject)
-            val fields = json.asJsonObject
+        val input = decode(request) { fields ->
             val username = fields.string("username", required = true)!!
             val name = fields.string("name", required = true)!!
             val bio = fields.string("bio") ?: ""
@@ -97,13 +107,8 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
                 require(it.isJsonPrimitive && it.asJsonPrimitive.isNumber)
                 PostVisibility.fromValue(it.asBigDecimal.intValueExact())
             } ?: PostVisibility.FRIENDS
-            val image = fields.string("imageBase64")?.let {
-                require(it.length % 4 == 0 && it.matches(Regex("[A-Za-z0-9+/]*={0,2}")))
-                Base64.getDecoder().decode(it)
-            }
+            val image = fields.image(required = false)
             ProfileInput(username, name, bio, visibility, image)
-        } catch (error: Exception) {
-            throw HTTPFailure(400, "invalid_json", "Invalid JSON fields, visibility value, or base64 data.")
         }
         val profile = try {
             application.createProfile(input.username, input.name, input.bio, input.visibility, input.image)
@@ -114,6 +119,111 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
             throw HTTPFailure(500, "profile_creation_failed", error.message ?: "The application could not create the profile.")
         }
         return HTTPResponse(201, mapOf("profile" to dto(profile)))
+    }
+
+    private fun content(request: HTTPRequest): HTTPResponse {
+        requireAvailable()
+        if (application.currentProfile == null) throw HTTPFailure(409, "profile_required", "Create a profile first.")
+        return try {
+            when (request.path) {
+                "/feed" -> {
+                    application.reloadContent()
+                    val state = application.contentState.value
+                    HTTPResponse(200, mapOf("posts" to state.posts.map { dto(it, state.postImages[it.imageId]) }))
+                }
+                "/posts" -> {
+                    val (description, image) = decode(request) { it.string("description", required = true)!! to it.image()!! }
+                    val post = application.createPost(description, image)
+                    HTTPResponse(201, mapOf("post" to dto(post, image)))
+                }
+                "/comments" -> {
+                    val (postId, body) = decode(request) { it.uuid("postId") to it.string("body", required = true)!! }
+                    HTTPResponse(201, mapOf("comment" to dto(application.addComment(postId, body))))
+                }
+                "/posts/delete" -> {
+                    val id = decode(request) { it.uuid("id") }
+                    application.deletePost(id)
+                    HTTPResponse(200, mapOf("deleted" to true))
+                }
+                "/comments/delete" -> {
+                    val id = decode(request) { it.uuid("id") }
+                    application.deleteComment(id)
+                    HTTPResponse(200, mapOf("deleted" to true))
+                }
+                "/likes/toggle" -> {
+                    val id = decode(request) { it.uuid("id") }
+                    HTTPResponse(200, mapOf("liked" to application.toggleLike(id)))
+                }
+                "/test/images" -> {
+                    val id = decode(request) { it.uuid("id") }
+                    HTTPResponse(200, mapOf("exists" to application.imageExists(id)))
+                }
+                "/test/storage" -> {
+                    val state = application.storageSnapshot()
+                    HTTPResponse(200, mapOf("posts" to state.posts.map(::signedDto),
+                        "comments" to state.comments.map { dto(it) }, "likes" to state.likes.map { dto(it) },
+                        "deletions" to state.deletions.map { dto(it) }, "validDeletionSignatures" to state.validDeletionSignatures))
+                }
+                else -> throw HTTPFailure(404, "not_found", "No endpoint exists at this path.")
+            }
+        } catch (error: HTTPFailure) {
+            throw error
+        } catch (error: ContentRejected) {
+            throw error
+        } catch (error: Exception) {
+            Log.e("Peers", "Content operation failed", error)
+            val code = if (request.path == "/posts") "post_creation_failed" else "application_error"
+            throw HTTPFailure(500, code, error.message ?: "Could not complete the application operation.")
+        }
+    }
+
+    private fun <T> decode(request: HTTPRequest, fields: (JsonObject) -> T): T {
+        if (request.headers["content-type"]?.substringBefore(';')?.trim()?.lowercase() != "application/json") {
+            throw HTTPFailure(415, "json_required", "Use Content-Type: application/json.")
+        }
+        return try {
+            val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(request.body)).toString()
+            val json = gson.fromJson(text, JsonElement::class.java)
+            require(json != null && json.isJsonObject)
+            fields(json.asJsonObject)
+        } catch (_: Exception) {
+            throw HTTPFailure(400, "invalid_json", "Invalid JSON fields, visibility value, or base64 data.")
+        }
+    }
+
+    private fun UUID.dto() = toString().uppercase(Locale.ROOT)
+    private fun ByteArray.base64() = Base64.getEncoder().encodeToString(this)
+    private fun dto(post: Post, image: ByteArray?): Map<String, Any> = with(post) {
+        mutableMapOf<String, Any>("id" to id.dto(), "posterId" to posterId, "description" to description,
+            "imageId" to imageId.dto(), "createdAt" to createdAt).apply {
+            if (image != null) put("imageBase64", image.base64())
+        }
+    }
+    private fun signedDto(post: Post): Map<String, Any> = dto(post, null) + mapOf(
+        "imageHash" to post.imageHash.base64(), "formatVersion" to post.formatVersion, "signature" to post.signature.base64())
+    private fun dto(comment: Comment) = with(comment) {
+        mapOf("id" to id.dto(), "postId" to postId.dto(), "authorId" to authorId, "body" to body,
+            "createdAt" to createdAt, "formatVersion" to formatVersion, "signature" to signature.base64())
+    }
+    private fun dto(like: Like) = with(like) {
+        mapOf("postId" to postId.dto(), "profileId" to profileId, "isLiked" to isLiked,
+            "sequence" to sequence, "formatVersion" to formatVersion, "signature" to signature.base64())
+    }
+    private fun dto(deletion: DeletionTombstone) = with(deletion) {
+        mapOf("entityKind" to entityKind.value, "entityId" to entityId.dto(), "authorId" to authorId,
+            "deletedAt" to deletedAt, "sequence" to sequence, "formatVersion" to formatVersion,
+            "signature" to signature.base64())
+    }
+
+    private fun JsonObject.uuid(key: String): UUID {
+        val text = string(key, required = true)!!
+        require(text.matches(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")))
+        return UUID.fromString(text)
+    }
+    private fun JsonObject.image(required: Boolean = true): ByteArray? = string("imageBase64", required)?.let {
+        require(it.length % 4 == 0 && it.matches(Regex("[A-Za-z0-9+/]*={0,2}")))
+        Base64.getDecoder().decode(it)
     }
 
     private fun dto(profile: Profile) = with(profile) {

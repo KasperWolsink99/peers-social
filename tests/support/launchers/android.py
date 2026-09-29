@@ -38,7 +38,7 @@ class AndroidLauncher:
 
     def start(self, port: int, log_directory: Path, *, transport_environment: dict[str, str] | None = None) -> None:
         if transport_environment:
-            raise RuntimeError("Android peer transport is outside the profile milestone.")
+            raise RuntimeError("Android peer transport is not implemented in the local content milestone.")
         if self._namespace is not None:
             raise RuntimeError("Stop the previous Android instance before starting another.")
         self._namespace = str(uuid.uuid4())

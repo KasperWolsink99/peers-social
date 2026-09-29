@@ -1,0 +1,92 @@
+package nl.kasperwolsink.peers.application.domain
+
+import java.util.UUID
+import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
+import org.bouncycastle.crypto.signers.Ed25519Signer
+
+data class Post(
+    val id: UUID, val posterId: String, val description: String, val imageId: UUID,
+    val imageHash: ByteArray, val createdAt: Long, val formatVersion: Int = 2,
+    val signature: ByteArray,
+)
+
+data class Comment(
+    val id: UUID, val postId: UUID, val authorId: String, val body: String,
+    val createdAt: Long, val formatVersion: Int = 2, val signature: ByteArray,
+)
+
+data class Like(
+    val postId: UUID, val profileId: String, val isLiked: Boolean, val sequence: Long,
+    val formatVersion: Int = 2, val signature: ByteArray,
+)
+
+enum class DeletedEntityKind(val value: String) { POST("post"), COMMENT("comment") }
+
+data class DeletionTombstone(
+    val entityKind: DeletedEntityKind, val entityId: UUID, val authorId: String,
+    val deletedAt: Long, val sequence: Long = 1, val formatVersion: Int = 3,
+    val signature: ByteArray,
+)
+
+private fun Post.payload() = CanonicalEncoder("peers:post:v$formatVersion")
+    .uuid(id).string(posterId).string(description).uuid(imageId).bytes(imageHash)
+    .timestamp(createdAt).finish()
+private fun Comment.payload() = CanonicalEncoder("peers:comment:v$formatVersion")
+    .uuid(id).uuid(postId).string(authorId).string(body).timestamp(createdAt).finish()
+private fun Like.payload() = CanonicalEncoder("peers:like:v$formatVersion")
+    .uuid(postId).string(profileId).boolean(isLiked).integer(sequence).finish()
+private fun DeletionTombstone.payload() = CanonicalEncoder("peers:deletion:v$formatVersion")
+    .string(entityKind.value).uuid(entityId).string(authorId).integer(sequence)
+    .timestamp(deletedAt).finish()
+
+fun SigningIdentity.post(description: String, image: ByteArray, createdAt: Long): Post {
+    val unsigned = Post(UUID.randomUUID(), profileId, description, UUID.randomUUID(),
+        sha256(image), createdAt, signature = byteArrayOf())
+    return unsigned.copy(signature = sign(unsigned.payload()))
+}
+fun SigningIdentity.comment(postId: UUID, body: String, createdAt: Long): Comment {
+    val unsigned = Comment(UUID.randomUUID(), postId, profileId, body, createdAt, signature = byteArrayOf())
+    return unsigned.copy(signature = sign(unsigned.payload()))
+}
+fun SigningIdentity.like(postId: UUID, isLiked: Boolean, sequence: Long): Like {
+    val unsigned = Like(postId, profileId, isLiked, sequence, signature = byteArrayOf())
+    return unsigned.copy(signature = sign(unsigned.payload()))
+}
+fun SigningIdentity.deletion(post: Post, deletedAt: Long): DeletionTombstone {
+    require(post.posterId == profileId) { "Only the author can delete this post." }
+    return deletion(DeletedEntityKind.POST, post.id, deletedAt)
+}
+fun SigningIdentity.deletion(comment: Comment, deletedAt: Long): DeletionTombstone {
+    require(comment.authorId == profileId) { "Only the author can delete this comment." }
+    return deletion(DeletedEntityKind.COMMENT, comment.id, deletedAt)
+}
+private fun SigningIdentity.deletion(kind: DeletedEntityKind, id: UUID, time: Long): DeletionTombstone {
+    val unsigned = DeletionTombstone(kind, id, profileId, time, signature = byteArrayOf())
+    return unsigned.copy(signature = sign(unsigned.payload()))
+}
+
+private fun verify(author: Profile, signature: ByteArray, payload: () -> ByteArray): Boolean = try {
+    if (!verifyProfile(author) || signature.size != 64) false else {
+        val bytes = payload()
+        Ed25519Signer().run {
+            init(false, Ed25519PublicKeyParameters(author.publicKey, 0))
+            update(bytes, 0, bytes.size)
+            verifySignature(signature)
+        }
+    }
+} catch (_: Exception) { false }
+
+fun verifyPost(post: Post, author: Profile, image: ByteArray): Boolean =
+    post.formatVersion == 2 && post.posterId == author.id && post.imageHash.contentEquals(sha256(image)) &&
+        verify(author, post.signature) { post.payload() }
+fun verifyComment(comment: Comment, author: Profile): Boolean =
+    comment.formatVersion == 2 && comment.authorId == author.id &&
+        verify(author, comment.signature) { comment.payload() }
+fun verifyLike(like: Like, author: Profile): Boolean =
+    like.formatVersion == 2 && like.profileId == author.id &&
+        verify(author, like.signature) { like.payload() }
+fun verifyDeletion(deletion: DeletionTombstone, author: Profile): Boolean =
+    deletion.formatVersion == 3 && deletion.authorId == author.id &&
+        deletion.sequence > 0 && deletion.deletedAt > -1_000_000_000_000_000L &&
+        deletion.deletedAt < 1_000_000_000_000_000L &&
+        verify(author, deletion.signature) { deletion.payload() }

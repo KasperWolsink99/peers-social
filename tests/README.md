@@ -2,12 +2,13 @@
 
 These pytest scenarios call the production application API through the test HTTP
 adapter. The assertions and HTTP client are platform-independent. Launchers support
-iOS simulators and the initial Android profile slice through the same HTTP contract. Android currently implements profiles only; select that
-slice explicitly rather than running the full suite.
+iOS simulators and Android local content through the same HTTP contract. Android
+implements profiles, posts, comments, likes and local deletion; select local
+scenarios explicitly rather than running the full suite. Peer sync remains pending.
 
-## Android profile slice
+## Android local application scenarios
 
-See [Android setup and architecture](../android/README.md). Run the profile slice
+See [Android setup and architecture](../android/README.md). Run the local scenarios
 with one command:
 
 ```sh
@@ -17,8 +18,9 @@ with one command:
 Requires Python 3.11+, JDK 17 (registered with jenv when using jenv), and Android
 SDK command-line tools. Android Studio is optional. The script discovers the SDK,
 installs missing Android 35 packages, prepares Python, reuses an online emulator
-or creates and boots `peers_api35`, builds/installs the APK, and runs the profile
-slice. It shuts down only the emulator it started, including on failure or
+or creates and boots `peers_api35`, builds/installs the APK, and runs profiles,
+posts, local interactions/deletions, HTTP contracts and restart scenarios.
+It shuts down only the emulator it started, including on failure or
 interruption. Automatic emulators run without a window.
 
 On first use, accept SDK licenses with `./scripts/test-android.sh --accept-sdk-licenses`
@@ -40,6 +42,15 @@ The launcher uses `adb` forwarding, isolated per-test storage, and logcat captur
 reload and duplicate rejection after a process restart. This scenario skips on iOS
 until its launcher supports retaining a test namespace. Existing profile assertions
 and `AppClient` are shared without platform branches.
+
+The script also selects `test_posts.py`, `test_http_contract.py`,
+`test_local_content.py`, `test_content_persistence.py`, and the two single-app
+deletion tests. Local interaction scenarios cover attribution/trimming, image
+hashes, increasing like sequences, empty-comment rejection, missing content and
+profile prerequisites. Content restart coverage checks images, comments, likes,
+tombstones and continuing signing/like sequences. Restart scenarios skip on iOS
+until its launcher supports preserving a namespace. Build/device validation of
+the Android local content implementation is pending.
 
 ## iOS one-command run
 

@@ -8,7 +8,7 @@ usage() {
 Usage: ./scripts/test-android.sh [--device ADB_SERIAL] [--accept-sdk-licenses] [pytest options]
 
 Prepares Python and Android SDK packages, selects a running emulator or creates
-and boots peers_api35, builds/installs the Debug APK, and runs the profile slice.
+and boots peers_api35, builds/installs the Debug APK, and runs local content scenarios.
 Shuts down only the emulator it started. --device selects an already-online
 emulator or phone instead. Run serially; do not interact with Peers during tests.
 
@@ -240,13 +240,12 @@ progress '[5/6] Building and installing the Android Debug APK...'
 run_logged 'Debug build' "$logs/build.log" ./android/gradlew -p android :app:assembleDebug
 run_logged 'APK installation' "$logs/install.log" adb -s "$device" install -r android/app/build/outputs/apk/debug/app-debug.apk
 
-step="profile tests"
-progress '[6/6] Running shared profile scenarios...'
+step="local application tests"
+progress '[6/6] Running shared profile and local content scenarios...'
 "$python" -u -m pytest -c tests/pyproject.toml \
-    tests/test_profiles.py tests/test_profile_persistence.py \
-    tests/test_http_contract.py::test_invalid_profile_request_leaves_instance_unconfigured \
-    tests/test_http_contract.py::test_post_requires_json_content_type \
-    tests/test_http_contract.py::test_unknown_endpoint_returns_json_error \
-    tests/test_http_contract.py::test_unsupported_method_leaves_profile_unchanged \
+    tests/test_profiles.py tests/test_profile_persistence.py tests/test_content_persistence.py \
+    tests/test_posts.py tests/test_http_contract.py tests/test_local_content.py \
+    tests/test_deletions.py::test_author_deletes_post_and_all_associated_content \
+    tests/test_deletions.py::test_author_deletes_only_the_selected_comment \
     -v --tb=short ${pytest_args[@]+"${pytest_args[@]}"} \
     --platform android --android-device "$device" 2>&1 | tee "$logs/pytest.log"

@@ -68,11 +68,16 @@ private fun profilePayload(profile: Profile): ByteArray = with(profile) {
 }
 
 // Matches Swift SignedEntityPayload: length-prefixed UTF-8/bytes and big-endian uint64.
-private class CanonicalEncoder(domain: String) {
+internal class CanonicalEncoder(domain: String) {
     private val buffer = ByteArrayOutputStream()
     private val output = DataOutputStream(buffer)
     init { bytes(domain.toByteArray(Charsets.UTF_8)) }
     fun bytes(value: ByteArray) = apply { output.writeLong(value.size.toLong()); output.write(value) }
     fun integer(value: Long) = apply { require(value >= 0); output.writeLong(value) }
+    fun timestamp(value: Long) = apply { output.writeLong(value) }
+    fun string(value: String) = bytes(value.toByteArray(Charsets.UTF_8))
+    fun uuid(value: java.util.UUID) = bytes(java.nio.ByteBuffer.allocate(16)
+        .putLong(value.mostSignificantBits).putLong(value.leastSignificantBits).array())
+    fun boolean(value: Boolean) = bytes(byteArrayOf(if (value) 1 else 0))
     fun finish(): ByteArray = buffer.toByteArray()
 }

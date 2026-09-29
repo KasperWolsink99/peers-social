@@ -1,8 +1,11 @@
-# Peers for Android: profile milestone
+# Peers for Android: local content milestone
 
-Native Kotlin application with a minimal foreground activity. Feature UI, posts,
-connections, sync, and Google Nearby are not implemented in this milestone.
-The existing Python profile scenarios exercise the production application layer
+Native Kotlin application with a minimal foreground activity. The application
+layer implements profiles, posts/feed, comments, likes and signed deletion.
+Feature UI, connections, sync, and Google Nearby remain unimplemented.
+See the [Android application completion plan](../docs/android-application-plan.md)
+for remaining iOS parity work, shared-suite coverage, and implementation milestones.
+The shared Python local scenarios exercise the production application layer
 through a debug-only HTTP adapter. Passing them still requires build/device validation.
 
 ## Structure
@@ -14,8 +17,8 @@ app/src/main/java/nl/kasperwolsink/peers/
   app/                      Activity, application lifetime, dependency construction
   application/
     api/                    PeersApplication, observable state, repository interfaces
-    domain/                 Profile models, Ed25519 identity, canonical signed payloads
-    storage/                SQLite repositories, photo files, encrypted private-key storage
+    domain/                 Signed profiles/content/deletions, Ed25519 identity, canonical payloads
+    storage/                SQLite repositories, image files, encrypted private-key storage
 app/src/debug/              Test composition and loopback HTTP adapter
 app/src/release/            Production composition only
 ```
@@ -25,6 +28,14 @@ repository factory is injected so startup errors become visible state and startu
 can be retried. Neither domain nor application API depends on Android activities,
 HTTP, or concrete SQLite classes. The activity is only a foreground host; its
 application runtime survives activity recreation.
+
+`contentState` exposes posts, images, comments, like counts, current-user likes and
+operation errors. Feed reads reload SQLite. Content dates use Unix milliseconds
+from an injected clock; posts/comments/likes use version-2 signed payloads, while
+deletion tombstones use version 3, matching iOS. Post deletion records a tombstone
+and cascades comments/likes in one transaction. Comment deletion preserves its
+surrounding post. Tombstones suppress later writes of the same authored entity;
+unused image files and atomic recovery files are removed after content reload.
 
 Profile creation trims whitespace, defaults bio to empty and visibility to 1,
 accepts visibility 1/2/3, and preserves the HTTP duplicate-profile/error contract.
@@ -63,8 +74,9 @@ The script discovers the SDK from `android/local.properties`, `ANDROID_HOME`,
 missing Android 35 SDK packages and the appropriate ARM64/x86_64 emulator image,
 prepares Python, and selects an online emulator. If none is running, it creates
 and boots `peers_api35` without a window and waits for Android to finish booting.
-It builds/installs the Debug APK, then runs shared profile scenarios, profile-related
-HTTP error scenarios, and the restart scenario. Additional arguments go to pytest.
+It builds/installs the Debug APK, then runs shared profiles, posts, HTTP error
+contracts, local interactions, the two single-app deletion scenarios and profile/
+content restart scenarios. Additional arguments go to pytest.
 
 The selected Peers installation is replaced; production data is preserved. Do not
 interact with the app during the suite. Only an emulator started by the script is
@@ -90,8 +102,8 @@ tests/.venv/bin/python -m pytest -c tests/pyproject.toml \
 ```
 
 Pytest requires an installed debuggable APK and never builds, installs, or boots
-anything. With one online device, `--android-device` can be omitted. Select the
-profile slice explicitly; the full suite includes features Android does not yet
+anything. With one online device, `--android-device` can be omitted. Select local
+scenarios explicitly; the full suite includes peer features Android does not yet
 implement. Android peer fixtures report unsupported scope rather than launching iOS.
 
 ## Test lifecycle and contract
@@ -111,8 +123,9 @@ Cleanup removes only that test namespace and forwarding rule; it never clears th
 package's production data. Interrupted processes may leave isolated test files.
 Runs must be serial for a given device.
 
-Implemented HTTP endpoints: `GET /health`, `GET /profile`, `POST /profile`, as
-defined in [the shared HTTP contract](../docs/test-http-api.md). Networking is
+Implemented HTTP endpoints: `/health`, `/profile`, `/posts`, `/feed`, `/comments`,
+`/likes/toggle`, `/posts/delete`, `/comments/delete`, `/test/storage`, and
+`/test/images`, as defined in [the shared HTTP contract](../docs/test-http-api.md). Networking is
 always reported as `disabled`. JSON types, UTF-8, visibility and base64 are checked
 before mutations. The server binds only to device loopback, bounds headers to
 16 KiB and bodies to 12 MiB, and closes each connection after its response.
@@ -122,7 +135,9 @@ App logcat output is written to `app.logcat.log` in pytest's per-test temporary
 directory and attached to failed scenarios. Startup failures also include the last
 health response. The new `test_profile_survives_process_restart` checks stable
 profile contents/identity, a new process run ID, and duplicate rejection after
-restart. It skips on iOS because that launcher currently always creates fresh storage.
+restart. `test_content_and_deletions_survive_process_restart` also checks persisted
+content, images, interactions, tombstones, continuing like sequences and signing
+after restart. Both skip on iOS because that launcher currently always creates fresh storage.
 
 Implementation references: [AGP compatibility](https://developer.android.com/build/releases/agp-8-9-0-release-notes),
 [adb forwarding and activity launch](https://developer.android.com/tools/adb),
