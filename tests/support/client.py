@@ -61,6 +61,9 @@ class AppClient:
     def respond(self, endpoint: str, accept: bool) -> None:
         self.expect(self.request("POST", "/peers/respond", json={"endpointId": endpoint, "accept": accept}), 202)
 
+    def sync_events(self) -> list[dict]:
+        return self.expect(self.request("GET", "/test/sync/events"), 200)
+
     def sync(self) -> None:
         self.expect(self.request("POST", "/sync", json={}), 202)
 

@@ -23,7 +23,7 @@ final class TestHTTPRouter {
                 "/comments/delete": ["POST"], "/likes/toggle": ["POST"],
                 "/test/storage": ["GET"], "/test/images": ["POST"],
                 "/test/sync/export": ["POST"], "/test/sync/import": ["POST"],
-                "/test/sync/inventory": ["GET"]
+                "/test/sync/inventory": ["GET"], "/test/sync/events": ["GET"]
             ]
             guard let methods = allowed[request.path] else {
                 throw failure(404, "not_found", "No endpoint exists at this path.")
@@ -34,6 +34,8 @@ final class TestHTTPRouter {
                 return response
             }
             switch (request.method, request.path) {
+            case ("GET", "/test/sync/events"):
+                return try .json(configuration.syncEvents.events)
             case ("GET", "/health"):
                 return try health()
             case ("GET", "/peers"):

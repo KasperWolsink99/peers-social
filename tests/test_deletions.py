@@ -181,7 +181,6 @@ def test_offline_peer_cannot_restore_deleted_content(peer_apps, photo_bytes, kin
     alice.import_bundle(stale)
     expected = assert_removed(alice, kind, post, comment)
     discover(alice, bob, relay)
-    alice.connect("bob")
     wait_until(bob.storage, lambda s: expected in s["deletions"])
     assert assert_removed(bob, kind, post, comment) == expected
     bob.import_bundle(stale)
@@ -266,7 +265,6 @@ def test_peer_relays_deletion_without_the_author_present(three_peer_apps, photo_
     separate(alice, bob, relay)
     relay.set_nearby("bob", "charlie")
     wait_until(bob.peers, lambda s: any(p["endpointId"] == "charlie" for p in s["peers"]))
-    bob.connect("charlie")
     wait_until(charlie.storage, lambda s: expected in s["deletions"])
     assert assert_removed(charlie, kind, post, comment) == expected
     assert alice.peers()["peers"] == []

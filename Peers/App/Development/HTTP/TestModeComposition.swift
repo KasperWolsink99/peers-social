@@ -6,6 +6,8 @@ struct TestModeConfiguration {
     let runID = UUID().uuidString
     let directory: URL
     let socket: SocketTransportConfiguration?
+    let syncTiming: SyncTiming
+    let syncEvents = TestSyncEvents()
     var peerTransport: String { socket == nil ? "disabled" : "socket" }
 
     init() throws {
@@ -16,6 +18,18 @@ struct TestModeConfiguration {
         }
         self.port = port
         let environment = ProcessInfo.processInfo.environment
+        func seconds(_ key: String, default defaultValue: TimeInterval) throws -> TimeInterval {
+            guard let raw = environment[key] else { return defaultValue }
+            guard let value = TimeInterval(raw), value.isFinite, value > 0 else {
+                throw NSError(domain: "PeersTestMode", code: 4, userInfo:
+                    [NSLocalizedDescriptionKey: "\(key) must be a finite positive number of seconds"])
+            }
+            return value
+        }
+        syncTiming = try SyncTiming(
+            debounce: seconds("PEERS_TEST_SYNC_DEBOUNCE", default: 5),
+            maximumWait: seconds("PEERS_TEST_SYNC_MAXIMUM_WAIT", default: 30),
+            fallbackInterval: seconds("PEERS_TEST_SYNC_FALLBACK", default: 15 * 60))
         let relayKeys = ["PEERS_TEST_RELAY_HOST", "PEERS_TEST_RELAY_PORT",
                          "PEERS_TEST_RELAY_TOKEN", "PEERS_TEST_ENDPOINT"]
         if relayKeys.contains(where: { environment[$0] != nil }) {
@@ -44,9 +58,17 @@ enum TestModeComposition {
         let transport: PeerTransport
         if let socket = configuration.socket { transport = SocketTestTransport(configuration: socket) }
         else { transport = DisabledTestTransport() }
+        let engine = SyncEngine(transport: transport, clock: clock,
+                                scheduler: RunLoopSyncScheduler(), metadata: TestSyncMetadata(),
+                                timing: configuration.syncTiming)
+        engine.didStartSync = { endpoint, reason in
+            configuration.syncEvents.record(endpoint: endpoint, kind: "started", reason: reason.rawValue)
+        }
+        engine.didCompleteSync = { endpoint, succeeded in
+            configuration.syncEvents.record(endpoint: endpoint, kind: "completed", succeeded: succeeded)
+        }
         return PeersApplication(
-            syncEngine: SyncEngine(transport: transport, clock: clock,
-                                   scheduler: RunLoopSyncScheduler(), metadata: TestSyncMetadata()),
+            syncEngine: engine,
             identityService: IdentityService(keyStore: TestFileKeyStore(
                 url: directory.appendingPathComponent("identity.key"))),
             clock: clock,
@@ -63,6 +85,28 @@ enum TestModeComposition {
             })
     }
 
+}
+
+/// Bounded, per-launch diagnostics, only wired into explicitly enabled test mode.
+final class TestSyncEvents {
+    struct Event: Encodable {
+        let sequence: Int
+        let endpointId: PeerEndpointID
+        let kind: String
+        let reason: String?
+        let succeeded: Bool?
+        let timestamp: TimeInterval
+    }
+    private(set) var events: [Event] = []
+    private var sequence = 0
+
+    func record(endpoint: PeerEndpointID, kind: String, reason: String? = nil, succeeded: Bool? = nil) {
+        sequence += 1
+        events.append(Event(sequence: sequence, endpointId: endpoint, kind: kind,
+                            reason: reason, succeeded: succeeded,
+                            timestamp: ProcessInfo.processInfo.systemUptime))
+        if events.count > 1000 { events.removeFirst(events.count - 1000) }
+    }
 }
 
 private struct TestFileKeyStore: PrivateKeyStore {
