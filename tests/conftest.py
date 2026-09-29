@@ -19,6 +19,8 @@ def pytest_addoption(parser):
     group.addoption("--ios-device", default="booted", help="Booted simulator UDID (default: sole booted simulator)")
     group.addoption("--ios-peer-device", help="Second booted simulator with the Debug app installed; enables sync scenarios")
     group.addoption("--ios-third-device", help="Third booted simulator for onward-propagation scenarios")
+    group.addoption("--skip-onward-propagation", action="store_true",
+                    help="Explicitly skip scenarios requiring three simulators")
     group.addoption("--bundle-id", default="nl.kasperwolsink.peers")
     group.addoption("--startup-timeout", type=float, default=30, help="Seconds to wait for HTTP readiness")
 
@@ -121,7 +123,7 @@ def sync_timing(request):
 def peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
     second_device = pytestconfig.getoption("--ios-peer-device")
     if not second_device:
-        pytest.skip("Pass --ios-device and --ios-peer-device for two-app sync scenarios")
+        raise pytest.UsageError("Pass --ios-device and --ios-peer-device for two-app sync scenarios")
     if hasattr(pytestconfig, "workerinput"):
         raise pytest.UsageError("Run simulator scenarios serially")
     first_device = pytestconfig.getoption("--ios-device")
@@ -142,10 +144,12 @@ def peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
 
 @pytest.fixture
 def three_peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
+    if pytestconfig.getoption("--skip-onward-propagation"):
+        pytest.skip("Onward-propagation scenarios explicitly disabled")
     devices = [pytestconfig.getoption(name) for name in
                ("--ios-device", "--ios-peer-device", "--ios-third-device")]
     if not all(devices):
-        pytest.skip("Pass three simulator UDIDs for onward-propagation scenarios")
+        raise pytest.UsageError("Pass three simulator UDIDs or explicitly use --skip-onward-propagation")
     if "booted" in devices or len(set(devices)) != 3:
         raise pytest.UsageError("Select three distinct booted simulator UDIDs")
     if hasattr(pytestconfig, "workerinput"):

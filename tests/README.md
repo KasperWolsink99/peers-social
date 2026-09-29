@@ -13,14 +13,14 @@ From the repository root:
 ./scripts/test.sh
 ```
 
-Requires macOS, full Xcode with an installed iOS simulator runtime, two available iOS simulators, and Python
+Requires macOS, full Xcode with an installed iOS simulator runtime, three available iOS simulators, and Python
 3.11 or newer. The script handles everything else:
 
 1. Checks prerequisites.
 2. Creates the Python environment if needed and installs dependencies.
-3. Selects two distinct available simulators and boots them if necessary.
+3. Selects three distinct available simulators and boots them if necessary.
 4. Builds the current Debug app, reusing previous build results when possible.
-5. Installs the app on both selected simulators.
+5. Installs the app on all three selected simulators.
 6. Runs the whole pytest suite, including peer synchronization, with live per-test results.
 7. Shuts down only simulators the script booted.
 
@@ -30,8 +30,8 @@ command prints its last 60 log lines before stopping. Failed runs return a
 nonzero exit code. Cleanup also runs on interruption.
 
 By default, the script prefers a booted iOS simulator, then an available iPhone
-16 Pro, then another available device. It chooses two distinct devices using this
-order; `--device` and `--peer-device` override either selection. It does not open the Simulator window;
+16 Pro, then another available device. It chooses three distinct devices using this
+order; `--device`, `--peer-device`, and `--third-device` override each selection. It does not open the Simulator window;
 you may open it yourself to watch the app. Each selected simulator's existing
 Peers installation is replaced with the current Debug build, and its running
 Peers process is restarted. Do not interact with that app during the suite.
@@ -164,13 +164,18 @@ peers and no UI tests.
 ./scripts/test.sh --device FIRST_UDID --peer-device SECOND_UDID -k deletions
 ```
 
-The onward-propagation case needs a third **already booted** simulator with the
-same Debug build installed. Run pytest directly with all three identifiers:
+Onward-propagation scenarios run by default. The script boots and installs the
+Debug app on all three simulators. To select them explicitly:
 
 ```sh
-tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests/test_deletions.py \
-  --ios-device FIRST_UDID --ios-peer-device SECOND_UDID --ios-third-device THIRD_UDID
+./scripts/test.sh --device FIRST_UDID --peer-device SECOND_UDID --third-device THIRD_UDID
 ```
 
-Without the second or third device, the corresponding cases explicitly skip.
-The shell wrapper only prepares two devices; it does not install/boot the third.
+To explicitly skip onward-propagation scenarios and prepare only two simulators:
+
+```sh
+./scripts/test.sh --skip-onward-propagation
+```
+
+Missing required simulators cause an error rather than silently skipping tests.
+Use pytest selection options such as `-k` or `--deselect` to opt out of other tests.
