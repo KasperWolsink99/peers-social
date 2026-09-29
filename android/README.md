@@ -1,0 +1,130 @@
+# Peers for Android: profile milestone
+
+Native Kotlin application with a minimal foreground activity. Feature UI, posts,
+connections, sync, and Google Nearby are not implemented in this milestone.
+The existing Python profile scenarios exercise the production application layer
+through a debug-only HTTP adapter. Passing them still requires build/device validation.
+
+## Structure
+
+One Android application module, with ordinary package boundaries matching iOS:
+
+```text
+app/src/main/java/nl/kasperwolsink/peers/
+  app/                      Activity, application lifetime, dependency construction
+  application/
+    api/                    PeersApplication, observable state, repository interfaces
+    domain/                 Profile models, Ed25519 identity, canonical signed payloads
+    storage/                SQLite repositories, photo files, encrypted private-key storage
+app/src/debug/              Test composition and loopback HTTP adapter
+app/src/release/            Production composition only
+```
+
+`PeersApplication` serializes actions and exposes `StateFlow<ProfileState>`. Its
+repository factory is injected so startup errors become visible state and startup
+can be retried. Neither domain nor application API depends on Android activities,
+HTTP, or concrete SQLite classes. The activity is only a foreground host; its
+application runtime survives activity recreation.
+
+Profile creation trims whitespace, defaults bio to empty and visibility to 1,
+accepts visibility 1/2/3, and preserves the HTTP duplicate-profile/error contract.
+Like Swift, it does not impose additional nonempty-name validation. SQLite stores
+the complete signed profile and current-profile pointer transactionally. Optional
+profile images are stored as files with signed photo metadata in SQLite.
+
+Identity uses Ed25519; IDs are lowercase SHA-256 hashes of raw public keys. Profile
+and photo signing use Swift's version-2 length-prefixed, big-endian canonical
+payload format. Production encrypts the signing seed with an Android Keystore AES
+key and keeps storage in the app's no-backup directory. Test mode uses a file seed
+inside its isolated namespace, matching the iOS test architecture. Cross-platform
+signature interoperability has not yet been exercised.
+
+## One-command build and test
+
+Prerequisites: Python 3.11+, JDK 17, and Android SDK command-line tools. Android
+Studio is optional. On macOS, install the tools with
+`brew install --cask android-commandlinetools`. Register your installed JDKs with
+`jenv add /path/to/jdk` if using jenv. The script selects registered Java 17 for
+Gradle without changing the global selection, and uses registered Java 21 for
+newer SDK tools when available.
+
+From the repository root:
+
+```sh
+./scripts/test-android.sh
+# First use, if SDK licenses have not been accepted:
+./scripts/test-android.sh --accept-sdk-licenses
+# Choose an already-online emulator or physical phone:
+./scripts/test-android.sh --device emulator-5554
+```
+
+The script discovers the SDK from `android/local.properties`, `ANDROID_HOME`,
+`ANDROID_SDK_ROOT`, or standard Android Studio/Homebrew locations. It installs
+missing Android 35 SDK packages and the appropriate ARM64/x86_64 emulator image,
+prepares Python, and selects an online emulator. If none is running, it creates
+and boots `peers_api35` without a window and waits for Android to finish booting.
+It builds/installs the Debug APK, then runs shared profile scenarios, profile-related
+HTTP error scenarios, and the restart scenario. Additional arguments go to pytest.
+
+The selected Peers installation is replaced; production data is preserved. Do not
+interact with the app during the suite. Only an emulator started by the script is
+stopped on completion, failure, or interruption. Existing devices remain running.
+Run serially. Stages and 15-second heartbeats report progress; failures show log
+tails, with full logs under `build/test-logs/android.*`.
+
+The checked-in wrapper pins Gradle 8.11.1 with a distribution checksum; AGP is 8.9.2
+and Kotlin is 2.1.20. First use needs network access for SDK packages, Gradle, and
+Python/build dependencies. For manual Gradle use, set `ANDROID_HOME` or put
+`sdk.dir=/absolute/path/to/sdk` in untracked `android/local.properties`.
+
+Or perform the steps separately:
+
+```sh
+./android/gradlew -p android :app:assembleDebug
+adb -s emulator-5554 install -r android/app/build/outputs/apk/debug/app-debug.apk
+python3 -m venv tests/.venv
+tests/.venv/bin/python -m pip install -r tests/requirements.txt
+tests/.venv/bin/python -m pytest -c tests/pyproject.toml \
+  tests/test_profiles.py tests/test_profile_persistence.py \
+  --platform android --android-device emulator-5554 -v
+```
+
+Pytest requires an installed debuggable APK and never builds, installs, or boots
+anything. With one online device, `--android-device` can be omitted. Select the
+profile slice explicitly; the full suite includes features Android does not yet
+implement. Android peer fixtures report unsupported scope rather than launching iOS.
+
+## Test lifecycle and contract
+
+The shared client and profile assertions are unchanged. `AndroidLauncher` uses
+`adb` to force-stop/start the app and forward a free host TCP port to device
+loopback port 8765. It passes these activity extras:
+
+- `PEERS_TEST_MODE` (boolean): explicitly enable the debug adapter.
+- `PEERS_TEST_HTTP_PORT` (integer): device listener port.
+- `PEERS_TEST_NAMESPACE` (string): generated canonical UUID, never a filesystem path.
+
+Each ordinary launch gets a fresh storage namespace under `no_backup/PeersHTTPTests`.
+Each process gets a fresh health `runID`. The restart fixture retains its namespace
+while force-stopping/relaunching the process, checking SQLite and identity reload.
+Cleanup removes only that test namespace and forwarding rule; it never clears the
+package's production data. Interrupted processes may leave isolated test files.
+Runs must be serial for a given device.
+
+Implemented HTTP endpoints: `GET /health`, `GET /profile`, `POST /profile`, as
+defined in [the shared HTTP contract](../docs/test-http-api.md). Networking is
+always reported as `disabled`. JSON types, UTF-8, visibility and base64 are checked
+before mutations. The server binds only to device loopback, bounds headers to
+16 KiB and bodies to 12 MiB, and closes each connection after its response.
+Release source sets contain neither this adapter nor test-intent handling.
+
+App logcat output is written to `app.logcat.log` in pytest's per-test temporary
+directory and attached to failed scenarios. Startup failures also include the last
+health response. The new `test_profile_survives_process_restart` checks stable
+profile contents/identity, a new process run ID, and duplicate rejection after
+restart. It skips on iOS because that launcher currently always creates fresh storage.
+
+Implementation references: [AGP compatibility](https://developer.android.com/build/releases/agp-8-9-0-release-notes),
+[adb forwarding and activity launch](https://developer.android.com/tools/adb),
+[Android Keystore key parameters](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec),
+[Gson strict parsing](https://github.com/google/gson/blob/main/Troubleshooting.md).

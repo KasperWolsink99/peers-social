@@ -2,6 +2,10 @@
 
 A minimal SwiftUI iOS app configured for [Google Nearby Connections for Swift](https://developers.google.com/nearby/connections/swift/get-started).
 
+An initial native Kotlin Android profile implementation lives in [`android/`](android/README.md).
+It mirrors the application/storage boundaries below and reuses the Python profile
+tests through a debug HTTP adapter. Android UI and peer sync are future milestones.
+
 ## Code structure
 
 The project remains a single Xcode application target, organized into ordinary

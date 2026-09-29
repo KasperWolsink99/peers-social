@@ -1,11 +1,47 @@
 # Shared HTTP tests
 
 These pytest scenarios call the production application API through the test HTTP
-adapter. The assertions and HTTP client are platform-independent. The initial
-launcher supports an iOS simulator; Android will supply another launcher using
-the same HTTP contract.
+adapter. The assertions and HTTP client are platform-independent. Launchers support
+iOS simulators and the initial Android profile slice through the same HTTP contract. Android currently implements profiles only; select that
+slice explicitly rather than running the full suite.
 
-## One-command run
+## Android profile slice
+
+See [Android setup and architecture](../android/README.md). Run the profile slice
+with one command:
+
+```sh
+./scripts/test-android.sh
+```
+
+Requires Python 3.11+, JDK 17 (registered with jenv when using jenv), and Android
+SDK command-line tools. Android Studio is optional. The script discovers the SDK,
+installs missing Android 35 packages, prepares Python, reuses an online emulator
+or creates and boots `peers_api35`, builds/installs the APK, and runs the profile
+slice. It shuts down only the emulator it started, including on failure or
+interruption. Automatic emulators run without a window.
+
+On first use, accept SDK licenses with `./scripts/test-android.sh --accept-sdk-licenses`
+or run `sdkmanager --licenses` yourself. To select an already-online emulator or
+phone, use `./scripts/test-android.sh --device emulator-5554`. Other arguments
+are forwarded to pytest. Run serially. Progress heartbeats and failure log tails
+match the iOS script; full logs are saved under `build/test-logs/android.*`.
+
+For an already-installed Debug APK, run shared profile tests directly:
+
+```sh
+tests/.venv/bin/python -m pytest -c tests/pyproject.toml \
+  tests/test_profiles.py tests/test_profile_persistence.py \
+  --platform android --android-device emulator-5554
+```
+
+The launcher uses `adb` forwarding, isolated per-test storage, and logcat capture.
+`test_profile_survives_process_restart` additionally verifies profile and identity
+reload and duplicate rejection after a process restart. This scenario skips on iOS
+until its launcher supports retaining a test namespace. Existing profile assertions
+and `AppClient` are shared without platform branches.
+
+## iOS one-command run
 
 From the repository root:
 
@@ -79,8 +115,7 @@ tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests/test_profiles.py
 
 Find simulator identifiers with `xcrun simctl list devices booted`.
 Additional options are `--bundle-id` (default `nl.kasperwolsink.peers`) and
-`--startup-timeout` (default 30 seconds). `--platform ios` is currently the only
-platform choice. No endpoint or test-mode environment configuration is needed
+`--startup-timeout` (default 30 seconds). `--platform ios` is the default; `--platform android` selects the Android launcher. No endpoint or test-mode environment configuration is needed
 in your Xcode scheme: the launcher sets `SIMCTL_CHILD_PEERS_TEST_MODE=1` and a
 fresh `SIMCTL_CHILD_PEERS_TEST_HTTP_PORT` for every launch.
 

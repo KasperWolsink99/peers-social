@@ -10,3 +10,8 @@ xcuserdata/
 tests/.venv/
 __pycache__/
 .pytest_cache/
+
+# Android local tooling
+android/.gradle/
+android/.kotlin/
+android/local.properties
