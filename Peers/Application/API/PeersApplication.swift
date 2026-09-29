@@ -88,7 +88,7 @@ final class PeersApplication: ObservableObject {
         syncEngine.lastSyncDate(for: profileId)
     }
 
-    func requestSync() { syncEngine.syncConnectedPeers(force: true) }
+    func requestSync() { syncEngine.requestSync(.manual) }
 
     var currentProfile: Profile? {
         guard case .ready(let profile) = profileState else { return nil }
@@ -174,7 +174,8 @@ final class PeersApplication: ObservableObject {
             try profileRepository.saveCurrent(updated)
             profileState = .ready(updated)
             profiles[updated.id] = updated
-            syncEngine.start(profile: updated, factory: entityFactory)
+            syncEngine.updateCurrentProfile(updated)
+            syncEngine.requestSync(.localDataChanged)
             loadPosts()
         } catch {
             postErrorMessage = error.localizedDescription
@@ -213,7 +214,8 @@ final class PeersApplication: ObservableObject {
             profileState = .ready(updated)
             profiles[updated.id] = updated
             postErrorMessage = nil
-            syncEngine.start(profile: updated, factory: entityFactory)
+            syncEngine.updateCurrentProfile(updated)
+            syncEngine.requestSync(.localDataChanged)
             loadPosts()
             return true
         } catch {
@@ -248,7 +250,7 @@ final class PeersApplication: ObservableObject {
             postImages[post.imageId] = imageData
             posts.insert(post, at: 0)
             postErrorMessage = nil
-            syncEngine.syncConnectedPeers()
+            syncEngine.requestSync(.localDataChanged)
             return true
         } catch {
             postErrorMessage = error.localizedDescription
@@ -289,7 +291,7 @@ final class PeersApplication: ObservableObject {
                 likeCounts[postId] = max(0, likeCounts[postId, default: 0] - 1)
             }
             postErrorMessage = nil
-            syncEngine.syncConnectedPeers()
+            syncEngine.requestSync(.localDataChanged)
         } catch {
             postErrorMessage = error.localizedDescription
         }
@@ -312,7 +314,7 @@ final class PeersApplication: ObservableObject {
             try interactionRepository.addComment(comment)
             commentsByPost[postId, default: []].append(comment)
             postErrorMessage = nil
-            syncEngine.syncConnectedPeers()
+            syncEngine.requestSync(.localDataChanged)
             return true
         } catch {
             postErrorMessage = error.localizedDescription
@@ -334,7 +336,7 @@ final class PeersApplication: ObservableObject {
             likedPostIds.remove(post.id)
             likeSequences.removeValue(forKey: post.id)
             postErrorMessage = nil
-            syncEngine.syncConnectedPeers()
+            syncEngine.requestSync(.localDataChanged)
             try postRepository.removeUnusedImages()
         } catch {
             postErrorMessage = error.localizedDescription
@@ -349,7 +351,7 @@ final class PeersApplication: ObservableObject {
             try interactionRepository.applyDeletion(try entityFactory.deletion(for: comment, deletedAt: clock.now))
             commentsByPost[comment.postId]?.removeAll { $0.id == comment.id }
             postErrorMessage = nil
-            syncEngine.syncConnectedPeers()
+            syncEngine.requestSync(.localDataChanged)
         } catch {
             postErrorMessage = error.localizedDescription
         }

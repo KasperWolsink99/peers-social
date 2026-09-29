@@ -112,7 +112,13 @@ def app(launcher, pytestconfig, tmp_path, request, seen_runs):
 
 
 @pytest.fixture
-def peer_apps(pytestconfig, tmp_path, request, seen_runs):
+def sync_timing(request):
+    """Override real scheduler intervals per scenario through indirect parametrization."""
+    return getattr(request, "param", {})
+
+
+@pytest.fixture
+def peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
     second_device = pytestconfig.getoption("--ios-peer-device")
     if not second_device:
         pytest.skip("Pass --ios-device and --ios-peer-device for two-app sync scenarios")
@@ -127,13 +133,15 @@ def peer_apps(pytestconfig, tmp_path, request, seen_runs):
     with ExitStack() as stack:
         relay = stack.enter_context(PeerRelay())
         clients = [stack.enter_context(running_app(
-            launcher, pytestconfig, tmp_path / endpoint, seen_runs, relay.environment(endpoint)
+            launcher, pytestconfig, tmp_path / endpoint, seen_runs, {**relay.environment(endpoint), **{
+                "PEERS_TEST_SYNC_" + key.upper(): str(value) for key, value in sync_timing.items()
+            }}
         )) for launcher, endpoint in zip(launchers, ("alice", "bob"))]
         yield clients[0], clients[1], relay
 
 
 @pytest.fixture
-def three_peer_apps(pytestconfig, tmp_path, request, seen_runs):
+def three_peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
     devices = [pytestconfig.getoption(name) for name in
                ("--ios-device", "--ios-peer-device", "--ios-third-device")]
     if not all(devices):
@@ -147,6 +155,8 @@ def three_peer_apps(pytestconfig, tmp_path, request, seen_runs):
         relay = stack.enter_context(PeerRelay())
         clients = [stack.enter_context(running_app(
             IOSLauncher(device, pytestconfig.getoption("--bundle-id")), pytestconfig,
-            tmp_path / endpoint, seen_runs, relay.environment(endpoint)
+            tmp_path / endpoint, seen_runs, {**relay.environment(endpoint), **{
+                "PEERS_TEST_SYNC_" + key.upper(): str(value) for key, value in sync_timing.items()
+            }}
         )) for device, endpoint in zip(devices, ("alice", "bob", "charlie"))]
         yield *clients, relay

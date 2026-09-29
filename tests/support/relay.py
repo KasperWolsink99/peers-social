@@ -44,6 +44,7 @@ class PeerRelay:
         self._peers: dict[str, Peer] = {}
         self._visible: set[frozenset[str]] = set()
         self._links: dict[frozenset[str], Link] = {}
+        self._held: dict[frozenset[str], list[tuple[str, dict]]] = {}
         self._writers: set[asyncio.StreamWriter] = set()
         self._tasks: set[asyncio.Task] = set()
 
@@ -97,6 +98,17 @@ class PeerRelay:
         if first == second:
             raise ValueError("A peer cannot discover itself")
         return self._call(self._set_nearby(first, second, nearby))
+
+    def hold_payloads(self, first: str, second: str, hold: bool = True):
+        """Pause opaque payload delivery without disconnecting either app."""
+        async def update():
+            pair = frozenset((first, second))
+            if hold:
+                self._held.setdefault(pair, [])
+            else:
+                for target, frame in self._held.pop(pair, []):
+                    self._emit(target, **frame)
+        return self._call(update())
 
     def registered(self) -> set[str]:
         async def snapshot():
@@ -279,9 +291,18 @@ class PeerRelay:
                 return
             # Ack is relay submission only. No receiver/application acknowledgement.
             ack()
-            self._emit(endpoint, type="payload", endpoint=peer.endpoint, link=link.id, data=data)
+            payload = dict(type="payload", endpoint=peer.endpoint, link=link.id, data=data)
+            if pair in self._held:
+                queue = self._held[pair]
+                if sum(len(item[1]["data"]) for item in queue) + len(data) > MAX_BUFFER:
+                    self._end(pair, "disconnected")
+                    return
+                queue.append((endpoint, payload))
+            else:
+                self._emit(endpoint, **payload)
 
     def _end(self, pair, state):
+        self._held.pop(pair, None)
         link = self._links.pop(pair, None)
         if link:
             self._emit(link.initiator, type=state, endpoint=link.recipient, link=link.id)

@@ -144,3 +144,39 @@ def test_invalid_token_cannot_join_relay():
             assert relay.registered() == set()
         finally:
             peer.close()
+
+
+def test_held_payloads_resume_in_order(wire_peers):
+    relay, alice, bob = wire_peers
+    discover(relay, alice, bob)
+    link = connect(alice, bob)
+    relay.hold_payloads("alice", "bob")
+    payloads = [base64.b64encode(bytes([index])).decode() for index in range(3)]
+    for index, payload in enumerate(payloads):
+        alice.send(type="payload", endpoint="bob", link=link, id=str(index), data=payload)
+        alice.receive("ack")
+    bob.socket.settimeout(0.2)
+    with pytest.raises(socket.timeout):
+        bob.socket.recv(1)
+    bob.socket.settimeout(3)
+    relay.hold_payloads("alice", "bob", False)
+    assert [bob.receive("payload")["data"] for _ in payloads] == payloads
+
+
+def test_disconnect_discards_held_payloads(wire_peers):
+    relay, alice, bob = wire_peers
+    discover(relay, alice, bob)
+    link = connect(alice, bob)
+    relay.hold_payloads("alice", "bob")
+    alice.send(type="payload", endpoint="bob", link=link, id="held", data="AA==")
+    alice.receive("ack")
+    relay.set_nearby("alice", "bob", False)
+    for peer in (alice, bob):
+        peer.receive("lost")
+        peer.receive("disconnected")
+    discover(relay, alice, bob)
+    link = connect(alice, bob)
+    relay.hold_payloads("alice", "bob", False)
+    alice.send(type="payload", endpoint="bob", link=link, id="fresh", data="AQ==")
+    alice.receive("ack")
+    assert bob.receive("payload")["data"] == "AQ=="

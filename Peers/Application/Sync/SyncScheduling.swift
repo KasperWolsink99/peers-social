@@ -16,3 +16,20 @@ struct RunLoopSyncScheduler: SyncScheduler {
 }
 
 extension Timer: ScheduledTask {}
+
+struct SyncTiming {
+    var debounce: TimeInterval = 5
+    var maximumWait: TimeInterval = 30
+    var fallbackInterval: TimeInterval = 15 * 60
+}
+
+enum SyncTrigger {
+    case localDataChanged
+    case manual
+    case peerConnected(PeerEndpointID)
+    case periodic(PeerEndpointID)
+}
+
+enum SyncReason: String {
+    case localDataChanged, manual, peerConnected, periodic
+}

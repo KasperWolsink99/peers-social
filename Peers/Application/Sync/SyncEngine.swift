@@ -15,8 +15,10 @@ final class SyncEngine: ObservableObject {
     var makeSyncBundle: ((ProfileID, NearbySyncInventory) -> NearbySyncBundle?)?
     var didReceiveSyncBundle: ((NearbySyncBundle) -> Bool)?
 
+    var didStartSync: ((PeerEndpointID, SyncReason) -> Void)?
+    var didCompleteSync: ((PeerEndpointID, Bool) -> Void)?
     private static let protocolVersion = 9
-    private static let automaticSyncInterval: TimeInterval = 15 * 60
+    private let timing: SyncTiming
 
     private var currentProfile: Profile?
     private var entityFactory: SignedEntityFactory?
@@ -26,7 +28,8 @@ final class SyncEngine: ObservableObject {
     private let metadata: SyncMetadataStore
 
     init(transport: PeerTransport, clock: ApplicationClock,
-         scheduler: SyncScheduler, metadata: SyncMetadataStore) {
+         scheduler: SyncScheduler, metadata: SyncMetadataStore, timing: SyncTiming = SyncTiming()) {
+        self.timing = timing
         self.transport = transport
         self.clock = clock
         self.scheduler = scheduler
@@ -38,6 +41,9 @@ final class SyncEngine: ObservableObject {
     private var sessions: [PeerEndpointID: Session] = [:]
     private var incomingTransfers: [PeerEndpointID: [UUID: IncomingTransfer]] = [:]
     private var syncTimers: [PeerEndpointID: ScheduledTask] = [:]
+    private var debounceTimer: ScheduledTask?
+    private var maximumWaitTimer: ScheduledTask?
+    private var changedEndpoints: Set<PeerEndpointID> = []
     private var discoveredEndpoints: Set<PeerEndpointID> = []
 
     func start(profile: Profile, factory: SignedEntityFactory) {
@@ -72,17 +78,18 @@ final class SyncEngine: ObservableObject {
         pendingIncomingHandlers.removeAll()
         syncTimers.values.forEach { $0.invalidate() }
         syncTimers.removeAll()
+        cancelDebounce()
         sessions.removeAll()
         incomingTransfers.removeAll()
     }
 
     func requestConnection(to peer: NearbyPeer) {
-        connect(to: peer, forceSync: true)
+        connect(to: peer)
     }
 
-    private func connect(to peer: NearbyPeer, forceSync: Bool) {
+    private func connect(to peer: NearbyPeer) {
         if sessions[peer.endpointId]?.didFinish == true {
-            beginSync(endpointId: peer.endpointId, force: forceSync)
+            beginSync(endpointId: peer.endpointId, reason: .manual)
             return
         }
         syncTimers.removeValue(forKey: peer.endpointId)?.invalidate()
@@ -95,10 +102,7 @@ final class SyncEngine: ObservableObject {
               )) else { return }
 
         updatePeer(endpointId: peer.endpointId, status: .requesting)
-        sessions[peer.endpointId] = Session(
-            expectedProfileId: peer.profileId,
-            forceSyncAfterAuthentication: forceSync
-        )
+        sessions[peer.endpointId] = Session(expectedProfileId: peer.profileId)
         transport.requestConnection(to: peer.endpointId, using: context) { [weak self] error in
             guard let error else { return }
             self?.fail(endpointId: peer.endpointId, message: error.localizedDescription)
@@ -118,9 +122,49 @@ final class SyncEngine: ObservableObject {
         handler(accept)
     }
 
-    func syncConnectedPeers(force: Bool = false) {
-        for (endpointId, session) in sessions where session.didFinish {
-            beginSync(endpointId: endpointId, force: force)
+    func requestSync(_ trigger: SyncTrigger) {
+        switch trigger {
+        case .localDataChanged:
+            scheduleChanges(for: Set(sessions.keys))
+        case .manual:
+            cancelDebounce()
+            for endpointId in Array(sessions.keys) {
+                beginSync(endpointId: endpointId, reason: .manual)
+            }
+        case .peerConnected(let endpointId):
+            beginSync(endpointId: endpointId, reason: .peerConnected)
+        case .periodic(let endpointId):
+            beginSync(endpointId: endpointId, reason: .periodic)
+        }
+    }
+
+    private func scheduleChanges(for endpoints: Set<PeerEndpointID>) {
+        guard !endpoints.isEmpty else { return }
+        changedEndpoints.formUnion(endpoints)
+        debounceTimer?.invalidate()
+        debounceTimer = scheduler.schedule(after: timing.debounce) { [weak self] in
+            self?.flushChanges()
+        }
+        if maximumWaitTimer == nil {
+            maximumWaitTimer = scheduler.schedule(after: timing.maximumWait) { [weak self] in
+                self?.flushChanges()
+            }
+        }
+    }
+
+    private func cancelDebounce() {
+        debounceTimer?.invalidate()
+        maximumWaitTimer?.invalidate()
+        debounceTimer = nil
+        maximumWaitTimer = nil
+        changedEndpoints.removeAll()
+    }
+
+    private func flushChanges() {
+        let endpoints = changedEndpoints
+        cancelDebounce()
+        for endpointId in endpoints {
+            beginSync(endpointId: endpointId, reason: .localDataChanged)
         }
     }
 
@@ -165,6 +209,21 @@ final class SyncEngine: ObservableObject {
     private func receive(_ message: WireMessage, from endpointId: PeerEndpointID) {
         guard let currentProfile, let entityFactory else { return }
         var session = sessions[endpointId] ?? Session(expectedProfileId: peer(endpointId)?.profileId)
+
+        let inventoryBefore: NearbySyncInventory?
+        switch message {
+        case .proof, .connection, .syncGraphResponse, .syncContent, .syncBundle:
+            inventoryBefore = sessions.keys.contains(where: { $0 != endpointId })
+                ? makeSyncInventory?() : nil
+        default:
+            inventoryBefore = nil
+        }
+        defer {
+            if let inventoryBefore, let inventoryAfter = makeSyncInventory?(),
+               inventoryBefore != inventoryAfter {
+                scheduleChanges(for: Set(sessions.keys).subtracting([endpointId]))
+            }
+        }
 
         switch message {
         case let .identity(profileWire, challenge):
@@ -313,7 +372,7 @@ final class SyncEngine: ObservableObject {
                 )
             }
             send(.syncCompleted(id: syncId, succeeded: succeeded), to: endpointId)
-            scheduleNextSync(endpointId: endpointId)
+            finishSync(endpointId: endpointId, succeeded: succeeded)
 
         case let .syncCompleted(syncId, succeeded):
             guard session.didFinish,
@@ -331,7 +390,7 @@ final class SyncEngine: ObservableObject {
                     status: .failed("The nearby device could not apply the sync.")
                 )
             }
-            scheduleNextSync(endpointId: endpointId)
+            finishSync(endpointId: endpointId, succeeded: succeeded)
         }
     }
 
@@ -348,47 +407,47 @@ final class SyncEngine: ObservableObject {
         sessions[endpointId] = session
         updatePeer(endpointId: endpointId, status: .connected)
         didEstablishConnection?(profile, localConnection, remoteConnection)
-        if session.forceSyncAfterAuthentication || currentProfile.id < profile.id {
-            beginSync(endpointId: endpointId, force: session.forceSyncAfterAuthentication)
+        if currentProfile.id < profile.id {
+            requestSync(.peerConnected(endpointId))
         }
     }
 
-    private func beginSync(endpointId: PeerEndpointID, force: Bool) {
-        guard var session = sessions[endpointId], session.didFinish,
-              session.pendingSyncId == nil,
-              session.incomingGraphSyncIds.isEmpty,
-              session.incomingSyncIds.isEmpty,
-              let profileId = session.remoteProfile?.id,
-              force || shouldAutomaticallySync(with: profileId) else { return }
-        guard let inventory = makeSyncInventory?() else { return }
+    private func beginSync(endpointId: PeerEndpointID, reason: SyncReason) {
+        guard var session = sessions[endpointId], session.didFinish else { return }
+        guard session.pendingSyncId == nil, session.incomingGraphSyncIds.isEmpty,
+              session.incomingSyncIds.isEmpty else {
+            if reason == .manual || reason == .localDataChanged {
+                session.followUpReason = reason
+                sessions[endpointId] = session
+            }
+            return
+        }
+        guard let inventory = makeSyncInventory?() else {
+            scheduleNextSync(endpointId: endpointId)
+            return
+        }
         let syncId = UUID()
         session.pendingSyncId = syncId
         session.isAwaitingSyncGraph = true
         sessions[endpointId] = session
         updatePeer(endpointId: endpointId, status: .syncing)
+        didStartSync?(endpointId, reason)
         send(.syncInventory(id: syncId, inventory: inventory), to: endpointId)
     }
 
-    private func shouldAutomaticallySync(with profileId: ProfileID) -> Bool {
-        guard let lastSync = lastSyncDate(for: profileId) else { return true }
-        return clock.now.timeIntervalSince(lastSync) >= Self.automaticSyncInterval
+    private func finishSync(endpointId: PeerEndpointID, succeeded: Bool) {
+        didCompleteSync?(endpointId, succeeded)
+        // Also retry failed exchanges at the fallback interval, avoiding a hot loop.
+        scheduleNextSync(endpointId: endpointId)
+        guard var session = sessions[endpointId], let reason = session.followUpReason else { return }
+        session.followUpReason = nil
+        sessions[endpointId] = session
+        beginSync(endpointId: endpointId, reason: reason)
     }
 
     private func scheduleAutomaticConnection(to peer: NearbyPeer) {
         guard sessions[peer.endpointId] == nil else { return }
-        syncTimers[peer.endpointId]?.invalidate()
-        let elapsed = lastSyncDate(for: peer.profileId).map { clock.now.timeIntervalSince($0) }
-            ?? Self.automaticSyncInterval
-        let delay = max(0, Self.automaticSyncInterval - elapsed)
-        guard delay > 0 else {
-            connect(to: peer, forceSync: false)
-            return
-        }
-        syncTimers[peer.endpointId] = scheduler.schedule(after: delay) { [weak self] in
-            guard let self, self.peer(peer.endpointId) != nil,
-                  self.sessions[peer.endpointId] == nil else { return }
-            self.connect(to: peer, forceSync: false)
-        }
+        connect(to: peer)
     }
 
     private func recordSuccessfulSync(with profileId: ProfileID) {
@@ -402,9 +461,9 @@ final class SyncEngine: ObservableObject {
         guard let localId = currentProfile?.id,
               let remoteId = sessions[endpointId]?.remoteProfile?.id,
               localId < remoteId else { return }
-        syncTimers[endpointId] = scheduler.schedule(after: Self.automaticSyncInterval) { [weak self] in
+        syncTimers[endpointId] = scheduler.schedule(after: timing.fallbackInterval) { [weak self] in
             guard let self else { return }
-            self.beginSync(endpointId: endpointId, force: false)
+            self.requestSync(.periodic(endpointId))
         }
     }
 
@@ -578,7 +637,7 @@ private extension SyncEngine {
 
     struct Session {
         var expectedProfileId: ProfileID?
-        var forceSyncAfterAuthentication = false
+        var followUpReason: SyncReason?
         var localChallenge: Data? = nil
         var remoteProfile: Profile? = nil
         var localConnection: ProfileConnection? = nil

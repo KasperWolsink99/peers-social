@@ -27,7 +27,7 @@ struct NearbySyncBundle: Codable {
 
 /// A snapshot of locally stored entities. Versions describe mutable records;
 /// image hashes are advertised separately so missing files can be repaired.
-struct NearbySyncInventory: Codable {
+struct NearbySyncInventory: Codable, Equatable {
     var profiles: [ProfileID: UInt64] = [:]
     var connections: [String: UInt64] = [:]
     var posts: Set<UUID> = []

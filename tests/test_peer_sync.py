@@ -94,9 +94,7 @@ def test_disconnected_posts_sync_after_reconnection(peer_apps, photo_bytes):
     post = alice.create_post("Written while apart", photo_bytes)
     assert bob.get_feed() == []
     discover(alice, bob, relay)
-    # Existing peers retain the production automatic-sync interval. Explicit user
-    # connection forces sync without changing the clock or timer implementation.
-    alice.connect("bob")
+    # Existing connections catch up immediately without a manual request.
     wait_synced(alice)
     wait_synced(bob)
     wait_post(bob, post, photo_bytes)
