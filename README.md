@@ -59,15 +59,15 @@ Peer synchronization tests use a Debug-only TCP relay with two iOS simulators; s
 
 ## Run HTTP tests
 
-On a Mac with Xcode, an installed iOS simulator runtime, two available iOS simulators,
+On a Mac with Xcode, an installed iOS simulator runtime, three available iOS simulators,
 and Python 3.11+:
 
 ```sh
 ./scripts/test.sh
 ```
 
-The script reports progress while setting up Python, selecting and booting two simulators,
-building and installing the Debug app on both, running the whole test suite
+The script reports progress while setting up Python, selecting and booting three simulators,
+building and installing the Debug app on all three, running the whole test suite
 (including peer synchronization), and cleaning up. See the
 [shared test guide](tests/README.md) for options and log locations.
 
