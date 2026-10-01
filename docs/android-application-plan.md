@@ -1,6 +1,6 @@
 # Android application completion plan
 
-Assessment date: 2026-09-29. This records a static comparison of the Android and
+Assessment date: 2026-10-01. This records a static comparison of the Android and
 iOS implementations and the shared Python suite. Builds and tests were not run
 for this assessment; implemented features are not a claim of passing tests.
 Update this document as milestones are completed.
@@ -10,7 +10,8 @@ repositories, observable application actions, HTTP adapters and local-suite runn
 selection. Milestone 2 implementation is also present: signed graph/visibility,
 reconciliation, protocol-9 encoding/authentication/exchanges, observable peer state
 and SQLite sync metadata. Build/device validation is still pending; no builds or
-tests were run as part of implementation. Milestones 3 and 4 remain open.
+tests were run as part of implementation. Milestone 3 implementation is now present; multi-device execution and Android/iOS
+interoperability validation are pending. Milestone 4 remains open.
 
 ## Goal and boundaries
 
@@ -47,8 +48,9 @@ Cross-platform signature interoperability still needs verification.
 ## Application scope and remaining work
 
 Posts/feed, comments/likes and local deletion are implemented in milestone 1,
-pending validation. Their peer propagation and replay/tampering coverage still
-depend on the Android socket transport and multi-device test support in milestone 3.
+pending validation. Their peer propagation and replay/tampering coverage
+can now use the Android socket transport and multi-device test support from milestone 3;
+execution remains pending.
 Sync foundations are implemented, pending validation. Scheduling hooks and graph/
 introducer queries were implemented with the engine; their shared-suite verification
 and broader production parity remain milestone 4.
@@ -81,8 +83,8 @@ Endpoint scope from [the HTTP contract](test-http-api.md):
 - Implemented posts/feed: `/posts`, `/feed`, `/posts/delete`.
 - Implemented interactions: `/comments`, `/comments/delete`, `/likes/toggle`.
 - Implemented local diagnostics: `/test/storage`, `/test/images`.
-- Remaining peer controls: `/peers`, `/peers/connect`, `/peers/respond`, `/sync`.
-- Remaining sync diagnostics: `/test/sync/inventory`,
+- Implemented peer controls: `/peers`, `/peers/connect`, `/peers/respond`, `/sync`.
+- Implemented sync diagnostics: `/test/sync/inventory`,
   `/test/sync/export`, `/test/sync/import`, `/test/sync/events`.
 
 Preserve status codes, JSON types, error envelopes, prerequisites, DTOs and
@@ -96,18 +98,20 @@ packets, preserve framing/order and link lifecycle semantics, and remain separat
 from the sync engine. Configure it through explicit isolated test mode; partial
 relay configuration must fail startup. Health must report `socket` or `disabled`.
 
-Current hard blockers in the runner:
+Milestone 3 runner implementation:
 
-- `tests/support/launchers/android.py` rejects `transport_environment`.
-- `peer_apps` and `three_peer_apps` in `tests/conftest.py` reject Android and
-  construct only iOS launchers.
-- `scripts/test-android.sh` selects a local-content subset rather than the full
-  suite and prepares only one device.
+- `tests/support/launchers/android.py` accepts relay/timing configuration, routes
+  the loopback relay through per-device adb reverse rules and preserves configuration
+  across process restarts. Cleanup removes only owned forward/reverse rules.
+- `peer_apps` and `three_peer_apps` select native launchers for either platform.
+  Optional `--peer-platform`/`--third-platform` select mixed Android/iOS peers
+  for interoperability scenarios. Android uses explicit distinct `--android-device`, `--android-peer-device` and
+  `--android-third-device` serials, with per-app logs and isolated namespaces.
+- `scripts/test-android.sh` prepares three devices, starts missing emulators,
+  installs the Debug APK on each and selects the full shared suite.
 
-Add Android device selection for two- and three-app fixtures, relay reachability
-from each device (for example adb reverse forwarding), relay/timing intent extras,
-cleanup and per-app logs. Extend the Android script to prepare all required
-devices and run the full suite. Keep assertions and the shared HTTP client free
+Android device selection, relay reachability, relay/timing intent extras, cleanup
+and per-app logs are implemented. Keep assertions and the shared HTTP client free
 of Android-specific behavior branches. Relay-only tests in `test_relay.py` already
 exercise the Python relay without an app; they do not replace Android transport
 integration coverage.
@@ -133,7 +137,7 @@ single-app deletion scenarios.
 - [x] Implement authentication, exchange lifecycle and Swift-compatible packet encoding.
 - [x] Implement peer state, metadata and application refresh after received changes.
 - [ ] Build/run foundation unit tests when requested and verify Android/iOS interoperability
-  once the socket transport is available.
+  using the milestone 3 socket transport.
 
 Foundation JVM unit coverage is listed in [the Android guide](../android/README.md#sync-foundation-unit-coverage).
 It exercises production logic using test repositories/transport; it does not establish
@@ -145,10 +149,24 @@ the same graph rules as iOS.
 
 ### 3. Multi-device testing
 
-- [ ] Implement Debug socket transport and relay/timing configuration.
-- [ ] Implement peer controls, bundle import/export and sync-event diagnostics.
-- [ ] Enable Android two-/three-device fixtures and relay connectivity.
-- [ ] Extend the Android runner to select the full suite.
+- [x] Implement Debug socket transport and relay/timing configuration.
+- [x] Implement peer controls, bundle import/export and sync-event diagnostics.
+- [x] Enable Android two-/three-device fixtures and relay connectivity.
+- [x] Extend the Android runner to select the full suite.
+
+Debug JVM coverage in `SocketTestTransportTest` covers fragmented frames,
+ordered opaque payloads and relay acknowledgements, stale approvals/payloads after
+link replacement, stopped submissions/callbacks, fatal relay teardown and invalid
+frame lengths (zero, oversized and unsigned overflow). Added shared HTTP contract
+coverage checks profile prerequisites for all peer/bundle actions, malformed peer/
+bundle requests preserving feed/storage/inventory, missing peers/approvals,
+empty manual sync and event access before profile creation. Launcher-selection
+coverage checks Android pairs/triples, iOS triples, mixed pairs/triples and
+missing/duplicate/implicit device rejection. These tests are added,
+not executed. Shell syntax, Python parsing and whitespace checks passed; these
+are static checks, not application validation.
+
+- [ ] Build and execute the full Android suite and verify Android/iOS wire interoperability when requested.
 
 Acceptance coverage: bilateral sync, declined approval, departure during approval,
 disconnect/reconnect, synchronized deletion, stale/tampered bundles and onward

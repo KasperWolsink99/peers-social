@@ -17,7 +17,13 @@ from support.relay import PeerRelay
 def pytest_addoption(parser):
     group = parser.getgroup("peers")
     group.addoption("--platform", choices=["ios", "android"], default="ios")
+    group.addoption("--peer-platform", choices=["ios", "android"],
+                    help="Second app platform (default: --platform); enables interoperability scenarios")
+    group.addoption("--third-platform", choices=["ios", "android"],
+                    help="Third app platform (default: --platform)")
     group.addoption("--android-device", help="Online adb serial (default: sole online device)")
+    group.addoption("--android-peer-device", help="Second online adb serial for sync scenarios")
+    group.addoption("--android-third-device", help="Third online adb serial for onward propagation")
     group.addoption("--ios-device", default="booted", help="Booted simulator UDID (default: sole booted simulator)")
     group.addoption("--ios-peer-device", help="Second booted simulator with the Debug app installed; enables sync scenarios")
     group.addoption("--ios-third-device", help="Third booted simulator for onward-propagation scenarios")
@@ -128,20 +134,24 @@ def sync_timing(request):
     return getattr(request, "param", {})
 
 
-@pytest.fixture
-def peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
-    if pytestconfig.getoption("--platform") != "ios":
-        raise pytest.UsageError("Android multi-device test support is not implemented; select local scenarios with scripts/test-android.sh")
-    second_device = pytestconfig.getoption("--ios-peer-device")
-    if not second_device:
-        raise pytest.UsageError("Pass --ios-device and --ios-peer-device for two-app sync scenarios")
+def peer_launchers(pytestconfig, count):
     if hasattr(pytestconfig, "workerinput"):
-        raise pytest.UsageError("Run simulator scenarios serially")
-    first_device = pytestconfig.getoption("--ios-device")
-    if first_device == "booted" or first_device == second_device:
-        raise pytest.UsageError("Select two distinct booted simulator UDIDs")
-    bundle_id = pytestconfig.getoption("--bundle-id")
-    launchers = [IOSLauncher(device, bundle_id) for device in (first_device, second_device)]
+        raise pytest.UsageError("Run application scenarios serially")
+    platform = pytestconfig.getoption("--platform")
+    platforms = [platform, pytestconfig.getoption("--peer-platform") or platform,
+                 pytestconfig.getoption("--third-platform") or platform][:count]
+    options = [f"--{kind}-{suffix}" for kind, suffix in
+               zip(platforms, ("device", "peer-device", "third-device"))]
+    devices = [pytestconfig.getoption(option) for option in options]
+    if not all(devices) or "booted" in devices or len(set(zip(platforms, devices))) != count:
+        raise pytest.UsageError(f"Select {count} distinct online devices with {' '.join(options)}")
+    return [(AndroidLauncher if kind == "android" else IOSLauncher)(device, pytestconfig.getoption("--bundle-id"))
+            for kind, device in zip(platforms, devices)]
+
+
+@contextmanager
+def running_peers(pytestconfig, tmp_path, request, seen_runs, sync_timing, count):
+    launchers = peer_launchers(pytestconfig, count)
     request.node.peers_log_directory = tmp_path
     with ExitStack() as stack:
         relay = stack.enter_context(PeerRelay())
@@ -149,34 +159,22 @@ def peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
             launcher, pytestconfig, tmp_path / endpoint, seen_runs, {**relay.environment(endpoint), **{
                 "PEERS_TEST_SYNC_" + key.upper(): str(value) for key, value in sync_timing.items()
             }}
-        )) for launcher, endpoint in zip(launchers, ("alice", "bob"))]
-        yield clients[0], clients[1], relay
+        )) for launcher, endpoint in zip(launchers, ("alice", "bob", "charlie"))]
+        yield (*clients, relay)
+
+
+@pytest.fixture
+def peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
+    with running_peers(pytestconfig, tmp_path, request, seen_runs, sync_timing, 2) as peers:
+        yield peers
 
 
 @pytest.fixture
 def three_peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
-    if pytestconfig.getoption("--platform") != "ios":
-        raise pytest.UsageError("Android multi-device test support is not implemented; select local scenarios with scripts/test-android.sh")
     if pytestconfig.getoption("--skip-onward-propagation"):
         pytest.skip("Onward-propagation scenarios explicitly disabled")
-    devices = [pytestconfig.getoption(name) for name in
-               ("--ios-device", "--ios-peer-device", "--ios-third-device")]
-    if not all(devices):
-        raise pytest.UsageError("Pass three simulator UDIDs or explicitly use --skip-onward-propagation")
-    if "booted" in devices or len(set(devices)) != 3:
-        raise pytest.UsageError("Select three distinct booted simulator UDIDs")
-    if hasattr(pytestconfig, "workerinput"):
-        raise pytest.UsageError("Run simulator scenarios serially")
-    request.node.peers_log_directory = tmp_path
-    with ExitStack() as stack:
-        relay = stack.enter_context(PeerRelay())
-        clients = [stack.enter_context(running_app(
-            IOSLauncher(device, pytestconfig.getoption("--bundle-id")), pytestconfig,
-            tmp_path / endpoint, seen_runs, {**relay.environment(endpoint), **{
-                "PEERS_TEST_SYNC_" + key.upper(): str(value) for key, value in sync_timing.items()
-            }}
-        )) for device, endpoint in zip(devices, ("alice", "bob", "charlie"))]
-        yield *clients, relay
+    with running_peers(pytestconfig, tmp_path, request, seen_runs, sync_timing, 3) as peers:
+        yield peers
 
 
 @pytest.fixture

@@ -45,7 +45,7 @@ class SyncEngine(
     private var maximumWaitTimer: ScheduledTask? = null
     private val changedEndpoints = mutableSetOf<String>()
 
-    init { transport.delegate = this }
+    init { transport.bindCallbackMonitor(lock); transport.delegate = this }
 
     private class Session(var expectedProfileId: String?) {
         var localChallenge: ByteArray? = null

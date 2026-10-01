@@ -95,7 +95,20 @@ class PeersApplication(
     val peerState: StateFlow<PeerState> = syncEngine.state
     val currentProfile: Profile? get() = (profileState.value as? ProfileState.Ready)?.profile
 
-    init { retryStartup() }
+    private val syncEvents = ArrayDeque<Map<String, Any>>()
+    private var syncEventSequence = 0L
+    private fun recordSyncEvent(endpoint: String, kind: String, detail: Pair<String, Any>) {
+        syncEvents.addLast(mapOf("sequence" to ++syncEventSequence, "endpointId" to endpoint,
+            "kind" to kind, "timestamp" to System.nanoTime() / 1_000_000_000.0, detail))
+        if (syncEvents.size > 1000) syncEvents.removeFirst()
+    }
+    @Synchronized
+    fun syncEventSnapshot(): List<Map<String, Any>> = syncEvents.toList()
+    init {
+        syncEngine.didStartSync = { endpoint, reason -> recordSyncEvent(endpoint, "started", "reason" to reason.value) }
+        syncEngine.didCompleteSync = { endpoint, succeeded -> recordSyncEvent(endpoint, "completed", "succeeded" to succeeded) }
+        retryStartup()
+    }
 
     @Synchronized
     fun retryStartup() {

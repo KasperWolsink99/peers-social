@@ -5,12 +5,13 @@ set -Eeuo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: ./scripts/test-android.sh [--device ADB_SERIAL] [--accept-sdk-licenses] [pytest options]
+Usage: ./scripts/test-android.sh [--device ADB_SERIAL] [--peer-device ADB_SERIAL] [--third-device ADB_SERIAL] [--accept-sdk-licenses] [pytest options]
 
 Prepares Python and Android SDK packages, selects a running emulator or creates
-and boots peers_api35, builds/installs the Debug APK, and runs local content scenarios.
-Shuts down only the emulator it started. --device selects an already-online
-emulator or phone instead. Run serially; do not interact with Peers during tests.
+and boots three peers_api35 emulators as needed, installs the Debug APK on each,
+and runs the full shared suite.
+Shuts down only emulators it started. Device options select already-online
+emulators or phones instead. Run serially; do not interact with Peers during tests.
 
 Requires Python 3.11+, JDK 17 (jenv supported), and Android SDK command-line tools.
 On macOS: brew install --cask android-commandlinetools
@@ -20,6 +21,8 @@ HELP
 }
 
 requested_device=""
+requested_peer_device=""
+requested_third_device=""
 accept_licenses=0
 pytest_args=()
 while (($#)); do
@@ -30,6 +33,13 @@ while (($#)); do
                 printf 'ERROR: --device requires an ADB serial.\n' >&2; exit 2
             fi
             requested_device="$2"; shift 2 ;;
+        --peer-device|--third-device)
+            option="$1"
+            if (($# < 2)) || [[ -z "$2" ]]; then
+                printf 'ERROR: %s requires an ADB serial.\n' "$option" >&2; exit 2
+            fi
+            if [[ "$option" == --peer-device ]]; then requested_peer_device="$2"; else requested_third_device="$2"; fi
+            shift 2 ;;
         --accept-sdk-licenses) accept_licenses=1; shift ;;
         --) shift; pytest_args+=("$@"); break ;;
         *) pytest_args+=("$1"); shift ;;
@@ -40,7 +50,8 @@ cd "$project_root"
 step="prerequisite checks"
 logs=""
 active_pid=""
-emulator_pid=""
+emulator_pids=()
+devices=()
 device=""
 started_at=$SECONDS
 progress() { printf '\n[%s] %s\n' "$(date '+%H:%M:%S')" "$*"; }
@@ -53,11 +64,11 @@ cleanup() {
         kill -TERM "$active_pid" 2>/dev/null
         wait "$active_pid" 2>/dev/null
     fi
-    if [[ -n "$emulator_pid" ]]; then
-        progress 'Stopping the emulator started by this script...'
+    for emulator_pid in ${emulator_pids[@]+"${emulator_pids[@]}"}; do
+        progress 'Stopping an emulator started by this script...'
         kill -TERM "$emulator_pid" 2>/dev/null
         wait "$emulator_pid" 2>/dev/null
-    fi
+    done
     if [[ "$result" == 0 ]]; then
         progress "Done. Tests passed. Total time: $((SECONDS - started_at)) seconds."
     else
@@ -150,7 +161,7 @@ packages=()
 [[ -d "$sdk/platform-tools" ]] || packages+=(platform-tools)
 [[ -d "$sdk/platforms/android-35" ]] || packages+=('platforms;android-35')
 [[ -d "$sdk/build-tools/35.0.0" ]] || packages+=('build-tools;35.0.0')
-if [[ -z "$requested_device" ]]; then
+if [[ -z "$requested_device" || -z "$requested_peer_device" || -z "$requested_third_device" ]]; then
     case "$(uname -m)" in
         arm64|aarch64) abi=arm64-v8a ;;
         x86_64) abi=x86_64 ;;
@@ -168,23 +179,42 @@ fi
 command -v adb >/dev/null || fail 'SDK platform-tools installation is incomplete.'
 
 step="device setup"
-progress '[3/6] Selecting and preparing the Android device...'
+progress '[3/6] Selecting and preparing three Android devices...'
 run_logged 'ADB startup' "$logs/adb.log" adb start-server
 adb devices > "$logs/devices.txt"
-if [[ -n "$requested_device" ]]; then
-    device="$requested_device"
-    [[ "$(adb -s "$device" get-state 2>/dev/null || true)" == device ]] || fail "Device $device is not online. Check adb devices, or omit --device to start an emulator automatically."
-else
-    device="$(awk '$1 ~ /^emulator-/ && $2 == "device" {print $1; exit}' "$logs/devices.txt")"
+requested_devices=("$requested_device" "$requested_peer_device" "$requested_third_device")
+# Reserve all explicit choices before selecting automatic devices.
+for requested in "${requested_devices[@]}"; do
+    [[ -z "$requested" ]] && continue
+    [[ "$(adb -s "$requested" get-state 2>/dev/null || true)" == device ]] || fail "Device $requested is not online."
+    for selected in ${devices[@]+"${devices[@]}"}; do
+        [[ "$selected" != "$requested" ]] || fail 'Select three distinct devices.'
+    done
+    devices+=("$requested")
+done
+devices=()
+index=0
+for requested in "${requested_devices[@]}"; do
+    index=$((index + 1))
+    emulator_pid=""
+    device="$requested"
     if [[ -z "$device" ]]; then
-        [[ -x "$sdk/emulator/emulator" && -d "$sdk/system-images/android-35/google_apis/$abi" ]] || fail 'Emulator packages were not installed. Rerun with --accept-sdk-licenses.'
-        avd=peers_api35
-        "$sdk/emulator/emulator" -list-avds > "$logs/avds.txt"
-        if ! grep -Fxq "$avd" "$logs/avds.txt"; then
-            printf 'no\n' > "$logs/avd-answer.txt"
-            run_logged 'Virtual device creation' "$logs/avd-create.log" env JAVA_HOME="$sdk_java_home" avdmanager create avd --name "$avd" --package "$image" < "$logs/avd-answer.txt"
-        fi
-        # Find an unused emulator console/ADB port pair (run this script serially).
+        while read -r candidate state rest; do
+            [[ "$candidate" == emulator-* && "$state" == device ]] || continue
+            available=1
+            for reserved in "${requested_devices[@]}" ${devices[@]+"${devices[@]}"}; do
+                if [[ "$candidate" == "$reserved" ]]; then available=0; fi
+            done
+            if [[ "$available" == 1 ]]; then device="$candidate"; break; fi
+        done < "$logs/devices.txt"
+        if [[ -z "$device" ]]; then
+            [[ -x "$sdk/emulator/emulator" && -d "$sdk/system-images/android-35/google_apis/$abi" ]] || fail 'Emulator packages were not installed. Rerun with --accept-sdk-licenses.'
+            avd="peers_api35_$index"
+            "$sdk/emulator/emulator" -list-avds > "$logs/avds.txt"
+            if ! grep -Fxq "$avd" "$logs/avds.txt"; then
+                printf 'no\n' > "$logs/avd-answer.txt"
+                run_logged 'Virtual device creation' "$logs/avd-create-$index.log" env JAVA_HOME="$sdk_java_home" avdmanager create avd --name "$avd" --package "$image" < "$logs/avd-answer.txt"
+            fi
         port="$(python3 - <<'PORTS'
 import socket
 for port in range(5554, 5683, 2):
@@ -203,28 +233,28 @@ else:
     raise SystemExit('No available emulator port pair.')
 PORTS
 )"
-        device="emulator-$port"
-        "$sdk/emulator/emulator" -avd "$avd" -port "$port" -no-window -no-boot-anim > "$logs/emulator.log" 2>&1 &
-        emulator_pid=$!
+            device="emulator-$port"
+            "$sdk/emulator/emulator" -avd "$avd" -port "$port" -no-window -no-boot-anim > "$logs/emulator-$index.log" 2>&1 &
+            emulator_pid=$!
+            emulator_pids+=("$emulator_pid")
+        fi
     fi
-fi
-printf '  Using %s.\n' "$device"
-deadline=$((SECONDS + 300))
-next_update=$((SECONDS + 15))
-while [[ "$(adb -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" != 1 ]]; do
-    if [[ -n "$emulator_pid" ]] && ! kill -0 "$emulator_pid" 2>/dev/null; then
-        tail -n 60 "$logs/emulator.log" >&2
-        fail 'Emulator exited before Android finished booting.'
-    fi
-    if ((SECONDS >= deadline)); then
-        [[ ! -f "$logs/emulator.log" ]] || tail -n 60 "$logs/emulator.log" >&2
-        fail "Timed out waiting for $device to boot."
-    fi
-    if ((SECONDS >= next_update)); then
-        printf '  Waiting for Android to finish booting...\n'
-        next_update=$((SECONDS + 15))
-    fi
-    sleep 2
+    devices+=("$device")
+    printf '  Using %s.\n' "$device"
+    deadline=$((SECONDS + 300))
+    next_update=$((SECONDS + 15))
+    while [[ "$(adb -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" != 1 ]]; do
+        if [[ -n "$emulator_pid" ]] && ! kill -0 "$emulator_pid" 2>/dev/null; then
+            tail -n 60 "$logs/emulator-$index.log" >&2
+            fail 'Emulator exited before Android finished booting.'
+        fi
+        ((SECONDS < deadline)) || fail "Timed out waiting for $device to boot."
+        if ((SECONDS >= next_update)); then
+            printf '  Waiting for %s to finish booting...\n' "$device"
+            next_update=$((SECONDS + 15))
+        fi
+        sleep 2
+    done
 done
 
 step="Python setup"
@@ -238,14 +268,13 @@ run_logged 'Python dependencies' "$logs/dependencies.log" "$python" -m pip insta
 step="Debug build and installation"
 progress '[5/6] Building and installing the Android Debug APK...'
 run_logged 'Debug build' "$logs/build.log" ./android/gradlew -p android :app:assembleDebug
-run_logged 'APK installation' "$logs/install.log" adb -s "$device" install -r android/app/build/outputs/apk/debug/app-debug.apk
+for device in "${devices[@]}"; do
+    run_logged "APK installation on $device" "$logs/install-$device.log" adb -s "$device" install -r android/app/build/outputs/apk/debug/app-debug.apk
+done
 
-step="local application tests"
-progress '[6/6] Running shared profile and local content scenarios...'
-"$python" -u -m pytest -c tests/pyproject.toml \
-    tests/test_profiles.py tests/test_profile_persistence.py tests/test_content_persistence.py \
-    tests/test_posts.py tests/test_http_contract.py tests/test_local_content.py \
-    tests/test_deletions.py::test_author_deletes_post_and_all_associated_content \
-    tests/test_deletions.py::test_author_deletes_only_the_selected_comment \
+step="shared application tests"
+progress '[6/6] Running the full shared suite on three Android devices...'
+"$python" -u -m pytest -c tests/pyproject.toml tests \
     -v --tb=short ${pytest_args[@]+"${pytest_args[@]}"} \
-    --platform android --android-device "$device" 2>&1 | tee "$logs/pytest.log"
+    --platform android --android-device "${devices[0]}" \
+    --android-peer-device "${devices[1]}" --android-third-device "${devices[2]}" 2>&1 | tee "$logs/pytest.log"

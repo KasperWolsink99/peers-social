@@ -31,10 +31,13 @@ This API is runner-only and is not exposed to apps on the wire. Relay shutdown
 closes all app connections. Fixtures stop apps and the relay even after failures.
 The launcher replaces inherited relay environment settings for each launch.
 
-A future Android peer launcher must route its emulator to this host listener and
-map its HTTP listener to the runner (for example using adb forwarding/reverse
-forwarding). The Android HTTP launcher and sync engine exist, but relay configuration,
-socket transport and multi-device fixtures are still pending.
+The Android launcher routes the loopback relay through an owned `adb reverse`
+rule on each device and forwards each HTTP listener to a distinct host port.
+Relay settings and timing overrides use string activity intent extras in explicit
+Debug test mode; the HTTP port uses an integer extra and test mode a boolean.
+Two-/three-device Android fixtures require distinct explicit adb serials.
+Optional `--peer-platform`/`--third-platform` overrides allow mixed Android/iOS
+scenarios with the corresponding explicit device options and installed Debug apps.
 The framing and event contract below are platform independent; actual sync bytes
 must also match the production sync protocol across platforms.
 

@@ -1,13 +1,15 @@
-# Peers for Android: sync foundations milestone
+# Peers for Android: multi-device testing milestone
 
 Native Kotlin application with a minimal foreground activity. The application
 layer implements profiles, posts/feed, comments, likes, signed deletion, connection
 graphs, visibility, inventory/bundle reconciliation and the protocol-9 sync engine.
-Feature UI, socket test transport/multi-device fixtures and Google Nearby remain
-unimplemented. Normal and Debug launches still use disabled transport.
+Debug socket transport, peer controls, signed bundle diagnostics, timing overrides
+and multi-device fixtures are implemented. Feature UI and Google Nearby remain
+unimplemented. Normal launches use disabled transport; isolated Debug tests can
+select socket transport. Build/device and Android/iOS validation are pending.
 See the [Android application completion plan](../docs/android-application-plan.md)
 for remaining iOS parity work, shared-suite coverage, and implementation milestones.
-The shared Python local scenarios exercise the production application layer
+The shared Python scenarios exercise the production application layer
 through a debug-only HTTP adapter. Passing them still requires build/device validation.
 
 ## Structure
@@ -63,7 +65,7 @@ has been reviewed against the iOS source but is not yet device-validated.
 
 The engine includes debounce/maximum-wait/fallback hooks, immediate manual/reconnect
 sync, busy-exchange follow-ups and inventory-based onward forwarding. Shared Python
-scheduler verification and Debug timing/event adapters remain later milestones.
+scheduler verification remains pending; Debug timing/event adapters are implemented.
 
 Profile creation trims whitespace, defaults bio to empty and visibility to 1,
 accepts visibility 1/2/3, and preserves the HTTP duplicate-profile/error contract.
@@ -93,21 +95,22 @@ From the repository root:
 ./scripts/test-android.sh
 # First use, if SDK licenses have not been accepted:
 ./scripts/test-android.sh --accept-sdk-licenses
-# Choose an already-online emulator or physical phone:
-./scripts/test-android.sh --device emulator-5554
+# Choose three already-online emulators or physical phones:
+./scripts/test-android.sh --device emulator-5554 --peer-device emulator-5556 --third-device emulator-5558
 ```
 
 The script discovers the SDK from `android/local.properties`, `ANDROID_HOME`,
 `ANDROID_SDK_ROOT`, or standard Android Studio/Homebrew locations. It installs
 missing Android 35 SDK packages and the appropriate ARM64/x86_64 emulator image,
-prepares Python, and selects an online emulator. If none is running, it creates
-and boots `peers_api35` without a window and waits for Android to finish booting.
-It builds/installs the Debug APK, then runs shared profiles, posts, HTTP error
-contracts, local interactions, the two single-app deletion scenarios and profile/
-content restart scenarios. Additional arguments go to pytest.
+prepares Python, and selects three distinct online emulators. Missing devices are
+created as `peers_api35_1`, `peers_api35_2`, or `peers_api35_3` and booted without
+windows. Explicit device options can select physical phones. The script builds
+once, installs on all three devices and runs the full shared suite, including
+peer exchange, deletion propagation, replay/tampering, scheduling and restart
+scenarios. Additional arguments go to pytest.
 
 The selected Peers installation is replaced; production data is preserved. Do not
-interact with the app during the suite. Only an emulator started by the script is
+interact with the app during the suite. Only emulators started by the script are
 stopped on completion, failure, or interruption. Existing devices remain running.
 Run serially. Stages and 15-second heartbeats report progress; failures show log
 tails, with full logs under `build/test-logs/android.*`.
@@ -130,9 +133,27 @@ tests/.venv/bin/python -m pytest -c tests/pyproject.toml \
 ```
 
 Pytest requires an installed debuggable APK and never builds, installs, or boots
-anything. With one online device, `--android-device` can be omitted. Select local
-scenarios explicitly; the full suite includes peer features Android does not yet
-implement. Android peer fixtures report unsupported scope rather than launching iOS.
+anything. With one online device, `--android-device` can be omitted for local
+scenarios. The full suite requires three distinct explicit serials:
+
+```sh
+tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests --platform android \
+  --android-device emulator-5554 --android-peer-device emulator-5556 \
+  --android-third-device emulator-5558
+```
+
+For Android/iOS interoperability, use already-installed Debug apps and an
+explicit simulator UDID. The same shared assertions and relay carry production
+packets across platforms:
+
+```sh
+tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests/test_peer_sync.py \
+  --platform android --android-device emulator-5554 \
+  --peer-platform ios --ios-peer-device SIMULATOR_UDID
+```
+
+`--third-platform` similarly chooses the third app's platform; supply the matching
+`--android-third-device` or `--ios-third-device`. Interoperability is not yet validated.
 
 ## Test lifecycle and contract
 
@@ -143,18 +164,23 @@ loopback port 8765. It passes these activity extras:
 - `PEERS_TEST_MODE` (boolean): explicitly enable the debug adapter.
 - `PEERS_TEST_HTTP_PORT` (integer): device listener port.
 - `PEERS_TEST_NAMESPACE` (string): generated canonical UUID, never a filesystem path.
+- Relay host/port/token/endpoint and sync timing (strings), as defined in the
+  [relay contract](../docs/test-socket-transport.md). Partial relay configuration
+  and nonpositive/nonfinite timing fail startup.
 
 Each ordinary launch gets a fresh storage namespace under `no_backup/PeersHTTPTests`.
 Each process gets a fresh health `runID`. The restart fixture retains its namespace
 while force-stopping/relaunching the process, checking SQLite and identity reload.
-Cleanup removes only that test namespace and forwarding rule; it never clears the
+Cleanup removes only that test namespace and owned forward/reverse rules; it never clears the
 package's production data. Interrupted processes may leave isolated test files.
 Runs must be serial for a given device.
 
 Implemented HTTP endpoints: `/health`, `/profile`, `/posts`, `/feed`, `/comments`,
 `/likes/toggle`, `/posts/delete`, `/comments/delete`, `/test/storage`, and
-`/test/images`, as defined in [the shared HTTP contract](../docs/test-http-api.md). Networking is
-always reported as `disabled`. JSON types, UTF-8, visibility and base64 are checked
+`/test/images`, `/peers`, `/peers/connect`, `/peers/respond`, `/sync`,
+`/test/sync/inventory`, `/test/sync/export`, `/test/sync/import` and
+`/test/sync/events`, as defined in [the shared HTTP contract](../docs/test-http-api.md). Health reports
+`socket` or `disabled` according to the selected transport. JSON types, UTF-8, visibility and base64 are checked
 before mutations. The server binds only to device loopback, bounds headers to
 16 KiB and bodies to 12 MiB, and closes each connection after its response.
 Release source sets contain neither this adapter nor test-intent handling.
@@ -172,8 +198,14 @@ after restart. Both skip on iOS because that launcher currently always creates f
 JVM unit tests under `app/src/test/` exercise the production Kotlin application,
 signing, graph, codec and sync engine with in-memory repositories and a queued
 packet transport. They complement the shared Python real-storage/device scenarios;
-the Android runner still selects only local HTTP scenarios. These unit tests were
+the Android runner selects the full shared Python suite. These unit tests were
 added without running builds/tests; validation is pending.
+
+Debug-only JVM coverage in `app/src/testDebug/` adds `SocketTestTransportTest`:
+fragmented registration/discovery, ordered opaque sends with relay acknowledgements,
+stale approval/payload isolation across replacement links, and stop failing pending
+submissions while invalidating approval callbacks, fatal relay teardown and invalid
+frame lengths (zero/oversized/unsigned overflow). It has not been run.
 
 - `SigningAndGraphTest`: signed approval fields, challenge/both-identity proof
   binding, photo revision/hash binding, bilateral graph validation, shortest

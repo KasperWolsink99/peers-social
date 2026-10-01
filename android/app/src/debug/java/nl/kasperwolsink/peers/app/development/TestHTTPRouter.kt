@@ -1,5 +1,6 @@
 package nl.kasperwolsink.peers.app.development
 
+import nl.kasperwolsink.peers.application.sync.*
 import android.util.Log
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonElement
@@ -26,7 +27,7 @@ internal class HTTPFailure(val status: Int, val code: String, override val messa
 internal data class HTTPRequest(val method: String, val path: String, val headers: Map<String, String>, val body: ByteArray)
 internal data class HTTPResponse(val status: Int, val body: Any, val headers: Map<String, String> = emptyMap())
 
-internal class TestHTTPRouter(private val application: PeersApplication, private val runID: String) {
+internal class TestHTTPRouter(private val application: PeersApplication, private val runID: String, private val peerTransport: String = "disabled") {
     private val gson = GsonBuilder().setStrictness(Strictness.STRICT).create()
     fun encode(response: HTTPResponse): ByteArray = gson.toJson(response.body).toByteArray(Charsets.UTF_8)
     fun failure(error: HTTPFailure) = HTTPResponse(error.status,
@@ -36,8 +37,8 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
         val methods = when (request.path) {
             "/health" -> listOf("GET")
             "/profile" -> listOf("GET", "POST")
-            "/feed", "/test/storage" -> listOf("GET")
-            "/posts", "/posts/delete", "/comments", "/comments/delete", "/likes/toggle", "/test/images" -> listOf("POST")
+            "/feed", "/test/storage", "/peers", "/test/sync/inventory", "/test/sync/events" -> listOf("GET")
+            "/peers/connect", "/peers/respond", "/sync", "/test/sync/export", "/test/sync/import", "/posts", "/posts/delete", "/comments", "/comments/delete", "/likes/toggle", "/test/images" -> listOf("POST")
             else -> throw HTTPFailure(404, "not_found", "No endpoint exists at this path.")
         }
         if (request.method !in methods) {
@@ -45,6 +46,7 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
                 .copy(headers = mapOf("Allow" to methods.joinToString(", ")))
         } else when {
             request.path == "/health" -> health()
+            request.path == "/test/sync/events" -> HTTPResponse(200, application.syncEventSnapshot())
             request.path == "/profile" && request.method == "GET" -> {
                 requireAvailable()
                 val profile = application.currentProfile
@@ -78,7 +80,7 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
             is ProfileState.Failed -> "failed"
         }
         val body = mutableMapOf<String, Any>("apiVersion" to 1, "runID" to runID, "ready" to ready,
-            "profileState" to name, "peerTransport" to "disabled")
+            "profileState" to name, "peerTransport" to peerTransport)
         val error = when (state) {
             is ProfileState.NeedsProfile -> state.error
             is ProfileState.Failed -> state.error
@@ -126,6 +128,60 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
         if (application.currentProfile == null) throw HTTPFailure(409, "profile_required", "Create a profile first.")
         return try {
             when (request.path) {
+                "/peers" -> {
+                    val state = application.peerState.value
+                    val body = mutableMapOf<String, Any>("peers" to state.peers.map { peer ->
+                        mutableMapOf<String, Any>("endpointId" to peer.endpointId, "profileId" to peer.profileId,
+                            "username" to peer.username, "status" to peer.status.value).apply {
+                            peer.error?.let { put("error", it) }
+                            application.lastSyncDate(peer.profileId)?.let { put("lastSyncAt", it) }
+                        }
+                    })
+                    state.incomingRequest?.let { body["incomingRequest"] = it }
+                    state.error?.let { body["error"] = it }
+                    HTTPResponse(200, body)
+                }
+                "/peers/connect" -> {
+                    val endpoint = decode(request) { it.string("endpointId", true)!! }
+                    synchronized(application) {
+                        val peer = application.peerState.value.peers.firstOrNull { it.endpointId == endpoint }
+                            ?: throw HTTPFailure(404, "peer_not_found", "Peer not found.")
+                        if (peer.status in listOf(PeerStatus.REQUESTING, PeerStatus.AUTHENTICATING, PeerStatus.SYNCING))
+                            throw HTTPFailure(409, "peer_busy", "Peer is busy.")
+                        application.requestNearbyConnection(endpoint)
+                    }
+                    HTTPResponse(202, mapOf("accepted" to true))
+                }
+                "/peers/respond" -> {
+                    val (endpoint, accept) = decode(request) {
+                        val value = it.get("accept")
+                        require(value != null && value.isJsonPrimitive && value.asJsonPrimitive.isBoolean)
+                        it.string("endpointId", true)!! to value.asBoolean
+                    }
+                    synchronized(application) {
+                        if (application.peerState.value.incomingRequest?.endpointId != endpoint)
+                            throw HTTPFailure(409, "request_not_found", "No matching request.")
+                        application.respondToNearbyRequest(accept)
+                    }
+                    HTTPResponse(202, mapOf("accepted" to true))
+                }
+                "/sync" -> {
+                    decode(request) { Unit }; application.requestSync()
+                    HTTPResponse(202, mapOf("accepted" to true))
+                }
+                "/test/sync/inventory" -> HTTPResponse(200, SyncCodec.encodeInventory(application.syncInventory()))
+                "/test/sync/export" -> {
+                    val (recipient, inventory) = decode(request) {
+                        it.string("recipientId", true)!! to (it.get("inventory")?.takeUnless { it.isJsonNull }
+                            ?.let(SyncCodec::decodeInventory) ?: SyncInventory())
+                    }
+                    HTTPResponse(200, SyncCodec.encodeBundle(application.exportSyncBundle(recipient, inventory)))
+                }
+                "/test/sync/import" -> {
+                    val bundle = decode(request) { SyncCodec.decodeBundle(it) }
+                    if (!application.importSyncBundle(bundle)) throw HTTPFailure(500, "sync_failed", "Could not apply bundle.")
+                    HTTPResponse(200, mapOf("applied" to true))
+                }
                 "/feed" -> {
                     application.reloadContent()
                     val state = application.contentState.value

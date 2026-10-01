@@ -2,14 +2,14 @@
 
 These pytest scenarios call the production application API through the test HTTP
 adapter. The assertions and HTTP client are platform-independent. Launchers support
-iOS simulators and Android local content through the same HTTP contract. Android
-implements profiles, posts, comments, likes and local deletion; select local
-scenarios explicitly rather than running the full suite. Sync foundations exist,
-but Android socket transport, peer HTTP adapters and multi-device fixtures remain pending.
+iOS simulators and Android application behavior through the same HTTP contract. Android
+implements local content and sync foundations, with Debug socket transport,
+peer HTTP adapters and two-/three-device fixtures.
+Android build/device validation remains pending.
 
-## Android local application scenarios
+## Android application scenarios
 
-See [Android setup and architecture](../android/README.md). Run the local scenarios
+See [Android setup and architecture](../android/README.md). Run the full shared suite
 with one command:
 
 ```sh
@@ -18,15 +18,15 @@ with one command:
 
 Requires Python 3.11+, JDK 17 (registered with jenv when using jenv), and Android
 SDK command-line tools. Android Studio is optional. The script discovers the SDK,
-installs missing Android 35 packages, prepares Python, reuses an online emulator
-or creates and boots `peers_api35`, builds/installs the APK, and runs profiles,
-posts, local interactions/deletions, HTTP contracts and restart scenarios.
-It shuts down only the emulator it started, including on failure or
+installs missing Android 35 packages, prepares Python, selects three distinct online emulators
+or creates and boots `peers_api35_1`/`_2`/`_3`, installs the APK on each, and runs
+the full suite, including peer sync, propagation and scheduling scenarios.
+It shuts down only emulators it started, including on failure or
 interruption. Automatic emulators run without a window.
 
 On first use, accept SDK licenses with `./scripts/test-android.sh --accept-sdk-licenses`
 or run `sdkmanager --licenses` yourself. To select an already-online emulator or
-phone, use `./scripts/test-android.sh --device emulator-5554`. Other arguments
+phones, use `./scripts/test-android.sh --device emulator-5554 --peer-device emulator-5556 --third-device emulator-5558`. Other arguments
 are forwarded to pytest. Run serially. Progress heartbeats and failure log tails
 match the iOS script; full logs are saved under `build/test-logs/android.*`.
 
@@ -38,20 +38,26 @@ tests/.venv/bin/python -m pytest -c tests/pyproject.toml \
   --platform android --android-device emulator-5554
 ```
 
-The launcher uses `adb` forwarding, isolated per-test storage, and logcat capture.
+For the full suite, supply `--android-peer-device` and `--android-third-device`
+as well. Optional `--peer-platform ios` or `--third-platform ios` selects a mixed
+platform scenario; supply the corresponding explicit `--ios-peer-device` or
+`--ios-third-device` simulator UDID. Every selected device must have the Debug app
+installed. Shared assertions remain unchanged.
+
+The launcher uses `adb` HTTP forwarding, relay reverse forwarding, isolated
+per-test storage, and logcat capture.
 `test_profile_survives_process_restart` additionally verifies profile and identity
 reload and duplicate rejection after a process restart. This scenario skips on iOS
 until its launcher supports retaining a test namespace. Existing profile assertions
 and `AppClient` are shared without platform branches.
 
-The script also selects `test_posts.py`, `test_http_contract.py`,
-`test_local_content.py`, `test_content_persistence.py`, and the two single-app
-deletion tests. Local interaction scenarios cover attribution/trimming, image
+The full suite also includes `test_posts.py`, `test_http_contract.py`,
+`test_local_content.py`, `test_content_persistence.py` and all deletion tests. Local interaction scenarios cover attribution/trimming, image
 hashes, increasing like sequences, empty-comment rejection, missing content and
 profile prerequisites. Content restart coverage checks images, comments, likes,
 tombstones and continuing signing/like sequences. Restart scenarios skip on iOS
 until its launcher supports preserving a namespace. Build/device validation of
-the Android local content implementation is pending.
+the Android implementation is pending.
 
 ## iOS one-command run
 

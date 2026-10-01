@@ -4,6 +4,8 @@ package nl.kasperwolsink.peers.application.sync
  * Implementations invalidate old callbacks on stop; the engine serializes callbacks with application actions.
  */
 interface PeerTransport {
+    /** Bind asynchronous callback invalidation to the engine/application action monitor. */
+    fun bindCallbackMonitor(monitor: Any) = Unit
     var delegate: PeerTransportDelegate?
     fun start(context: ByteArray)
     fun stop()
