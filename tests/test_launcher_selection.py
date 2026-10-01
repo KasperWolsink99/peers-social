@@ -31,3 +31,25 @@ def test_peer_launchers_reject_ambiguous_devices(first, second):
     options = {"--platform": "ios", "--ios-device": first, "--ios-peer-device": second}
     with pytest.raises(pytest.UsageError, match="distinct online devices"):
         conftest.peer_launchers(SimpleNamespace(getoption=options.get), 2)
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["full-suite", "interoperability-only"])
+def test_interoperability_selection_keeps_only_two_device_scenarios(enabled):
+    local = SimpleNamespace(fixturenames=["app"])
+    pair = SimpleNamespace(fixturenames=["peer_apps"])
+    indirect_pair = SimpleNamespace(fixturenames=["connected", "peer_apps"])
+    triple = SimpleNamespace(fixturenames=["three_peer_apps"])
+    combined = SimpleNamespace(fixturenames=["peer_apps", "three_peer_apps"])
+    unit = SimpleNamespace(fixturenames=["monkeypatch"])
+    original = [local, pair, indirect_pair, triple, combined, unit]
+    items = original.copy()
+    deselections = []
+    config = SimpleNamespace(
+        getoption=lambda option: enabled,
+        hook=SimpleNamespace(pytest_deselected=lambda items: deselections.extend(items)),
+    )
+
+    conftest.pytest_collection_modifyitems(config, items)
+
+    assert items == ([pair, indirect_pair] if enabled else original)
+    assert deselections == ([local, triple, combined, unit] if enabled else [])

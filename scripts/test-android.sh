@@ -161,7 +161,7 @@ packages=()
 [[ -d "$sdk/platform-tools" ]] || packages+=(platform-tools)
 [[ -d "$sdk/platforms/android-35" ]] || packages+=('platforms;android-35')
 [[ -d "$sdk/build-tools/35.0.0" ]] || packages+=('build-tools;35.0.0')
-if [[ -z "$requested_device" || -z "$requested_peer_device" || -z "$requested_third_device" ]]; then
+if [[ -z "$requested_device" ]] || { [[ "${PEERS_TEST_DEVICE_COUNT:-3}" != 1 ]] && [[ -z "$requested_peer_device" || -z "$requested_third_device" ]]; }; then
     case "$(uname -m)" in
         arm64|aarch64) abi=arm64-v8a ;;
         x86_64) abi=x86_64 ;;
@@ -179,10 +179,14 @@ fi
 command -v adb >/dev/null || fail 'SDK platform-tools installation is incomplete.'
 
 step="device setup"
-progress '[3/6] Selecting and preparing three Android devices...'
+progress "[3/6] Selecting and preparing ${PEERS_TEST_DEVICE_COUNT:-3} Android devices..."
 run_logged 'ADB startup' "$logs/adb.log" adb start-server
 adb devices > "$logs/devices.txt"
-requested_devices=("$requested_device" "$requested_peer_device" "$requested_third_device")
+# The interoperability runner prepares only the primary device.
+requested_devices=("$requested_device")
+if [[ "${PEERS_TEST_DEVICE_COUNT:-3}" != 1 ]]; then
+    requested_devices+=("$requested_peer_device" "$requested_third_device")
+fi
 # Reserve all explicit choices before selecting automatic devices.
 for requested in "${requested_devices[@]}"; do
     [[ -z "$requested" ]] && continue
@@ -272,6 +276,15 @@ run_logged 'Debug build' "$logs/build.log" ./android/gradlew -p android :app:ass
 for device in "${devices[@]}"; do
     run_logged "APK installation on $device" "$logs/install-$device.log" adb -s "$device" install -r android/app/build/outputs/apk/debug/app-debug.apk
 done
+
+if [[ -n "${PEERS_TEST_AFTER_SETUP:-}" ]]; then
+    step="interoperability tests"
+    "$PEERS_TEST_AFTER_SETUP" "$device" ${pytest_args[@]+"${pytest_args[@]}"} &
+    active_pid=$!
+    wait "$active_pid"
+    active_pid=""
+    exit 0
+fi
 
 step="shared application tests"
 progress '[6/6] Running the full shared suite on three Android devices...'

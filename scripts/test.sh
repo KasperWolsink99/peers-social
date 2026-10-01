@@ -4,10 +4,11 @@ set -Eeuo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: ./scripts/test.sh [--android] [--ios] [-- pytest options]
+Usage: ./scripts/test.sh [--android] [--ios] [--interoperability] [-- pytest options]
 
-Runs the full Android and iOS test suites concurrently by default.
-Use --android or --ios to run only that platform; specifying both runs both.
+Runs the full Android and iOS suites concurrently, then iOS–Android two-device
+communication tests by default. Use --android, --ios, or --interoperability to
+select suites; multiple flags run those suites.
 Additional arguments are forwarded to each selected platform script.
 Each platform uses its own Python environment and devices. Tests within each
 platform suite run serially. Requires the prerequisites of the selected scripts.
@@ -25,25 +26,29 @@ HELP
 
 run_android=0
 run_ios=0
+run_interoperability=0
 suite_args=()
 while (($#)); do
     case "$1" in
         --help|-h) usage; exit 0 ;;
         --android) run_android=1; shift ;;
         --ios) run_ios=1; shift ;;
+        --interoperability) run_interoperability=1; shift ;;
         --) shift; suite_args+=("$@"); break ;;
         *) suite_args+=("$1"); shift ;;
     esac
 done
-if [[ "$run_android" == 0 && "$run_ios" == 0 ]]; then
+if [[ "$run_android" == 0 && "$run_ios" == 0 && "$run_interoperability" == 0 ]]; then
     run_android=1
     run_ios=1
+    run_interoperability=1
 fi
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$project_root"
 android_pid=""
 ios_pid=""
+interoperability_pid=""
 
 # Include pytest and its output pipeline, as well as build and emulator processes.
 # Children are stopped first; the platform script then performs its own cleanup.
@@ -65,6 +70,10 @@ cleanup() {
     if [[ -n "$ios_pid" ]]; then
         stop_tree "$ios_pid"
         wait "$ios_pid" 2>/dev/null
+    fi
+    if [[ -n "$interoperability_pid" ]]; then
+        stop_tree "$interoperability_pid"
+        wait "$interoperability_pid" 2>/dev/null
     fi
     exit "$result"
 }
@@ -97,7 +106,18 @@ if [[ -n "$ios_pid" ]]; then
     ios_pid=""
 fi
 
-printf '\nPlatform results:\n'
+# Reuse devices only after the platform suites have finished and cleaned up.
+interoperability_result=0
+if [[ "$run_interoperability" == 1 ]]; then
+    printf 'Starting iOS–Android interoperability tests...\n'
+    "$project_root/scripts/test_interoperability.sh" ${suite_args[@]+"${suite_args[@]}"} &
+    interoperability_pid=$!
+    wait "$interoperability_pid" || interoperability_result=$?
+    interoperability_pid=""
+fi
+
+printf '\nSuite results:\n'
 if [[ "$run_android" == 1 ]]; then printf '  Android: exit %s\n' "$android_result"; fi
 if [[ "$run_ios" == 1 ]]; then printf '  iOS: exit %s\n' "$ios_result"; fi
-if [[ "$android_result" != 0 || "$ios_result" != 0 ]]; then exit 1; fi
+if [[ "$run_interoperability" == 1 ]]; then printf '  Interoperability: exit %s\n' "$interoperability_result"; fi
+if [[ "$android_result" != 0 || "$ios_result" != 0 || "$interoperability_result" != 0 ]]; then exit 1; fi

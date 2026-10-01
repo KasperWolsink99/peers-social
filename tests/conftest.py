@@ -16,6 +16,8 @@ from support.relay import PeerRelay
 
 def pytest_addoption(parser):
     group = parser.getgroup("peers")
+    group.addoption("--interoperability", action="store_true",
+                    help="Select only two-device communication scenarios")
     group.addoption("--platform", choices=["ios", "android"], default="ios")
     group.addoption("--peer-platform", choices=["ios", "android"],
                     help="Second app platform (default: --platform); enables interoperability scenarios")
@@ -31,6 +33,18 @@ def pytest_addoption(parser):
                     help="Explicitly skip scenarios requiring three simulators")
     group.addoption("--bundle-id", default="nl.kasperwolsink.peers")
     group.addoption("--startup-timeout", type=float, default=30, help="Seconds to wait for HTTP readiness")
+
+
+def pytest_collection_modifyitems(config, items):
+    if not config.getoption("--interoperability"):
+        return
+    selected, deselected = [], []
+    for item in items:
+        fixtures = item.fixturenames
+        target = selected if "peer_apps" in fixtures and "three_peer_apps" not in fixtures else deselected
+        target.append(item)
+    items[:] = selected
+    config.hook.pytest_deselected(items=deselected)
 
 
 @pytest.fixture(scope="session")

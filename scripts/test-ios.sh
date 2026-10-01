@@ -157,8 +157,9 @@ run_logged 'Dependency installation' "$logs/dependencies.log" \
     "$python" -m pip install --disable-pip-version-check -r tests/requirements.txt
 
 step="simulator setup"
-simulator_count=3
-[[ "$skip_onward_propagation" == 0 ]] || simulator_count=2
+# The interoperability runner keeps setup/cleanup here and supplies a callback.
+simulator_count="${PEERS_TEST_DEVICE_COUNT:-3}"
+if [[ "$skip_onward_propagation" == 1 && "$simulator_count" == 3 ]]; then simulator_count=2; fi
 progress "[3/7] Selecting and booting $simulator_count simulators..."
 run_logged 'Simulator discovery' "$logs/devices.json" xcrun simctl list devices available --json
 selection="$("$python" - "$logs/devices.json" "$requested_device" "$requested_peer_device" "$requested_third_device" "$simulator_count" <<'PY'
@@ -204,17 +205,20 @@ if [[ "$device_state" != Booted ]]; then
     booted_here=1
 fi
 run_logged 'Simulator readiness' "$logs/bootstatus.log" xcrun simctl bootstatus "$device" -b
-peer_device="$(printf '%s\n' "$selection" | sed -n '4p')"
-peer_state="$(printf '%s\n' "$selection" | sed -n '5p')"
-peer_name="$(printf '%s\n' "$selection" | sed -n '6p')"
-printf '  Using peer %s (%s).\n' "$peer_name" "$peer_device"
-if [[ "$peer_state" != Booted ]]; then
-    run_logged 'Peer simulator boot' "$logs/peer-boot.log" xcrun simctl boot "$peer_device"
-    peer_booted_here=1
-fi
-run_logged 'Peer simulator readiness' "$logs/peer-bootstatus.log" xcrun simctl bootstatus "$peer_device" -b
+if ((simulator_count >= 2)); then
+    peer_device="$(printf '%s\n' "$selection" | sed -n '4p')"
+    peer_state="$(printf '%s\n' "$selection" | sed -n '5p')"
+    peer_name="$(printf '%s\n' "$selection" | sed -n '6p')"
+    printf '  Using peer %s (%s).\n' "$peer_name" "$peer_device"
+    if [[ "$peer_state" != Booted ]]; then
+        run_logged 'Peer simulator boot' "$logs/peer-boot.log" xcrun simctl boot "$peer_device"
+        peer_booted_here=1
+    fi
+    run_logged 'Peer simulator readiness' "$logs/peer-bootstatus.log" xcrun simctl bootstatus "$peer_device" -b
 
-if [[ "$skip_onward_propagation" == 0 ]]; then
+fi
+
+if ((simulator_count >= 3)); then
     third_device="$(printf '%s\n' "$selection" | sed -n '7p')"
     third_state="$(printf '%s\n' "$selection" | sed -n '8p')"
     third_name="$(printf '%s\n' "$selection" | sed -n '9p')"
@@ -248,6 +252,15 @@ if [[ -n "$third_device" ]]; then
     run_logged 'Third app installation' "$logs/third-install.log" xcrun simctl install "$third_device" \
         "$derived_data/Build/Products/Debug-iphonesimulator/Peers.app"
     pytest_args+=(--ios-third-device "$third_device")
+fi
+
+if [[ -n "${PEERS_TEST_AFTER_SETUP:-}" ]]; then
+    step="interoperability tests"
+    "$PEERS_TEST_AFTER_SETUP" "$device" ${pytest_args[@]+"${pytest_args[@]}"} &
+    active_pid=$!
+    wait "$active_pid"
+    active_pid=""
+    exit 0
 fi
 
 step="HTTP tests"

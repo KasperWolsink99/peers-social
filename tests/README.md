@@ -10,23 +10,49 @@ Android build/device validation remains pending.
 ## Run both platforms
 
 ```sh
-./scripts/test.sh           # Full Android and iOS suites concurrently
+./scripts/test.sh           # Android and iOS suites, then interoperability
 ./scripts/test.sh --android # Full Android suite only
 ./scripts/test.sh --ios     # Full iOS suite only
+./scripts/test.sh --interoperability # Two-device iOS–Android communication only
 ./scripts/test.sh -- -k profiles # Filter both suites
 ```
 
 With no options, all tests run on each platform, including two- and three-device
 scenarios. Tests within each platform run serially on that platform's devices.
-The master script waits for both suites and exits unsuccessfully if either fails.
-Interrupting the master stops both suites and invokes their device cleanup.
+After both platform suites finish and clean up, the master runs the two-device
+iOS–Android communication scenarios. It exits unsuccessfully if any suite fails.
+Interrupting the master stops the active suites and invokes their device cleanup.
 
 Install the prerequisites described below for each selected platform. Output from
 both suites shares the terminal; each platform also saves its own logs under
 `build/test-logs`. The master uses separate `tests/.venv-android` and
 `tests/.venv-ios` environments so concurrent dependency setup does not conflict.
-Additional arguments are forwarded to every selected platform script. Use the
+Interoperability uses `tests/.venv-interoperability` and saves its pytest log under
+`build/test-logs/interoperability.*`.
+Additional arguments are forwarded to every selected suite script. Use the
 individual scripts for platform-specific options when running both platforms.
+
+## iOS–Android interoperability
+
+```sh
+./scripts/test_interoperability.sh
+./scripts/test_interoperability.sh --ios-device IOS_UDID --android-device emulator-5554
+./scripts/test_interoperability.sh -- -k deletions
+```
+
+This script reuses the platform launchers to prepare one iOS simulator and one
+Android device, build and install both Debug apps, and clean up devices it started.
+It requires the prerequisites of both platforms. Android SDK license acceptance
+can be requested with `--accept-sdk-licenses`.
+
+Only tests using the `peer_apps` fixture run: peer discovery/approval, bidirectional
+post sync, two-device deletion scenarios, and two-device sync scheduling. Tests
+using `three_peer_apps`, single-device tests, and relay/launcher unit tests are
+excluded. Selection follows fixture dependencies, so new two-device scenarios are
+included automatically. The first device is iOS and the second is Android; this
+includes the existing bidirectional post exchange scenario. Communication uses
+the Debug socket relay with production sync packets, rather than native radio
+transport. Run serially with other device suites.
 
 ## Android application scenarios
 

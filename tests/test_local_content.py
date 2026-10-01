@@ -15,6 +15,7 @@ def test_comment_is_trimmed_signed_and_attributed_to_current_profile(app, photo_
     assert comment["body"] == "Hello 🌍"
     assert comment["postId"] == post["id"]
     assert comment["authorId"] == profile["id"]
+    assert type(comment["createdAt"]) is int
     assert started - 5000 <= comment["createdAt"] <= time.time() * 1000 + 5000
     assert len(base64.b64decode(comment["signature"], validate=True)) == 64
     assert app.storage()["comments"] == [comment]
