@@ -160,6 +160,42 @@ class PeersApplication(
         }
     }
 
+    @Synchronized
+    fun updatePostVisibility(visibility: PostVisibility): Unit = contentAction {
+        val current = checkNotNull(currentProfile) { "Create a profile first." }
+        if (current.postVisibility != visibility) {
+            val updated = identity().profile(current.username, current.name, current.bio, visibility,
+                current.connectionCount, Math.addExact(current.revision, 1L))
+            storage().profiles.saveCurrent(updated)
+            mutableState.value = ProfileState.Ready(updated)
+            syncEngine.updateCurrentProfile(updated)
+            reloadContent()
+            syncEngine.requestSync(SyncReason.LOCAL_DATA_CHANGED)
+        }
+    }
+
+    @Synchronized
+    fun updateProfile(bio: String, newImageData: ByteArray? = null): Profile = contentAction {
+        val current = checkNotNull(currentProfile) { "Create a profile first." }
+        val signer = identity()
+        val updated = signer.profile(current.username, current.name, bio.trimProfileWhitespace(),
+            current.postVisibility, current.connectionCount, Math.addExact(current.revision, 1L))
+        storage().profiles.saveCurrent(updated)
+        // Publish the persisted profile even if saving its photo subsequently fails.
+        mutableState.value = ProfileState.Ready(updated)
+        syncEngine.updateCurrentProfile(updated)
+        try {
+            if (newImageData != null) {
+                val revision = storage().photos.loadPhotos().firstOrNull { it.profileId == current.id }?.revision ?: 0L
+                storage().photos.save(signer.photo(newImageData, Math.addExact(revision, 1L)), newImageData)
+            }
+        } finally {
+            reloadContent()
+            syncEngine.requestSync(SyncReason.LOCAL_DATA_CHANGED)
+        }
+        updated
+    }
+
     private fun storage(): ApplicationRepositories = checkNotNull(repositories) { "The database is unavailable." }
     private fun syncData() = SyncDataService(storage())
     private fun <T> syncRead(action: () -> T): T? = try { action() } catch (error: Exception) {

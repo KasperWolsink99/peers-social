@@ -226,3 +226,25 @@ Implementation references: [AGP compatibility](https://developer.android.com/bui
 [adb forwarding and activity launch](https://developer.android.com/tools/adb),
 [Android Keystore key parameters](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec),
 [Gson strict parsing](https://github.com/google/gson/blob/main/Troubleshooting.md).
+
+### Milestone 4 application actions and production transport
+
+`PeersApplication.updateProfile(bio, newImageData)` trims the bio, signs a new
+profile revision and, when supplied, a new independent photo revision.
+`updatePostVisibility` signs and syncs changed visibility; setting the current
+visibility is a no-op. Both refresh observable application data and schedule sync.
+
+Production composition uses Google Nearby Connections (`P2P_CLUSTER`, service
+`com.example.peers`, matching iOS). The activity requests location permissions on
+older Android versions and Bluetooth/Nearby Wi-Fi permissions on newer versions.
+Denied permissions can be retried from the foreground host. Debug test mode skips
+Nearby permissions and retains the isolated socket/disabled composition.
+Nearby serializes byte payloads per link and invalidates stale callbacks on stop.
+Google Play services and real-device verification are required for production
+transport validation; shared socket scenarios do not validate Nearby radios.
+
+Additional `SyncEngineTest` coverage exercises debounce reset/maximum wait,
+busy local/manual coalescing and periodic suppression, fallback reset, manual
+cancellation of debounce, signed profile and photo revisions, persistence reload,
+visibility filtering, and three-peer forwarding/graph queries without echoes.
+This coverage has not yet been executed.

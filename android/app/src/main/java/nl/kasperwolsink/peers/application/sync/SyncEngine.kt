@@ -137,7 +137,11 @@ class SyncEngine(
     }
     private fun schedule(delay: Double, action: () -> Unit): ScheduledTask {
         val epoch = generation
-        return scheduler.schedule(delay) { synchronized(lock) { if (generation == epoch && profile != null) action() } }
+        var active = true
+        val task = scheduler.schedule(delay) { synchronized(lock) {
+            if (active && generation == epoch && profile != null) { active = false; action() }
+        } }
+        return ScheduledTask { synchronized(lock) { active = false; task.invalidate() } }
     }
     private fun scheduleChanges(endpoints: Set<String>) {
         if (endpoints.isEmpty()) return
@@ -292,7 +296,8 @@ class SyncEngine(
         val session = sessions[endpoint] ?: return
         if (!session.authenticated) return
         if (session.busy()) {
-            if (reason == SyncReason.MANUAL || reason == SyncReason.LOCAL_DATA_CHANGED) session.followUpReason = reason
+            if (reason == SyncReason.MANUAL ||
+                (reason == SyncReason.LOCAL_DATA_CHANGED && session.followUpReason != SyncReason.MANUAL)) session.followUpReason = reason
             return
         }
         val inventory = callbacks.inventory()

@@ -12,7 +12,8 @@ import nl.kasperwolsink.peers.application.sync.*
 object AppComposition {
     fun production(context: Context): PeersApplication {
         val directory = File(context.noBackupFilesDir, "Peers")
-        return create(directory, KeystorePrivateKeyStore(File(directory, "identity.enc"), "peers.identity.v1"))
+        return create(directory, KeystorePrivateKeyStore(File(directory, "identity.enc"), "peers.identity.v1"),
+            transport = NearbyPeerTransport(context))
     }
     fun create(directory: File, keyStore: PrivateKeyStore,
                transport: PeerTransport = DisabledPeerTransport(),

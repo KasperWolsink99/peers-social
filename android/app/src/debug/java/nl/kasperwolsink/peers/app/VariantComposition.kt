@@ -13,6 +13,7 @@ import nl.kasperwolsink.peers.application.storage.readAtomic
 import nl.kasperwolsink.peers.application.storage.writeAtomic
 
 internal object VariantComposition {
+    fun isTestMode(intent: Intent): Boolean = intent.getBooleanExtra("PEERS_TEST_MODE", false)
     fun create(context: Context, intent: Intent): AppRuntime {
         if (!intent.getBooleanExtra("PEERS_TEST_MODE", false)) return AppRuntime(AppComposition.production(context))
         val port = intent.getIntExtra("PEERS_TEST_HTTP_PORT", 8765)

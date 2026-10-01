@@ -79,17 +79,172 @@ class SyncEngineTest {
         }
     }
 
+    @Test fun debounceResetsAndMaximumWaitBoundsContinuousChanges() {
+        PairFixture().use { f ->
+            f.connect()
+            val mark = f.alice.syncEventSnapshot().size
+            f.alice.createPost("first", image)
+            f.aliceScheduler.advance(4.0)
+            f.alice.createPost("second", image)
+            f.aliceScheduler.advance(4.0)
+            assertEquals(mark, f.alice.syncEventSnapshot().size)
+            f.aliceScheduler.advance(1.0); f.network.drain()
+            assertEquals(2, f.bob.contentState.value.posts.size)
+            val nextMark = f.alice.syncEventSnapshot().size
+            repeat(8) {
+                f.alice.createPost("continuous", image)
+                f.aliceScheduler.advance(4.0)
+            }
+            f.network.drain()
+            assertTrue(f.alice.syncEventSnapshot().drop(nextMark).any { it["reason"] == "localDataChanged" })
+        }
+    }
+
+    @Test fun busyExchangeCoalescesLocalAndManualRequestsButIgnoresPeriodic() {
+        for (reason in listOf(SyncReason.LOCAL_DATA_CHANGED, SyncReason.MANUAL, SyncReason.PERIODIC)) {
+            PairFixture().use { f ->
+                f.connect()
+                val initiator = listOf(f.alice, f.bob).minBy { checkNotNull(it.currentProfile).id }
+                val scheduler = if (initiator === f.alice) f.aliceScheduler else f.bobScheduler
+                val mark = initiator.syncEventSnapshot().size
+                initiator.requestSync() // Leave packets queued to keep the exchange busy.
+                if (reason == SyncReason.LOCAL_DATA_CHANGED) {
+                    initiator.createPost("during sync", image)
+                    scheduler.advance(5.0)
+                } else if (reason == SyncReason.MANUAL) {
+                    initiator.requestSync(); initiator.requestSync()
+                } else {
+                    scheduler.advance(900.0)
+                }
+                f.network.drain()
+                val starts = initiator.syncEventSnapshot().drop(mark).filter { it["kind"] == "started" }
+                assertEquals(if (reason == SyncReason.PERIODIC) 1 else 2, starts.size)
+                if (reason != SyncReason.PERIODIC) assertEquals(reason.value, starts.last()["reason"])
+            }
+        }
+    }
+
+    @Test fun invalidatedTimerCallbacksCannotStartAnExchange() {
+        PairFixture().use { f ->
+            f.connect()
+            f.alice.createPost("first", image)
+            f.alice.createPost("reset", image)
+            val mark = f.alice.syncEventSnapshot().size
+            f.aliceScheduler.fireCancelled()
+            assertEquals(mark, f.alice.syncEventSnapshot().size)
+            f.alice.requestSync(); f.network.drain()
+            val completed = f.alice.syncEventSnapshot().size
+            f.aliceScheduler.fireCancelled()
+            assertEquals(completed, f.alice.syncEventSnapshot().size)
+            f.alice.close()
+            f.aliceScheduler.fireCancelled()
+            assertEquals(completed, f.alice.syncEventSnapshot().size)
+        }
+    }
+
+    @Test fun successfulManualSyncRestartsFallbackAndManualCancelsDebounce() {
+        PairFixture().use { f ->
+            f.connect()
+            f.aliceScheduler.advance(500.0); f.bobScheduler.advance(500.0)
+            f.alice.createPost("manual", image)
+            f.alice.requestSync(); f.network.drain()
+            val marks = listOf(f.alice, f.bob).map { it.syncEventSnapshot().size }
+            f.aliceScheduler.advance(401.0); f.bobScheduler.advance(401.0); f.network.drain()
+            assertEquals(marks, listOf(f.alice, f.bob).map { it.syncEventSnapshot().size })
+            f.aliceScheduler.advance(499.0); f.bobScheduler.advance(499.0); f.network.drain()
+            assertTrue(listOf(f.alice, f.bob).flatMapIndexed { index, app ->
+                app.syncEventSnapshot().drop(marks[index])
+            }.any { it["reason"] == "periodic" })
+        }
+    }
+
+    @Test fun profileEditsVisibilityAndPhotoRevisionsPropagateAndSurviveReload() {
+        PairFixture().use { f ->
+            f.connect()
+            val original = checkNotNull(f.alice.currentProfile)
+            val edited = f.alice.updateProfile("  Updated\u0085", image)
+            assertEquals(original.id, edited.id)
+            assertEquals(original.revision + 1, edited.revision)
+            assertEquals("Updated", edited.bio)
+            assertTrue(verifyProfile(edited))
+            f.alice.updatePostVisibility(PostVisibility.FRIENDS_OF_FRIENDS)
+            val revision = checkNotNull(f.alice.currentProfile).revision
+            f.alice.updatePostVisibility(PostVisibility.FRIENDS_OF_FRIENDS)
+            assertEquals(revision, f.alice.currentProfile?.revision)
+            val replacement = byteArrayOf(9, 8, 7)
+            f.alice.updateProfile("Updated", replacement)
+            assertEquals(2L, f.aliceStore.photos.values.single().revision)
+            f.alice.requestSync(); f.network.drain()
+            val remote = checkNotNull(f.bob.graphState.value.profiles[original.id])
+            assertEquals(PostVisibility.FRIENDS_OF_FRIENDS, remote.postVisibility)
+            assertEquals(f.alice.currentProfile?.revision, remote.revision)
+            assertArrayEquals(replacement, f.bob.profilePhoto(original.id))
+            f.alice.retryStartup()
+            assertEquals(remote.revision, f.alice.currentProfile?.revision)
+            assertArrayEquals(replacement, f.alice.profilePhoto(original.id))
+        }
+    }
+
+    @Test fun receivedChangesForwardAcrossThreePeersWithoutEchoAndExposeIntroducers() {
+        PairFixture().use { f ->
+            val store = MemoryRepositories()
+            val scheduler = ManualScheduler()
+            val keys = object : PrivateKeyStore {
+                override fun load() = ByteArray(32) { 3 }
+                override fun save(seed: ByteArray) = Unit
+            }
+            PeersApplication(IdentityService(keys), { store.repositories }, ApplicationClock { testTime },
+                f.network.transport("charlie"), scheduler).use { charlie ->
+                charlie.createProfile("charlie", "Charlie")
+                f.alice.updatePostVisibility(PostVisibility.FRIENDS_OF_FRIENDS)
+                f.connect()
+                f.bob.requestNearbyConnection("charlie"); f.network.drain()
+                charlie.respondToNearbyRequest(true); f.network.drain()
+                fun settle() {
+                    repeat(4) {
+                        f.aliceScheduler.advance(5.0); f.bobScheduler.advance(5.0); scheduler.advance(5.0)
+                        f.network.drain()
+                    }
+                }
+                settle()
+                val aliceId = checkNotNull(f.alice.currentProfile).id
+                val bobId = checkNotNull(f.bob.currentProfile).id
+                assertEquals(2, charlie.graphState.value.distances[aliceId])
+                assertEquals(listOf(bobId), charlie.introducers(aliceId).map { it.id })
+                assertTrue(charlie.canViewPosts(checkNotNull(charlie.graphState.value.profiles[aliceId])))
+                assertEquals(setOf(aliceId, checkNotNull(charlie.currentProfile).id),
+                    f.bob.connections(bobId).map { it.id }.toSet())
+                val mark = f.bob.syncEventSnapshot().size
+                val post = f.alice.createPost("onward", image)
+                settle()
+                assertEquals(listOf(post.id), charlie.contentState.value.posts.map { it.id })
+                assertTrue(f.bob.syncEventSnapshot().drop(mark).any {
+                    it["endpointId"] == "charlie" && it["reason"] == "localDataChanged"
+                })
+                val marks = listOf(f.alice, f.bob, charlie).map { it.syncEventSnapshot().size }
+                settle()
+                assertEquals(marks, listOf(f.alice, f.bob, charlie).map { it.syncEventSnapshot().size })
+                f.alice.updatePostVisibility(PostVisibility.FRIENDS)
+                settle()
+                assertTrue(charlie.contentState.value.posts.isEmpty())
+                assertFalse(charlie.canViewPosts(checkNotNull(charlie.graphState.value.profiles[aliceId])))
+            }
+        }
+    }
+
     private class PairFixture : AutoCloseable {
         val network = Network()
         val aliceStore = MemoryRepositories()
         val bobStore = MemoryRepositories()
+        val aliceScheduler = ManualScheduler()
+        val bobScheduler = ManualScheduler()
         private fun app(seed: Int, endpoint: String, store: MemoryRepositories): PeersApplication {
             val keys = object : PrivateKeyStore {
                 override fun load() = ByteArray(32) { seed.toByte() }
                 override fun save(seed: ByteArray) = Unit
             }
             return PeersApplication(IdentityService(keys), { store.repositories }, ApplicationClock { testTime },
-                network.transport(endpoint), QuietScheduler())
+                network.transport(endpoint), if (endpoint == "alice") aliceScheduler else bobScheduler)
         }
         val alice = app(1, "alice", aliceStore)
         val bob = app(2, "bob", bobStore)
@@ -102,15 +257,35 @@ class SyncEngineTest {
             discoverAndRequest()
             bob.respondToNearbyRequest(true); network.drain()
             if (expectSuccess) {
-                assertEquals(PeerStatus.CONNECTED, alice.peerState.value.peers.single().status)
-                assertEquals(PeerStatus.CONNECTED, bob.peerState.value.peers.single().status)
+                assertEquals(PeerStatus.CONNECTED, alice.peerState.value.peers.first { it.endpointId == "bob" }.status)
+                assertEquals(PeerStatus.CONNECTED, bob.peerState.value.peers.first { it.endpointId == "alice" }.status)
             }
         }
         override fun close() { alice.close(); bob.close() }
     }
 
-    private class QuietScheduler : SyncScheduler {
-        override fun schedule(delaySeconds: Double, action: () -> Unit) = ScheduledTask { }
+    private class ManualScheduler : SyncScheduler {
+        private data class Entry(val time: Double, val action: () -> Unit, var cancelled: Boolean = false)
+        private val entries = mutableListOf<Entry>()
+        private var now = 0.0
+        override fun schedule(delaySeconds: Double, action: () -> Unit): ScheduledTask {
+            val entry = Entry(now + delaySeconds, action)
+            entries.add(entry)
+            return ScheduledTask { entry.cancelled = true }
+        }
+        fun fireCancelled() {
+            val cancelled = entries.filter { it.cancelled }.toList()
+            entries.removeAll(cancelled.toSet())
+            cancelled.forEach { it.action() }
+        }
+        fun advance(seconds: Double) {
+            val target = now + seconds
+            while (true) {
+                val entry = entries.filter { !it.cancelled && it.time <= target }.minByOrNull { it.time } ?: break
+                entries.remove(entry); now = entry.time; entry.action()
+            }
+            now = target
+        }
     }
 
     /** Queued packet transport for protocol unit tests, not the Android socket adapter. */
