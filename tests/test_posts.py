@@ -21,6 +21,7 @@ def test_created_post_round_trips_through_persisted_feed(app, photo_bytes):
     assert base64.b64decode(created["imageBase64"], validate=True) == photo_bytes
     # Simulator and runner use the host clock. Allow small clock/encoding skew,
     # while catching accidental seconds or Swift-reference-epoch timestamps.
+    assert type(created["createdAt"]) is int
     assert before - 5000 <= created["createdAt"] <= after + 5000
     assert app.get_feed() == [created]
     assert app.get_feed() == [created]  # Reading must not duplicate or consume posts.

@@ -21,7 +21,11 @@ struct TestHTTPResponse {
 
     static func json<T: Encodable>(_ value: T, status: Int = 200) throws -> Self {
         let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .millisecondsSince1970
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var container = encoder.singleValueContainer()
+            // Date uses floating-point seconds; round away representation noise.
+            try container.encode(Int64((date.timeIntervalSince1970 * 1_000).rounded()))
+        }
         encoder.outputFormatting = [.sortedKeys]
         return Self(status: status, body: try encoder.encode(value))
     }

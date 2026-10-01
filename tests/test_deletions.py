@@ -19,6 +19,7 @@ def tombstone(state, kind, entity_id):
     matches = [d for d in state["deletions"] if d["entityKind"] == kind and d["entityId"] == entity_id]
     assert len(matches) == 1, state
     assert state["validDeletionSignatures"] is True
+    assert type(matches[0]["deletedAt"]) is int
     return matches[0]
 
 

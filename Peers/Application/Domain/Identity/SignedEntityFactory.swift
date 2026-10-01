@@ -35,6 +35,7 @@ final class SignedEntityFactory {
 
     func post(description: String, imageData: Data, id: UUID = UUID(), imageId: UUID = UUID(),
               createdAt: Date = Date()) throws -> Post {
+        let createdAt = roundedToMilliseconds(createdAt)
         let version = EntityFormat.currentVersion
         let imageHash = Data(SHA256.hash(data: imageData))
         let signature = try identity.sign(SignedEntityPayload.post(
@@ -58,6 +59,7 @@ final class SignedEntityFactory {
     }
 
     func comment(postId: UUID, body: String, id: UUID = UUID(), createdAt: Date = Date()) throws -> Comment {
+        let createdAt = roundedToMilliseconds(createdAt)
         let version = EntityFormat.currentVersion
         let signature = try identity.sign(SignedEntityPayload.comment(
             id: id, postId: postId, authorId: identity.profileId, body: body,
@@ -101,6 +103,7 @@ final class SignedEntityFactory {
 
     private func deletion(kind: DeletedEntityKind, id: UUID, deletedAt: Date,
                           sequence: UInt64) throws -> DeletionTombstone {
+        let deletedAt = roundedToMilliseconds(deletedAt)
         let version = DeletionTombstone.currentFormatVersion
         let signature = try identity.sign(SignedEntityPayload.deletion(
             entityKind: kind, entityId: id, authorId: identity.profileId,
@@ -109,5 +112,10 @@ final class SignedEntityFactory {
         return DeletionTombstone(entityKind: kind, entityId: id,
                                  authorId: identity.profileId, deletedAt: deletedAt, sequence: sequence,
                                  formatVersion: version, signature: signature)
+    }
+
+    // Signed date payloads and Android use whole Unix milliseconds.
+    private func roundedToMilliseconds(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: (date.timeIntervalSince1970 * 1_000).rounded() / 1_000)
     }
 }

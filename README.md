@@ -2,6 +2,13 @@
 
 A minimal SwiftUI iOS app configured for [Google Nearby Connections for Swift](https://developers.google.com/nearby/connections/swift/get-started).
 
+A native Kotlin Android application layer lives in [`android/`](android/README.md).
+It implements profiles and local content, mirrors the application/storage boundaries
+below, and reuses the Python tests through a debug HTTP adapter. Signed graph,
+reconciliation and protocol-9 sync foundations are implemented; Android socket
+test transport, multi-device execution, UI and production Nearby remain future
+milestones. See the [completion plan](docs/android-application-plan.md).
+
 ## Code structure
 
 The project remains a single Xcode application target, organized into ordinary
@@ -43,7 +50,7 @@ image directories are injected, as are the identity key store, clock, scheduler,
 sync metadata store, and transport. Production keeps the existing database path,
 image paths, Keychain identifiers, and UserDefaults keys.
 
-The sync engine owns authentication, packet encoding/chunking, protocol version 8,
+The sync engine owns authentication, packet encoding/chunking, protocol version 9,
 and graph-before-content exchange. It calls application callbacks to prepare or
 apply data. Only `NearbyTransport` imports the Nearby SDK; the simulator restriction
 lives there, so a future alternative transport can run the same engine in a
@@ -59,17 +66,17 @@ Peer synchronization tests use a Debug-only TCP relay with two iOS simulators; s
 
 ## Run HTTP tests
 
-On a Mac with Xcode, an installed iOS simulator runtime, two available iOS simulators,
-and Python 3.11+:
+Run both complete platform suites concurrently:
 
 ```sh
 ./scripts/test.sh
 ```
 
-The script reports progress while setting up Python, selecting and booting two simulators,
-building and installing the Debug app on both, running the whole test suite
-(including peer synchronization), and cleaning up. See the
-[shared test guide](tests/README.md) for options and log locations.
+Use `./scripts/test.sh --android` or `./scripts/test.sh --ios` to run only one
+platform. Each suite prepares its devices, builds and installs the Debug app,
+runs all tests (including peer synchronization), and cleans up. Requires the
+selected platforms' prerequisites: see the [shared test guide](tests/README.md)
+for setup, options, and log locations.
 
 ## Run
 
@@ -119,4 +126,4 @@ Graph records already sent in an exchange are excluded from its content bundle. 
 
 The lower profile ID schedules periodic syncs. Either user can request a sync; if both initiate together, the lower profile ID's exchange wins. Each exchange has its own sync ID.
 
-This exchange uses Nearby protocol version 8; devices using older protocol versions are excluded from discovery and connection requests. Both devices must run the updated app.
+This exchange uses Nearby protocol version 9; devices using older protocol versions are excluded from discovery and connection requests. Both devices must run the updated app.

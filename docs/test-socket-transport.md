@@ -31,9 +31,13 @@ This API is runner-only and is not exposed to apps on the wire. Relay shutdown
 closes all app connections. Fixtures stop apps and the relay even after failures.
 The launcher replaces inherited relay environment settings for each launch.
 
-A future Android launcher must route its emulator to this host listener and map
-its HTTP listener to the runner (for example using adb forwarding/reverse
-forwarding). Neither Android launcher nor Android transport exists in this repo.
+The Android launcher routes the loopback relay through an owned `adb reverse`
+rule on each device and forwards each HTTP listener to a distinct host port.
+Relay settings and timing overrides use string activity intent extras in explicit
+Debug test mode; the HTTP port uses an integer extra and test mode a boolean.
+Two-/three-device Android fixtures require distinct explicit adb serials.
+Optional `--peer-platform`/`--third-platform` overrides allow mixed Android/iOS
+scenarios with the corresponding explicit device options and installed Debug apps.
 The framing and event contract below are platform independent; actual sync bytes
 must also match the production sync protocol across platforms.
 
@@ -128,10 +132,10 @@ pending user approval has no artificial timeout.
 ## Shared scenarios
 
 ```sh
-./scripts/test.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
+./scripts/test-ios.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
 ```
 
-By default, `./scripts/test.sh` automatically selects two distinct simulators and
+By default, `./scripts/test-ios.sh` automatically selects two distinct simulators and
 runs the whole suite. The options above override device selection and filter to
 peer tests. The script builds once, boots/installs on both selected simulators, and
 shuts down only simulators it booted. Both must support the app's deployment target.

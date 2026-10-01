@@ -52,8 +52,9 @@ test instance.
 ## Contract
 
 Requests and responses use JSON, with `Content-Type: application/json` on POSTs.
-Binary image fields are base64 strings. Dates are JSON numbers containing Unix
-epoch milliseconds. Identifiers are strings; treat them as opaque. Optional fields
+Binary image fields are base64 strings. Dates are JSON integers containing Unix
+epoch milliseconds, rounded to the nearest millisecond. Identifiers are strings;
+treat them as opaque. Optional fields
 are omitted from responses when absent. No private signing keys are returned.
 Ordinary DTOs are independent of Swift's internal sync encoding; the diagnostic
 sync endpoints below intentionally expose signed bundle fields.

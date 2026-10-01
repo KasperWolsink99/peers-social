@@ -8,5 +8,12 @@ xcuserdata/
 
 # Shared Python HTTP suite
 tests/.venv/
+tests/.venv-android/
+tests/.venv-ios/
 __pycache__/
 .pytest_cache/
+
+# Android local tooling
+android/.gradle/
+android/.kotlin/
+android/local.properties

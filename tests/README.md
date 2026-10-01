@@ -1,26 +1,125 @@
 # Shared HTTP tests
 
 These pytest scenarios call the production application API through the test HTTP
-adapter. The assertions and HTTP client are platform-independent. The initial
-launcher supports an iOS simulator; Android will supply another launcher using
-the same HTTP contract.
+adapter. The assertions and HTTP client are platform-independent. Launchers support
+iOS simulators and Android application behavior through the same HTTP contract. Android
+implements local content and sync foundations, with Debug socket transport,
+peer HTTP adapters and two-/three-device fixtures.
+Android build/device validation remains pending.
 
-## One-command run
+## Run both platforms
+
+```sh
+./scripts/test.sh           # Android and iOS suites, then interoperability
+./scripts/test.sh --android # Full Android suite only
+./scripts/test.sh --ios     # Full iOS suite only
+./scripts/test.sh --interoperability # Two-device iOS–Android communication only
+./scripts/test.sh -- -k profiles # Filter both suites
+```
+
+With no options, all tests run on each platform, including two- and three-device
+scenarios. Tests within each platform run serially on that platform's devices.
+After both platform suites finish and clean up, the master runs the two-device
+iOS–Android communication scenarios. It exits unsuccessfully if any suite fails.
+Interrupting the master stops the active suites and invokes their device cleanup.
+
+Install the prerequisites described below for each selected platform. Output from
+both suites shares the terminal; each platform also saves its own logs under
+`build/test-logs`. The master uses separate `tests/.venv-android` and
+`tests/.venv-ios` environments so concurrent dependency setup does not conflict.
+Interoperability uses `tests/.venv-interoperability` and saves its pytest log under
+`build/test-logs/interoperability.*`.
+Additional arguments are forwarded to every selected suite script. Use the
+individual scripts for platform-specific options when running both platforms.
+
+## iOS–Android interoperability
+
+```sh
+./scripts/test_interoperability.sh
+./scripts/test_interoperability.sh --ios-device IOS_UDID --android-device emulator-5554
+./scripts/test_interoperability.sh -- -k deletions
+```
+
+This script reuses the platform launchers to prepare one iOS simulator and one
+Android device, build and install both Debug apps, and clean up devices it started.
+It requires the prerequisites of both platforms. Android SDK license acceptance
+can be requested with `--accept-sdk-licenses`.
+
+Only tests using the `peer_apps` fixture run: peer discovery/approval, bidirectional
+post sync, two-device deletion scenarios, and two-device sync scheduling. Tests
+using `three_peer_apps`, single-device tests, and relay/launcher unit tests are
+excluded. Selection follows fixture dependencies, so new two-device scenarios are
+included automatically. The first device is iOS and the second is Android; this
+includes the existing bidirectional post exchange scenario. Communication uses
+the Debug socket relay with production sync packets, rather than native radio
+transport. Run serially with other device suites.
+
+## Android application scenarios
+
+See [Android setup and architecture](../android/README.md). Run the full shared suite
+with one command:
+
+```sh
+./scripts/test-android.sh
+```
+
+Requires Python 3.11+, JDK 17 (registered with jenv when using jenv), and Android
+SDK command-line tools. Android Studio is optional. The script discovers the SDK,
+installs missing Android 35 packages, prepares Python, selects three distinct online emulators
+or creates and boots `peers_api35_1`/`_2`/`_3`, installs the APK on each, and runs
+the full suite, including peer sync, propagation and scheduling scenarios.
+It shuts down only emulators it started, including on failure or
+interruption. Automatic emulators run without a window.
+
+On first use, accept SDK licenses with `./scripts/test-android.sh --accept-sdk-licenses`
+or run `sdkmanager --licenses` yourself. To select an already-online emulator or
+phones, use `./scripts/test-android.sh --device emulator-5554 --peer-device emulator-5556 --third-device emulator-5558`. Other arguments
+are forwarded to pytest. Run serially. Progress heartbeats and failure log tails
+match the iOS script; full logs are saved under `build/test-logs/android.*`.
+
+For an already-installed Debug APK, run shared profile tests directly:
+
+```sh
+tests/.venv/bin/python -m pytest -c tests/pyproject.toml \
+  tests/test_profiles.py tests/test_profile_persistence.py \
+  --platform android --android-device emulator-5554
+```
+
+For the full suite, supply `--android-peer-device` and `--android-third-device`
+as well. Optional `--peer-platform ios` or `--third-platform ios` selects a mixed
+platform scenario; supply the corresponding explicit `--ios-peer-device` or
+`--ios-third-device` simulator UDID. Every selected device must have the Debug app
+installed. Shared assertions remain unchanged.
+
+The launcher uses `adb` HTTP forwarding, relay reverse forwarding, isolated
+per-test storage, and logcat capture.
+`test_profile_survives_process_restart` additionally verifies profile and identity
+reload and duplicate rejection after a process restart on both Android and iOS. Existing profile assertions
+and `AppClient` are shared without platform branches.
+
+The full suite also includes `test_posts.py`, `test_http_contract.py`,
+`test_local_content.py`, `test_content_persistence.py` and all deletion tests. Local interaction scenarios cover attribution/trimming, image
+hashes, increasing like sequences, empty-comment rejection, missing content and
+profile prerequisites. Content restart coverage checks images, comments, likes,
+tombstones and continuing signing/like sequences on both platforms. Build/device validation of
+the Android implementation is pending.
+
+## iOS one-command run
 
 From the repository root:
 
 ```sh
-./scripts/test.sh
+./scripts/test-ios.sh
 ```
 
-Requires macOS, full Xcode with an installed iOS simulator runtime, two available iOS simulators, and Python
+Requires macOS, full Xcode with an installed iOS simulator runtime, three available iOS simulators, and Python
 3.11 or newer. The script handles everything else:
 
 1. Checks prerequisites.
 2. Creates the Python environment if needed and installs dependencies.
-3. Selects two distinct available simulators and boots them if necessary.
+3. Selects three distinct available simulators and boots them if necessary.
 4. Builds the current Debug app, reusing previous build results when possible.
-5. Installs the app on both selected simulators.
+5. Installs the app on all three selected simulators.
 6. Runs the whole pytest suite, including peer synchronization, with live per-test results.
 7. Shuts down only simulators the script booted.
 
@@ -30,21 +129,21 @@ command prints its last 60 log lines before stopping. Failed runs return a
 nonzero exit code. Cleanup also runs on interruption.
 
 By default, the script prefers a booted iOS simulator, then an available iPhone
-16 Pro, then another available device. It chooses two distinct devices using this
-order; `--device` and `--peer-device` override either selection. It does not open the Simulator window;
+16 Pro, then another available device. It chooses three distinct devices using this
+order; `--device`, `--peer-device`, and `--third-device` override each selection. It does not open the Simulator window;
 you may open it yourself to watch the app. Each selected simulator's existing
 Peers installation is replaced with the current Debug build, and its running
 Peers process is restarted. Do not interact with that app during the suite.
 
 ```sh
 # Only profile tests:
-./scripts/test.sh -k profiles
+./scripts/test-ios.sh -k profiles
 
 # Choose a simulator and stop at the first failure:
-./scripts/test.sh --device YOUR-SIMULATOR-UDID -x
+./scripts/test-ios.sh --device YOUR-SIMULATOR-UDID -x
 
 # Show script usage:
-./scripts/test.sh --help
+./scripts/test-ios.sh --help
 ```
 
 Additional arguments are forwarded to pytest. Run the script serially; its
@@ -56,7 +155,8 @@ The first run needs network access for Python dependencies and Xcode packages.
 For running pytest directly, you need a booted iOS simulator with an already-built
 Debug Peers app installed. The pytest launcher does not build/install the app or
 boot simulators; the shell script above performs those steps. Each test restarts
-the app because the HTTP adapter has no reset endpoint.
+the app with a fresh UUID data namespace, which the launcher deletes after the test.
+Explicit persistence tests reuse that namespace across process restarts within the test.
 
 ## Manual install and run
 
@@ -79,8 +179,7 @@ tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests/test_profiles.py
 
 Find simulator identifiers with `xcrun simctl list devices booted`.
 Additional options are `--bundle-id` (default `nl.kasperwolsink.peers`) and
-`--startup-timeout` (default 30 seconds). `--platform ios` is currently the only
-platform choice. No endpoint or test-mode environment configuration is needed
+`--startup-timeout` (default 30 seconds). `--platform ios` is the default; `--platform android` selects the Android launcher. No endpoint or test-mode environment configuration is needed
 in your Xcode scheme: the launcher sets `SIMCTL_CHILD_PEERS_TEST_MODE=1` and a
 fresh `SIMCTL_CHILD_PEERS_TEST_HTTP_PORT` for every launch.
 
@@ -119,15 +218,15 @@ ambient proxy configuration for localhost traffic.
 
 All test data is generated through HTTP application operations. GET `/feed`
 reloads persisted data, so the post round-trip exercises storage as well as the
-in-memory create operation. It does not verify persistence across app restarts:
-relaunching intentionally creates a fresh data namespace. Deletion diagnostics expose signed records and the production verifier result;
+in-memory create operation. Separate profile and content persistence scenarios verify
+that data survives process restarts within a test. Deletion diagnostics expose signed records and the production verifier result;
 the Python suite does not implement a second cryptographic verifier.
 
 Peer synchronization uses a local socket relay and the two automatically selected
 simulators. To select specific devices and run only peer scenarios:
 
 ```sh
-./scripts/test.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
+./scripts/test-ios.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
 ```
 
 The script always requires two devices and reports an error if it cannot select
@@ -161,16 +260,21 @@ to test transport framing for injected bundles. There are no in-process virtual
 peers and no UI tests.
 
 ```sh
-./scripts/test.sh --device FIRST_UDID --peer-device SECOND_UDID -k deletions
+./scripts/test-ios.sh --device FIRST_UDID --peer-device SECOND_UDID -k deletions
 ```
 
-The onward-propagation case needs a third **already booted** simulator with the
-same Debug build installed. Run pytest directly with all three identifiers:
+Onward-propagation scenarios run by default. The script boots and installs the
+Debug app on all three simulators. To select them explicitly:
 
 ```sh
-tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests/test_deletions.py \
-  --ios-device FIRST_UDID --ios-peer-device SECOND_UDID --ios-third-device THIRD_UDID
+./scripts/test-ios.sh --device FIRST_UDID --peer-device SECOND_UDID --third-device THIRD_UDID
 ```
 
-Without the second or third device, the corresponding cases explicitly skip.
-The shell wrapper only prepares two devices; it does not install/boot the third.
+To explicitly skip onward-propagation scenarios and prepare only two simulators:
+
+```sh
+./scripts/test-ios.sh --skip-onward-propagation
+```
+
+Missing required simulators cause an error rather than silently skipping tests.
+Use pytest selection options such as `-k` or `--deselect` to opt out of other tests.
