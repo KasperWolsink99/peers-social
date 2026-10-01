@@ -13,13 +13,13 @@ milestones. See the [completion plan](docs/android-application-plan.md).
 
 Platform projects live in `ios/` and `android/`. Shared documentation, scripts,
 and Python tests live in the root-level `docs/`, `scripts/`, and `tests/` folders.
-The iOS Xcode project is `ios/Peers.xcodeproj`, with its source in `ios/app/`.
+The iOS Xcode project is `ios/Peers.xcodeproj`, with its source in `ios/Peers/`.
 
 The iOS project remains a single Xcode application target, organized into ordinary
-folders. Xcode's synchronized `app` group includes the source files automatically.
+folders. Xcode's synchronized `Peers` group includes the source files automatically.
 
 ```text
-ios/app/
+ios/Peers/
   App/                 Startup and production dependency construction
     Development/       Debug sample-data generation
   UI/                  SwiftUI views and the thin AppState observation adapter
@@ -112,7 +112,7 @@ production storage. Other devices retain their data and may sync it back later.
 
 ## Changing the service ID
 
-Nearby peers must use the same service ID. If you replace `com.example.peers`, regenerate the Bonjour service type by taking the first 12 hexadecimal characters of the SHA-256 hash, uppercasing them, and formatting the result as `_<HASH>._tcp`. Then update `NSBonjourServices` in `ios/app/Info.plist`.
+Nearby peers must use the same service ID. If you replace `com.example.peers`, regenerate the Bonjour service type by taking the first 12 hexadecimal characters of the SHA-256 hash, uppercasing them, and formatting the result as `_<HASH>._tcp`. Then update `NSBonjourServices` in `ios/Peers/Info.plist`.
 
 ## Sync exchange
 

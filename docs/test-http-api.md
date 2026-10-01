@@ -174,7 +174,7 @@ Headers are limited to 16 KiB and JSON request bodies to 12 MiB, including base6
 expansion. The server accepts at most 16 simultaneous connections and closes each
 connection after 15 seconds if it has not finished. Extra connections are closed.
 
-Source files are under `ios/app/App/Development/HTTP/`:
+Source files are under `ios/Peers/App/Development/HTTP/`:
 
 - `TestModeComposition.swift`: isolated application dependencies and configuration.
 - `TestHTTPServer.swift`: loopback listener, connection lifetime and main-actor dispatch.
