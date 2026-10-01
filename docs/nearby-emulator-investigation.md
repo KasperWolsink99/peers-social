@@ -17,13 +17,13 @@ when an Android implementation exists.
 
 - Production `AppComposition` injects Google's `NearbyTransport` into `SyncEngine`.
   It uses Nearby Connections with the `.cluster` strategy.
-- `Peers/Application/Sync/Transport/NearbyTransport.swift` has a
+- `ios/app/Application/Sync/Transport/NearbyTransport.swift` has a
   `targetEnvironment(simulator)` guard that immediately reports
   `physicalDeviceRequired`. No advertising or discovery starts on the simulator.
-- `Peers/App/Development/HTTP/TestModeComposition.swift` instead injects
+- `ios/app/App/Development/HTTP/TestModeComposition.swift` instead injects
   `DisabledTestTransport`. Existing profile/post/feed HTTP tests therefore do not
   depend on Nearby, but also do not exercise communication between peers.
-- `Peers/Application/Sync/PeerTransport.swift` already provides the abstraction
+- `ios/app/Application/Sync/PeerTransport.swift` already provides the abstraction
   needed to introduce another transport without replacing the sync engine.
 
 ## Platform evidence

@@ -234,7 +234,7 @@ step="Debug app build"
 progress '[4/7] Building the Debug app (the first build can take several minutes)...'
 derived_data="$project_root/build/http-tests"
 run_logged 'Debug build' "$logs/build.log" xcodebuild \
-    -project Peers.xcodeproj -scheme Peers -configuration Debug \
+    -project ios/Peers.xcodeproj -scheme Peers -configuration Debug \
     -destination "platform=iOS Simulator,id=$device" \
     -derivedDataPath "$derived_data" CODE_SIGNING_ALLOWED=NO build
 
