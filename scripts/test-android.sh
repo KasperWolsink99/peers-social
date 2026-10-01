@@ -259,10 +259,11 @@ done
 
 step="Python setup"
 progress '[4/6] Preparing shared Python environment...'
-if [[ ! -x tests/.venv/bin/python ]]; then
-    run_logged 'Python environment' "$logs/venv.log" python3 -m venv tests/.venv
+venv="${PEERS_TEST_VENV:-$project_root/tests/.venv}"
+if [[ ! -x "$venv/bin/python" ]]; then
+    run_logged 'Python environment' "$logs/venv.log" python3 -m venv "$venv"
 fi
-python="$project_root/tests/.venv/bin/python"
+python="$venv/bin/python"
 run_logged 'Python dependencies' "$logs/dependencies.log" "$python" -m pip install --disable-pip-version-check -r tests/requirements.txt
 
 step="Debug build and installation"

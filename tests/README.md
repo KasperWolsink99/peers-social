@@ -7,6 +7,27 @@ implements local content and sync foundations, with Debug socket transport,
 peer HTTP adapters and two-/three-device fixtures.
 Android build/device validation remains pending.
 
+## Run both platforms
+
+```sh
+./scripts/test.sh           # Full Android and iOS suites concurrently
+./scripts/test.sh --android # Full Android suite only
+./scripts/test.sh --ios     # Full iOS suite only
+./scripts/test.sh -- -k profiles # Filter both suites
+```
+
+With no options, all tests run on each platform, including two- and three-device
+scenarios. Tests within each platform run serially on that platform's devices.
+The master script waits for both suites and exits unsuccessfully if either fails.
+Interrupting the master stops both suites and invokes their device cleanup.
+
+Install the prerequisites described below for each selected platform. Output from
+both suites shares the terminal; each platform also saves its own logs under
+`build/test-logs`. The master uses separate `tests/.venv-android` and
+`tests/.venv-ios` environments so concurrent dependency setup does not conflict.
+Additional arguments are forwarded to every selected platform script. Use the
+individual scripts for platform-specific options when running both platforms.
+
 ## Android application scenarios
 
 See [Android setup and architecture](../android/README.md). Run the full shared suite
@@ -62,7 +83,7 @@ the Android implementation is pending.
 From the repository root:
 
 ```sh
-./scripts/test.sh
+./scripts/test-ios.sh
 ```
 
 Requires macOS, full Xcode with an installed iOS simulator runtime, three available iOS simulators, and Python
@@ -90,13 +111,13 @@ Peers process is restarted. Do not interact with that app during the suite.
 
 ```sh
 # Only profile tests:
-./scripts/test.sh -k profiles
+./scripts/test-ios.sh -k profiles
 
 # Choose a simulator and stop at the first failure:
-./scripts/test.sh --device YOUR-SIMULATOR-UDID -x
+./scripts/test-ios.sh --device YOUR-SIMULATOR-UDID -x
 
 # Show script usage:
-./scripts/test.sh --help
+./scripts/test-ios.sh --help
 ```
 
 Additional arguments are forwarded to pytest. Run the script serially; its
@@ -179,7 +200,7 @@ Peer synchronization uses a local socket relay and the two automatically selecte
 simulators. To select specific devices and run only peer scenarios:
 
 ```sh
-./scripts/test.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
+./scripts/test-ios.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
 ```
 
 The script always requires two devices and reports an error if it cannot select
@@ -213,20 +234,20 @@ to test transport framing for injected bundles. There are no in-process virtual
 peers and no UI tests.
 
 ```sh
-./scripts/test.sh --device FIRST_UDID --peer-device SECOND_UDID -k deletions
+./scripts/test-ios.sh --device FIRST_UDID --peer-device SECOND_UDID -k deletions
 ```
 
 Onward-propagation scenarios run by default. The script boots and installs the
 Debug app on all three simulators. To select them explicitly:
 
 ```sh
-./scripts/test.sh --device FIRST_UDID --peer-device SECOND_UDID --third-device THIRD_UDID
+./scripts/test-ios.sh --device FIRST_UDID --peer-device SECOND_UDID --third-device THIRD_UDID
 ```
 
 To explicitly skip onward-propagation scenarios and prepare only two simulators:
 
 ```sh
-./scripts/test.sh --skip-onward-propagation
+./scripts/test-ios.sh --skip-onward-propagation
 ```
 
 Missing required simulators cause an error rather than silently skipping tests.

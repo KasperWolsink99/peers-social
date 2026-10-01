@@ -132,10 +132,10 @@ pending user approval has no artificial timeout.
 ## Shared scenarios
 
 ```sh
-./scripts/test.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
+./scripts/test-ios.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
 ```
 
-By default, `./scripts/test.sh` automatically selects two distinct simulators and
+By default, `./scripts/test-ios.sh` automatically selects two distinct simulators and
 runs the whole suite. The options above override device selection and filter to
 peer tests. The script builds once, boots/installs on both selected simulators, and
 shuts down only simulators it booted. Both must support the app's deployment target.
