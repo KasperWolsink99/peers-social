@@ -7,8 +7,10 @@ Update this document as milestones are completed.
 
 Milestone 1 implementation is now present: local content models/signing, SQLite
 repositories, observable application actions, HTTP adapters and local-suite runner
-selection. Build/device validation is still pending; no builds or tests were run
-as part of implementation. The remaining milestones are unchanged.
+selection. Milestone 2 implementation is also present: signed graph/visibility,
+reconciliation, protocol-9 encoding/authentication/exchanges, observable peer state
+and SQLite sync metadata. Build/device validation is still pending; no builds or
+tests were run as part of implementation. Milestones 3 and 4 remain open.
 
 ## Goal and boundaries
 
@@ -39,13 +41,17 @@ database migrations, legacy-data compatibility, or migration tests.
 
 At the original assessment, the API and repositories supported profiles/photos
 only. They now also support posts, comments, likes and deletion tombstones.
+They also store remote profiles, signed connections and last-successful-sync dates.
 Cross-platform signature interoperability still needs verification.
 
 ## Application scope and remaining work
 
 Posts/feed, comments/likes and local deletion are implemented in milestone 1,
 pending validation. Their peer propagation and replay/tampering coverage still
-depend on the sync milestones.
+depend on the Android socket transport and multi-device test support in milestone 3.
+Sync foundations are implemented, pending validation. Scheduling hooks and graph/
+introducer queries were implemented with the engine; their shared-suite verification
+and broader production parity remain milestone 4.
 
 | Area | Required behavior | Shared-suite coverage |
 | --- | --- | --- |
@@ -121,11 +127,17 @@ single-app deletion scenarios.
 
 ### 2. Sync foundations
 
-- [ ] Implement remote profiles, bilateral connections and graph/visibility rules.
-- [ ] Implement signed models/factories/verifiers for every synchronized entity.
-- [ ] Implement inventory, graph and bundle construction/application.
-- [ ] Implement authentication, exchange lifecycle and interoperable packet encoding.
-- [ ] Implement peer state, metadata and application refresh after received changes.
+- [x] Implement remote profiles, bilateral connections and graph/visibility rules.
+- [x] Implement signed models/factories/verifiers for every synchronized entity.
+- [x] Implement inventory, graph and bundle construction/application.
+- [x] Implement authentication, exchange lifecycle and Swift-compatible packet encoding.
+- [x] Implement peer state, metadata and application refresh after received changes.
+- [ ] Build/run foundation unit tests when requested and verify Android/iOS interoperability
+  once the socket transport is available.
+
+Foundation JVM unit coverage is listed in [the Android guide](../android/README.md#sync-foundation-unit-coverage).
+It exercises production logic using test repositories/transport; it does not establish
+SQLite/device behavior or replace the shared Python socket scenarios.
 
 Acceptance behavior: valid changes merge idempotently, invalid signed data is
 ignored, stale content cannot resurrect deleted entities, and visibility follows
@@ -148,7 +160,8 @@ Android-only suite execution.
 - [ ] Implement and verify all scheduler scenarios, including busy exchanges and
   onward forwarding.
 - [ ] Implement profile editing, visibility updates and photo revision updates.
-- [ ] Expose connection/introducer queries and the remaining iOS observable state.
+- [x] Expose connection/introducer queries and graph/peer observable state (implemented with milestone 2).
+- [ ] Verify scheduler and graph/peer state behavior through the shared multi-device suite.
 - [ ] Implement production Google Nearby transport and dependency composition.
 
 Acceptance: the entire shared Python suite passes on Android with required

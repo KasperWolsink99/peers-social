@@ -4,8 +4,10 @@ A minimal SwiftUI iOS app configured for [Google Nearby Connections for Swift](h
 
 A native Kotlin Android application layer lives in [`android/`](android/README.md).
 It implements profiles and local content, mirrors the application/storage boundaries
-below, and reuses the Python tests through a debug HTTP adapter. Android UI and peer
-sync are future milestones; see the [completion plan](docs/android-application-plan.md).
+below, and reuses the Python tests through a debug HTTP adapter. Signed graph,
+reconciliation and protocol-9 sync foundations are implemented; Android socket
+test transport, multi-device execution, UI and production Nearby remain future
+milestones. See the [completion plan](docs/android-application-plan.md).
 
 ## Code structure
 
@@ -48,7 +50,7 @@ image directories are injected, as are the identity key store, clock, scheduler,
 sync metadata store, and transport. Production keeps the existing database path,
 image paths, Keychain identifiers, and UserDefaults keys.
 
-The sync engine owns authentication, packet encoding/chunking, protocol version 8,
+The sync engine owns authentication, packet encoding/chunking, protocol version 9,
 and graph-before-content exchange. It calls application callbacks to prepare or
 apply data. Only `NearbyTransport` imports the Nearby SDK; the simulator restriction
 lives there, so a future alternative transport can run the same engine in a
@@ -124,4 +126,4 @@ Graph records already sent in an exchange are excluded from its content bundle. 
 
 The lower profile ID schedules periodic syncs. Either user can request a sync; if both initiate together, the lower profile ID's exchange wins. Each exchange has its own sync ID.
 
-This exchange uses Nearby protocol version 8; devices using older protocol versions are excluded from discovery and connection requests. Both devices must run the updated app.
+This exchange uses Nearby protocol version 9; devices using older protocol versions are excluded from discovery and connection requests. Both devices must run the updated app.

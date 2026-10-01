@@ -65,7 +65,7 @@ private fun SigningIdentity.deletion(kind: DeletedEntityKind, id: UUID, time: Lo
     return unsigned.copy(signature = sign(unsigned.payload()))
 }
 
-private fun verify(author: Profile, signature: ByteArray, payload: () -> ByteArray): Boolean = try {
+internal fun verifyEntity(author: Profile, signature: ByteArray, payload: () -> ByteArray): Boolean = try {
     if (!verifyProfile(author) || signature.size != 64) false else {
         val bytes = payload()
         Ed25519Signer().run {
@@ -76,17 +76,18 @@ private fun verify(author: Profile, signature: ByteArray, payload: () -> ByteArr
     }
 } catch (_: Exception) { false }
 
-fun verifyPost(post: Post, author: Profile, image: ByteArray): Boolean =
-    post.formatVersion == 2 && post.posterId == author.id && post.imageHash.contentEquals(sha256(image)) &&
-        verify(author, post.signature) { post.payload() }
+fun verifyPost(post: Post, author: Profile, image: ByteArray? = null): Boolean =
+    post.formatVersion == 2 && post.posterId == author.id &&
+        (image == null || post.imageHash.contentEquals(sha256(image))) &&
+        verifyEntity(author, post.signature) { post.payload() }
 fun verifyComment(comment: Comment, author: Profile): Boolean =
     comment.formatVersion == 2 && comment.authorId == author.id &&
-        verify(author, comment.signature) { comment.payload() }
+        verifyEntity(author, comment.signature) { comment.payload() }
 fun verifyLike(like: Like, author: Profile): Boolean =
     like.formatVersion == 2 && like.profileId == author.id &&
-        verify(author, like.signature) { like.payload() }
+        verifyEntity(author, like.signature) { like.payload() }
 fun verifyDeletion(deletion: DeletionTombstone, author: Profile): Boolean =
     deletion.formatVersion == 3 && deletion.authorId == author.id &&
         deletion.sequence > 0 && deletion.deletedAt > -1_000_000_000_000_000L &&
         deletion.deletedAt < 1_000_000_000_000_000L &&
-        verify(author, deletion.signature) { deletion.payload() }
+        verifyEntity(author, deletion.signature) { deletion.payload() }

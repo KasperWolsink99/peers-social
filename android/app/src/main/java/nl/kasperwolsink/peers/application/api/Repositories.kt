@@ -6,16 +6,26 @@ import nl.kasperwolsink.peers.application.domain.Post
 import nl.kasperwolsink.peers.application.domain.Comment
 import nl.kasperwolsink.peers.application.domain.Like
 import nl.kasperwolsink.peers.application.domain.DeletionTombstone
+import nl.kasperwolsink.peers.application.domain.ProfileConnection
 import java.util.UUID
+import nl.kasperwolsink.peers.application.sync.SyncMetadataStore
 
 interface ProfileRepository {
     fun loadCurrent(): Profile?
+    fun loadProfiles(): List<Profile>
+    fun save(profile: Profile)
     fun saveCurrent(profile: Profile)
 }
 
 interface ProfilePhotoRepository {
+    fun loadPhotos(): List<ProfilePhoto>
     fun save(photo: ProfilePhoto, image: ByteArray)
     fun loadImage(profileId: String): ByteArray?
+}
+
+interface ConnectionRepository {
+    fun loadConnections(): List<ProfileConnection>
+    fun save(connection: ProfileConnection)
 }
 
 interface PostRepository {
@@ -41,6 +51,8 @@ class ApplicationRepositories(
     val photos: ProfilePhotoRepository,
     val posts: PostRepository,
     val interactions: InteractionRepository,
+    val connections: ConnectionRepository,
+    val syncMetadata: SyncMetadataStore,
     private val closeStorage: () -> Unit,
 ) : AutoCloseable {
     override fun close() = closeStorage()

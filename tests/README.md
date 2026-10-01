@@ -4,7 +4,8 @@ These pytest scenarios call the production application API through the test HTTP
 adapter. The assertions and HTTP client are platform-independent. Launchers support
 iOS simulators and Android local content through the same HTTP contract. Android
 implements profiles, posts, comments, likes and local deletion; select local
-scenarios explicitly rather than running the full suite. Peer sync remains pending.
+scenarios explicitly rather than running the full suite. Sync foundations exist,
+but Android socket transport, peer HTTP adapters and multi-device fixtures remain pending.
 
 ## Android local application scenarios
 

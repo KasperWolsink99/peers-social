@@ -33,22 +33,28 @@ class SigningIdentity(seed: ByteArray) {
         generateSignature()
     }
 
-    fun profile(username: String, name: String, bio: String, visibility: PostVisibility): Profile {
-        val unsigned = Profile(profileId, publicKey, username, name, bio, visibility, signature = byteArrayOf())
+    fun profile(username: String, name: String, bio: String, visibility: PostVisibility,
+                connectionCount: Int = 0, revision: Long = 1): Profile {
+        val unsigned = Profile(profileId, publicKey, username, name, bio, visibility,
+            connectionCount = connectionCount, revision = revision, signature = byteArrayOf())
         return unsigned.copy(signature = sign(profilePayload(unsigned)))
     }
 
-    fun photo(image: ByteArray): ProfilePhoto {
+    fun photo(image: ByteArray, revision: Long = 1): ProfilePhoto {
         val hash = sha256(image)
         val payload = CanonicalEncoder("peers:profile-photo:v2")
-            .bytes(profileId.toByteArray(Charsets.UTF_8)).bytes(hash).integer(1).finish()
-        return ProfilePhoto(profileId, hash, signature = sign(payload))
+            .bytes(profileId.toByteArray(Charsets.UTF_8)).bytes(hash).integer(revision).finish()
+        return ProfilePhoto(profileId, hash, revision = revision, signature = sign(payload))
     }
 }
 
 fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
 
-fun verifyProfile(profile: Profile): Boolean {
+fun verifyProfile(profile: Profile): Boolean = try {
+    verifyProfilePayload(profile)
+} catch (_: Exception) { false }
+
+private fun verifyProfilePayload(profile: Profile): Boolean {
     if (profile.formatVersion != 2 || profile.publicKey.size != 32 || profile.signature.size != 64) return false
     if (profile.id != sha256(profile.publicKey).joinToString("") { "%02x".format(it) }) return false
     val payload = profilePayload(profile)

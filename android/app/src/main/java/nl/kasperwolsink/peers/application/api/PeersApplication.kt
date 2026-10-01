@@ -18,6 +18,11 @@ import nl.kasperwolsink.peers.application.domain.post
 import nl.kasperwolsink.peers.application.domain.verifyDeletion
 import nl.kasperwolsink.peers.application.domain.verifyProfile
 import java.util.UUID
+import nl.kasperwolsink.peers.application.domain.ConnectionGraph
+import nl.kasperwolsink.peers.application.domain.ContentVisibility
+import nl.kasperwolsink.peers.application.domain.ProfileConnection
+import nl.kasperwolsink.peers.application.domain.verifyPhoto
+import nl.kasperwolsink.peers.application.sync.*
 
 fun interface ApplicationClock { fun now(): Long }
 
@@ -38,6 +43,12 @@ data class StorageSnapshot(
     val deletions: List<DeletionTombstone>, val validDeletionSignatures: Boolean,
 )
 
+data class GraphState(
+    val profiles: Map<String, Profile> = emptyMap(), val profilePhotos: Map<String, ByteArray> = emptyMap(),
+    val connectedProfileIds: Set<String> = emptySet(), val connectionsByProfile: Map<String, Set<String>> = emptyMap(),
+    val distances: Map<String, Int> = emptyMap(), val introducers: Map<String, Set<String>> = emptyMap(),
+)
+
 sealed interface ProfileState {
     data object Loading : ProfileState
     data class NeedsProfile(val error: String? = null) : ProfileState
@@ -52,20 +63,46 @@ class PeersApplication(
     private val identityService: IdentityService,
     private val makeRepositories: () -> ApplicationRepositories,
     private val clock: ApplicationClock = ApplicationClock { System.currentTimeMillis() },
+    transport: PeerTransport = DisabledPeerTransport(),
+    scheduler: SyncScheduler = ExecutorSyncScheduler(),
+    timing: SyncTiming = SyncTiming(),
 ) : AutoCloseable {
     private val mutableState = MutableStateFlow<ProfileState>(ProfileState.Loading)
     val profileState: StateFlow<ProfileState> = mutableState.asStateFlow()
     private val mutableContent = MutableStateFlow(ContentState())
     val contentState: StateFlow<ContentState> = mutableContent.asStateFlow()
+    private val mutableGraph = MutableStateFlow(GraphState())
+    val graphState: StateFlow<GraphState> = mutableGraph.asStateFlow()
     private var repositories: ApplicationRepositories? = null
+    private val syncEngine: SyncEngine = SyncEngine(transport, clock, scheduler, object : SyncMetadataStore {
+        override fun lastSyncDate(profileId: String) = storage().syncMetadata.lastSyncDate(profileId)
+        override fun setLastSyncDate(profileId: String, date: Long) = storage().syncMetadata.setLastSyncDate(profileId, date)
+    }, object : SyncCallbacks {
+        override fun isExistingConnection(profileId: String) = profileId in mutableGraph.value.connectedProfileIds
+        override fun establishConnection(profile: Profile, local: ProfileConnection, remote: ProfileConnection) = syncApply {
+            syncData().applyGraph(SyncGraph(listOf(profile), listOf(local, remote)))
+            refreshConnectionCount()
+        }
+        override fun inventory() = syncRead { syncData().makeInventory() }
+        override fun graph(inventory: SyncInventory) = syncRead { syncData().makeGraph(inventory) }
+        override fun applyGraph(graph: SyncGraph) = syncApply { syncData().applyGraph(graph); refreshConnectionCount() }
+        override fun bundle(recipientId: String, inventory: SyncInventory) = syncRead { syncData().makeBundle(recipientId, inventory) }
+        override fun applyBundle(bundle: SyncBundle) = syncApply {
+            syncData().applyBundle(bundle, checkNotNull(currentProfile))
+            refreshConnectionCount()
+        }
+    }, this, timing)
+    val peerState: StateFlow<PeerState> = syncEngine.state
     val currentProfile: Profile? get() = (profileState.value as? ProfileState.Ready)?.profile
 
     init { retryStartup() }
 
     @Synchronized
     fun retryStartup() {
+        syncEngine.stop()
         mutableState.value = ProfileState.Loading
         mutableContent.value = ContentState()
+        mutableGraph.value = GraphState()
         try {
             repositories?.close()
             repositories = null
@@ -76,7 +113,11 @@ class PeersApplication(
                 check(identityService.load()?.profileId == profile.id) { "The profile signing key is unavailable." }
             }
             mutableState.value = profile?.let { ProfileState.Ready(it) } ?: ProfileState.NeedsProfile()
-            if (profile != null) reloadContent()
+            if (profile != null) {
+                refreshConnectionCount()
+                reloadContent()
+                syncEngine.start(checkNotNull(currentProfile), identity())
+            }
         } catch (error: Exception) {
             mutableState.value = ProfileState.Failed(error.message ?: "Could not load the profile.")
         }
@@ -98,6 +139,7 @@ class PeersApplication(
             if (image != null) storage.photos.save(identity.photo(image), image)
             mutableState.value = ProfileState.Ready(profile)
             reloadContent()
+            syncEngine.start(profile, identity)
             return profile
         } catch (error: Exception) {
             mutableState.value = ProfileState.NeedsProfile(error.message ?: "Could not create the profile.")
@@ -105,7 +147,39 @@ class PeersApplication(
         }
     }
 
-    private fun storage() = checkNotNull(repositories) { "The database is unavailable." }
+    private fun storage(): ApplicationRepositories = checkNotNull(repositories) { "The database is unavailable." }
+    private fun syncData() = SyncDataService(storage())
+    private fun <T> syncRead(action: () -> T): T? = try { action() } catch (error: Exception) {
+        mutableContent.value = mutableContent.value.copy(error = error.message ?: "Could not prepare sync data.")
+        null
+    }
+    private fun syncApply(action: () -> Unit): Boolean = try {
+        action()
+        reloadContent()
+        true
+    } catch (error: Exception) {
+        // Earlier verified records may have committed; refresh even after a partial failure.
+        runCatching { reloadContent() }
+        mutableContent.value = mutableContent.value.copy(error = error.message ?: "Could not apply sync data.")
+        false
+    }
+    private fun refreshConnectionCount() {
+        val current = currentProfile ?: return
+        val storage = storage()
+        val profile = storage.profiles.loadCurrent() ?: current
+        check(verifyProfile(profile) && profile.id == current.id) { "The saved current profile is invalid." }
+        mutableState.value = ProfileState.Ready(profile)
+        syncEngine.updateCurrentProfile(profile)
+        val profiles = storage.profiles.loadProfiles().associateBy { it.id }
+        val count = ConnectionGraph.adjacency(profiles, storage.connections.loadConnections())[profile.id].orEmpty().size
+        if (count != profile.connectionCount) {
+            val updated = identity().profile(profile.username, profile.name, profile.bio, profile.postVisibility,
+                count, Math.addExact(profile.revision, 1L))
+            storage.profiles.saveCurrent(updated)
+            mutableState.value = ProfileState.Ready(updated)
+            syncEngine.updateCurrentProfile(updated)
+        }
+    }
     private fun identity(): SigningIdentity {
         val profile = checkNotNull(currentProfile) { "Create a profile first." }
         return checkNotNull(identityService.load()) { "The signing key is unavailable." }.also {
@@ -128,6 +202,7 @@ class PeersApplication(
         storage().posts.saveImage(post.imageId, image)
         storage().posts.save(post)
         reloadContent()
+        syncEngine.requestSync(SyncReason.LOCAL_DATA_CHANGED)
         post
     }
 
@@ -140,6 +215,7 @@ class PeersApplication(
         val comment = signer.comment(postId, trimmed, clock.now())
         storage().interactions.save(comment)
         reloadContent()
+        syncEngine.requestSync(SyncReason.LOCAL_DATA_CHANGED)
         comment
     }
 
@@ -153,10 +229,11 @@ class PeersApplication(
         val liked = previous?.isLiked != true
         storage().interactions.save(signer.like(postId, liked, Math.addExact(previous?.sequence ?: 0L, 1L)))
         reloadContent()
+        syncEngine.requestSync(SyncReason.LOCAL_DATA_CHANGED)
         liked
     }
 
-    private fun requirePost(id: UUID): Post = storage().posts.loadPosts().firstOrNull { it.id == id }
+    private fun requirePost(id: UUID): Post = mutableContent.value.posts.firstOrNull { it.id == id }
         ?: throw ContentRejected(ContentRejection.NOT_FOUND, "Post not found.")
 
     @Synchronized
@@ -169,12 +246,13 @@ class PeersApplication(
         check(verifyDeletion(deletion, checkNotNull(currentProfile))) { "Invalid deletion signature." }
         storage().interactions.applyDeletion(deletion)
         reloadContent()
+        syncEngine.requestSync(SyncReason.LOCAL_DATA_CHANGED)
     }
 
     @Synchronized
     fun deleteComment(id: UUID): Unit = contentAction {
         val signer = identity()
-        val comment = storage().interactions.loadComments().firstOrNull { it.id == id }
+        val comment = mutableContent.value.commentsByPost.values.flatten().firstOrNull { it.id == id }
             ?: throw ContentRejected(ContentRejection.NOT_FOUND, "Comment not found.")
         if (comment.authorId != signer.profileId) throw ContentRejected(ContentRejection.NOT_AUTHOR,
             "Only the author can delete this comment.")
@@ -182,14 +260,27 @@ class PeersApplication(
         check(verifyDeletion(deletion, checkNotNull(currentProfile))) { "Invalid deletion signature." }
         storage().interactions.applyDeletion(deletion)
         reloadContent()
+        syncEngine.requestSync(SyncReason.LOCAL_DATA_CHANGED)
     }
 
     @Synchronized
     fun reloadContent(): Unit = contentAction {
         val profile = checkNotNull(currentProfile) { "Create a profile first." }
         val storage = storage()
-        // Remote profiles and graph-based visibility are introduced in the sync milestone.
-        val posts = storage.posts.loadPosts().filter { it.posterId == profile.id }
+        val profiles = storage.profiles.loadProfiles().associateBy { it.id }
+        val connections = storage.connections.loadConnections()
+        val reachability = ConnectionGraph.reachability(profile.id, profiles, connections)
+        val adjacency = ConnectionGraph.adjacency(profiles, connections)
+        val photos = storage.photos.loadPhotos().mapNotNull { photo ->
+            val author = profiles[photo.profileId]
+            storage.photos.loadImage(photo.profileId)?.takeIf { author != null && verifyPhoto(photo, author, it) }
+                ?.let { photo.profileId to it }
+        }.toMap()
+        mutableGraph.value = GraphState(profiles, photos, reachability.distances.filterValues { it == 1 }.keys,
+            profiles.keys.associateWith { adjacency[it].orEmpty() }, reachability.distances, reachability.introducers)
+        val posts = storage.posts.loadPosts().filter { post ->
+            profiles[post.posterId]?.let { ContentVisibility.canView(it, profile.id, reachability.distances) } == true
+        }
         val postIds = posts.map { it.id }.toSet()
         val images = posts.mapNotNull { post -> storage.posts.loadImage(post.imageId)?.let { post.imageId to it } }.toMap()
         val likes = storage.interactions.loadLikes().filter { it.postId in postIds }
@@ -204,11 +295,14 @@ class PeersApplication(
 
     @Synchronized
     fun storageSnapshot(): StorageSnapshot {
-        val profile = checkNotNull(currentProfile) { "Create a profile first." }
+        checkNotNull(currentProfile) { "Create a profile first." }
         val storage = storage()
+        val profiles = storage.profiles.loadProfiles().associateBy { it.id }
         val deletions = storage.interactions.loadDeletions()
         return StorageSnapshot(storage.posts.loadPosts(), storage.interactions.loadComments(),
-            storage.interactions.loadLikes(), deletions, deletions.all { verifyDeletion(it, profile) })
+            storage.interactions.loadLikes(), deletions, deletions.all { deletion ->
+                profiles[deletion.authorId]?.let { verifyDeletion(deletion, it) } == true
+            })
     }
 
     @Synchronized
@@ -218,7 +312,42 @@ class PeersApplication(
     }
 
     @Synchronized
-    override fun close() { repositories?.close(); repositories = null }
+    override fun close() { syncEngine.close(); repositories?.close(); repositories = null }
+
+    @Synchronized
+    fun requestNearbyConnection(endpoint: String) = syncEngine.requestConnection(endpoint)
+    @Synchronized
+    fun respondToNearbyRequest(accept: Boolean) = syncEngine.respondToIncomingRequest(accept)
+    @Synchronized
+    fun requestSync() = syncEngine.requestSync()
+    @Synchronized
+    fun lastSyncDate(profileId: String) = syncEngine.lastSyncDate(profileId)
+    @Synchronized
+    fun isConnected(profileId: String) = profileId in mutableGraph.value.connectedProfileIds
+    @Synchronized
+    fun connections(profileId: String): List<Profile> = mutableGraph.value.connectionsByProfile[profileId].orEmpty()
+        .mapNotNull { mutableGraph.value.profiles[it] }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    @Synchronized
+    fun canViewPosts(profile: Profile): Boolean = ContentVisibility.canView(profile, currentProfile?.id, mutableGraph.value.distances)
+    @Synchronized
+    fun introducers(profileId: String): List<Profile> = if ((mutableGraph.value.distances[profileId] ?: 0) <= 1) emptyList() else
+        mutableGraph.value.introducers[profileId].orEmpty().mapNotNull { mutableGraph.value.profiles[it] }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    @Synchronized
+    fun profilePhoto(profileId: String): ByteArray? = if (profileId == currentProfile?.id || profileId in mutableGraph.value.distances)
+        mutableGraph.value.profilePhotos[profileId] else null
+
+    // Thin Debug adapters will use these same production reconciliation operations.
+    @Synchronized
+    fun syncInventory(): SyncInventory = syncData().makeInventory()
+    @Synchronized
+    fun exportSyncBundle(recipientId: String, inventory: SyncInventory = SyncInventory()): SyncBundle =
+        syncData().makeBundle(recipientId, inventory)
+    @Synchronized
+    fun importSyncBundle(bundle: SyncBundle): Boolean = syncApply {
+        syncData().applyBundle(bundle, checkNotNull(currentProfile))
+        refreshConnectionCount()
+    }
 }
 
 // Foundation whitespacesAndNewlines includes Unicode separators and NEXT LINE.

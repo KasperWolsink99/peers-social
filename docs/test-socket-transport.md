@@ -31,9 +31,10 @@ This API is runner-only and is not exposed to apps on the wire. Relay shutdown
 closes all app connections. Fixtures stop apps and the relay even after failures.
 The launcher replaces inherited relay environment settings for each launch.
 
-A future Android launcher must route its emulator to this host listener and map
-its HTTP listener to the runner (for example using adb forwarding/reverse
-forwarding). Neither Android launcher nor Android transport exists in this repo.
+A future Android peer launcher must route its emulator to this host listener and
+map its HTTP listener to the runner (for example using adb forwarding/reverse
+forwarding). The Android HTTP launcher and sync engine exist, but relay configuration,
+socket transport and multi-device fixtures are still pending.
 The framing and event contract below are platform independent; actual sync bytes
 must also match the production sync protocol across platforms.
 

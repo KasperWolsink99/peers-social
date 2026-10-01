@@ -1,8 +1,10 @@
-# Peers for Android: local content milestone
+# Peers for Android: sync foundations milestone
 
 Native Kotlin application with a minimal foreground activity. The application
-layer implements profiles, posts/feed, comments, likes and signed deletion.
-Feature UI, connections, sync, and Google Nearby remain unimplemented.
+layer implements profiles, posts/feed, comments, likes, signed deletion, connection
+graphs, visibility, inventory/bundle reconciliation and the protocol-9 sync engine.
+Feature UI, socket test transport/multi-device fixtures and Google Nearby remain
+unimplemented. Normal and Debug launches still use disabled transport.
 See the [Android application completion plan](../docs/android-application-plan.md)
 for remaining iOS parity work, shared-suite coverage, and implementation milestones.
 The shared Python local scenarios exercise the production application layer
@@ -19,6 +21,7 @@ app/src/main/java/nl/kasperwolsink/peers/
     api/                    PeersApplication, observable state, repository interfaces
     domain/                 Signed profiles/content/deletions, Ed25519 identity, canonical payloads
     storage/                SQLite repositories, image files, encrypted private-key storage
+    sync/                   Authentication, wire codec, reconciliation, scheduling, transport contracts
 app/src/debug/              Test composition and loopback HTTP adapter
 app/src/release/            Production composition only
 ```
@@ -36,6 +39,31 @@ deletion tombstones use version 3, matching iOS. Post deletion records a tombsto
 and cascades comments/likes in one transaction. Comment deletion preserves its
 surrounding post. Tombstones suppress later writes of the same authored entity;
 unused image files and atomic recovery files are removed after content reload.
+
+`graphState` exposes remote profiles/photos, bilateral connection IDs, distances
+and shortest-path introducers. Graph edges require valid signed approvals from
+both profiles; feed visibility follows the author's setting at distances 1/2/3.
+Connection changes re-sign the current profile with its updated count and revision.
+`peerState` exposes discovery, approval and exchange progress; successful sync
+dates persist in SQLite. Storage, clock, transport, scheduler and timing can be
+injected; engine callbacks/timers serialize with application actions on one monitor.
+
+Sync exchanges authenticate signed profiles with a challenge/proof binding both
+identities, then exchange inventories, graph changes, missing content and completion
+acknowledgements. Incoming records are signature/hash checked and merged by ID,
+revision or sequence. Tombstones apply before content, preventing resurrection.
+Missing/corrupt post images and same-revision photos can be repaired.
+
+`SyncCodec` explicitly matches Swift Codable: base64 binary fields, numeric visibility,
+case objects for wire messages (including `_0` for an unlabeled connection), and
+alternating UUID/hash arrays for UUID-keyed inventory maps. Peer packet dates use
+seconds since 2001-01-01; diagnostic bundles use Unix milliseconds. Packet chunks
+are at most 20,000 bytes and reassemble by transfer UUID/index/count. Compatibility
+has been reviewed against the iOS source but is not yet device-validated.
+
+The engine includes debounce/maximum-wait/fallback hooks, immediate manual/reconnect
+sync, busy-exchange follow-ups and inventory-based onward forwarding. Shared Python
+scheduler verification and Debug timing/event adapters remain later milestones.
 
 Profile creation trims whitespace, defaults bio to empty and visibility to 1,
 accepts visibility 1/2/3, and preserves the HTTP duplicate-profile/error contract.
@@ -138,6 +166,29 @@ profile contents/identity, a new process run ID, and duplicate rejection after
 restart. `test_content_and_deletions_survive_process_restart` also checks persisted
 content, images, interactions, tombstones, continuing like sequences and signing
 after restart. Both skip on iOS because that launcher currently always creates fresh storage.
+
+## Sync foundation unit coverage
+
+JVM unit tests under `app/src/test/` exercise the production Kotlin application,
+signing, graph, codec and sync engine with in-memory repositories and a queued
+packet transport. They complement the shared Python real-storage/device scenarios;
+the Android runner still selects only local HTTP scenarios. These unit tests were
+added without running builds/tests; validation is pending.
+
+- `SigningAndGraphTest`: signed approval fields, challenge/both-identity proof
+  binding, photo revision/hash binding, bilateral graph validation, shortest
+  introducers, depth limit and visibility.
+- `SyncDataServiceTest`: empty unchanged deltas; corrupt post/missing photo repair;
+  interaction-only deltas and stale like rejection; post/comment deletions before
+  and after content; replay/idempotence; tampered entity ID/author/date before and
+  after content; signed profile/connection version merges; outgoing/incoming
+  visibility; invalid content signatures and image hashes.
+- `SyncCodecTest`: Swift-shaped UUID dictionaries, base64, packets and enum cases;
+  Foundation/Unix date encodings and preserved signature validity; malformed JSON
+  types/base64/UTF-8, unknown cases and incomplete UUID map pairs.
+- `SyncEngineTest`: approved challenge/proof exchange with chunked content,
+  interactions, metadata, signed connection counts and deletion propagation;
+  rejection/departure; bad proofs; inconsistent packet counts; automatic reconnect.
 
 Implementation references: [AGP compatibility](https://developer.android.com/build/releases/agp-8-9-0-release-notes),
 [adb forwarding and activity launch](https://developer.android.com/tools/adb),

@@ -131,7 +131,7 @@ def sync_timing(request):
 @pytest.fixture
 def peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
     if pytestconfig.getoption("--platform") != "ios":
-        raise pytest.UsageError("Android peer sync is not implemented; select local scenarios with scripts/test-android.sh")
+        raise pytest.UsageError("Android multi-device test support is not implemented; select local scenarios with scripts/test-android.sh")
     second_device = pytestconfig.getoption("--ios-peer-device")
     if not second_device:
         raise pytest.UsageError("Pass --ios-device and --ios-peer-device for two-app sync scenarios")
@@ -156,7 +156,7 @@ def peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
 @pytest.fixture
 def three_peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
     if pytestconfig.getoption("--platform") != "ios":
-        raise pytest.UsageError("Android peer sync is not implemented; select local scenarios with scripts/test-android.sh")
+        raise pytest.UsageError("Android multi-device test support is not implemented; select local scenarios with scripts/test-android.sh")
     if pytestconfig.getoption("--skip-onward-propagation"):
         pytest.skip("Onward-propagation scenarios explicitly disabled")
     devices = [pytestconfig.getoption(name) for name in
