@@ -47,16 +47,14 @@ installed. Shared assertions remain unchanged.
 The launcher uses `adb` HTTP forwarding, relay reverse forwarding, isolated
 per-test storage, and logcat capture.
 `test_profile_survives_process_restart` additionally verifies profile and identity
-reload and duplicate rejection after a process restart. This scenario skips on iOS
-until its launcher supports retaining a test namespace. Existing profile assertions
+reload and duplicate rejection after a process restart on both Android and iOS. Existing profile assertions
 and `AppClient` are shared without platform branches.
 
 The full suite also includes `test_posts.py`, `test_http_contract.py`,
 `test_local_content.py`, `test_content_persistence.py` and all deletion tests. Local interaction scenarios cover attribution/trimming, image
 hashes, increasing like sequences, empty-comment rejection, missing content and
 profile prerequisites. Content restart coverage checks images, comments, likes,
-tombstones and continuing signing/like sequences. Restart scenarios skip on iOS
-until its launcher supports preserving a namespace. Build/device validation of
+tombstones and continuing signing/like sequences on both platforms. Build/device validation of
 the Android implementation is pending.
 
 ## iOS one-command run
@@ -110,7 +108,8 @@ The first run needs network access for Python dependencies and Xcode packages.
 For running pytest directly, you need a booted iOS simulator with an already-built
 Debug Peers app installed. The pytest launcher does not build/install the app or
 boot simulators; the shell script above performs those steps. Each test restarts
-the app because the HTTP adapter has no reset endpoint.
+the app with a fresh UUID data namespace, which the launcher deletes after the test.
+Explicit persistence tests reuse that namespace across process restarts within the test.
 
 ## Manual install and run
 
@@ -172,8 +171,8 @@ ambient proxy configuration for localhost traffic.
 
 All test data is generated through HTTP application operations. GET `/feed`
 reloads persisted data, so the post round-trip exercises storage as well as the
-in-memory create operation. It does not verify persistence across app restarts:
-relaunching intentionally creates a fresh data namespace. Deletion diagnostics expose signed records and the production verifier result;
+in-memory create operation. Separate profile and content persistence scenarios verify
+that data survives process restarts within a test. Deletion diagnostics expose signed records and the production verifier result;
 the Python suite does not implement a second cryptographic verifier.
 
 Peer synchronization uses a local socket relay and the two automatically selected

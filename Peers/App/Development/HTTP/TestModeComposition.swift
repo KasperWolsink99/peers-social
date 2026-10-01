@@ -42,10 +42,18 @@ struct TestModeConfiguration {
             }
             socket = SocketTransportConfiguration(host: host, port: relayPort, endpoint: endpoint, token: token)
         } else { socket = nil }
-        // A new namespace every launch, never a caller-supplied production path.
-        directory = FileManager.default.temporaryDirectory
+        // The launcher can preserve a UUID namespace for an explicit restart test.
+        // Never accept a caller-supplied filesystem path.
+        let namespace = environment["PEERS_TEST_NAMESPACE"] ?? UUID().uuidString.lowercased()
+        guard let namespaceID = UUID(uuidString: namespace),
+              namespaceID.uuidString.lowercased() == namespace else {
+            throw NSError(domain: "PeersTestMode", code: 5, userInfo:
+                [NSLocalizedDescriptionKey: "PEERS_TEST_NAMESPACE must be a canonical UUID."])
+        }
+        directory = try FileManager.default.url(for: .applicationSupportDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: true)
             .appendingPathComponent("PeersHTTPTests", isDirectory: true)
-            .appendingPathComponent(runID, isDirectory: true)
+            .appendingPathComponent(namespace, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 }

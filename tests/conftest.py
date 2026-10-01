@@ -180,8 +180,6 @@ def three_peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
 @pytest.fixture
 def restart_app(request, pytestconfig, tmp_path, seen_runs):
     """Optional launcher capability; HTTP assertions remain platform-independent."""
-    if pytestconfig.getoption("--platform") != "android":
-        pytest.skip("The iOS launcher does not yet support preserving a namespace across restart")
     launcher = request.getfixturevalue("launcher")
     client = request.getfixturevalue("app")
 
