@@ -49,7 +49,7 @@ fun ProfileScreen(profile: Profile, current: Profile, content: ContentState, gra
             EmptyState("No Posts Yet", if (own) "Share your first moment to start your profile grid." else "${profile.name} hasn't shared any moments yet.", if (own) "Create your first post" else null, onCreate)
         }
         else items(posts, key = { it.id.toString() }) { post ->
-            Photo(content.postImages[post.imageId], post.description.ifEmpty { "Open post" }, Modifier.fillMaxWidth().aspectRatio(1f).clickable { onPost(post.id) })
+            Photo(post.images.firstOrNull()?.let { content.postImages[it.id] }, post.description.ifEmpty { "Open post" }, Modifier.fillMaxWidth().aspectRatio(1f).clickable { onPost(post.id) })
         }
     }
 }
