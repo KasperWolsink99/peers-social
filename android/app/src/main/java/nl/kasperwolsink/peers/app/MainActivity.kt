@@ -1,64 +1,64 @@
 package nl.kasperwolsink.peers.app
 
-import android.app.Activity
-import android.os.Bundle
-import android.os.Build
 import android.Manifest
 import android.content.pm.PackageManager
-import android.util.Log
-import android.view.WindowManager
-import android.widget.TextView
-import java.util.concurrent.Executors
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.*
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import nl.kasperwolsink.peers.application.api.PeersApplication
+import nl.kasperwolsink.peers.app.ui.PeersRoot
+import nl.kasperwolsink.peers.app.ui.PeersTheme
+import nl.kasperwolsink.peers.app.ui.StatusScreen
 
-/** Only a foreground host for this application-layer milestone. */
-class MainActivity : Activity() {
-    private val startup = Executors.newSingleThreadExecutor()
+class MainActivity : ComponentActivity() {
+    private var peers by mutableStateOf<PeersApplication?>(null)
+    private var startupError by mutableStateOf<String?>(null)
+    private var permissionDenied by mutableStateOf(false)
+    private val permissionRequest = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        permissionDenied = nearbyPermissions().any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (!permissionDenied) startApplication()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val label = TextView(this).apply { text = "Peers"; gravity = android.view.Gravity.CENTER }
-        setContentView(label)
-        if (!VariantComposition.isTestMode(intent)) {
-            val missing = nearbyPermissions().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-            if (missing.isNotEmpty()) {
-                requestPermissions(missing.toTypedArray(), 1)
-                return
+        enableEdgeToEdge()
+        setContent {
+            PeersTheme {
+                val active = peers
+                when {
+                    permissionDenied -> StatusScreen("Nearby permissions are required", "Allow nearby access to discover and share with people around you.", "Try Again", ::requestNearbyPermissions)
+                    startupError != null -> StatusScreen("Peers could not start", startupError.orEmpty(), "Try Again", ::startApplication)
+                    active != null -> PeersRoot(active)
+                    else -> StatusScreen("Finding your peers…")
+                }
             }
         }
-        startApplication(label)
+        if (VariantComposition.isTestMode(intent) || nearbyPermissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) startApplication()
+        else requestNearbyPermissions()
     }
+
+    private fun requestNearbyPermissions() { permissionRequest.launch(nearbyPermissions().toTypedArray()) }
+    private fun startApplication() {
+        startupError = null
+        lifecycleScope.launch {
+            try { peers = withContext(Dispatchers.IO) { (application as PeersApp).start(intent) } }
+            catch (error: Exception) { startupError = error.message ?: "Please try again." }
+        }
+    }
+    // The pinned Nearby SDK also requires location on Android 13+. Request
+    // coarse and fine together so Android 12+ can present its location prompt.
     private fun nearbyPermissions(): List<String> = when {
-        Build.VERSION.SDK_INT >= 33 -> listOf(Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE,
-            Manifest.permission.NEARBY_WIFI_DEVICES)
-        Build.VERSION.SDK_INT >= 31 -> listOf(Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE,
-            Manifest.permission.ACCESS_FINE_LOCATION)
-        Build.VERSION.SDK_INT >= 29 -> listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        Build.VERSION.SDK_INT >= 33 -> listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.NEARBY_WIFI_DEVICES, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+        Build.VERSION.SDK_INT >= 31 -> listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+        Build.VERSION.SDK_INT >= 29 -> listOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
         else -> listOf(Manifest.permission.ACCESS_COARSE_LOCATION)
     }
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 1) {
-            val label = TextView(this).apply { gravity = android.view.Gravity.CENTER }
-            setContentView(label)
-            if (nearbyPermissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) {
-                label.text = "Peers"
-                startApplication(label)
-            } else {
-                label.text = "Nearby permissions are required. Tap to retry."
-                label.setOnClickListener { requestPermissions(nearbyPermissions().toTypedArray(), 1) }
-            }
-        }
-    }
-    private fun startApplication(label: TextView) {
-        startup.execute {
-            try { (application as PeersApp).start(intent) }
-            catch (error: Exception) {
-                Log.e("Peers", "Application startup failed", error)
-                runOnUiThread { if (!isDestroyed) label.text = "Peers could not start." }
-            }
-        }
-    }
-    override fun onDestroy() { startup.shutdown(); super.onDestroy() }
 }
