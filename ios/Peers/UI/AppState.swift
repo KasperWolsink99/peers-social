@@ -87,7 +87,7 @@ final class AppState: ObservableObject {
     }
 
     @discardableResult
-    func savePost(description: String, imageData: Data, posterId: ProfileID) -> Bool {
+    func savePost(description: String, imageData: [Data], posterId: ProfileID) -> Bool {
         application.savePost(description: description, imageData: imageData, posterId: posterId)
     }
 

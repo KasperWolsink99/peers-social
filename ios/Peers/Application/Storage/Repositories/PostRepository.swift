@@ -26,8 +26,7 @@ final class PostRepository: PostRepositoryProtocol {
     private func loadPosts(query: Table) throws -> [Post] {
         try database.prepare(query).map { row in
             guard
-                let id = UUID(uuidString: row[DatabaseSchema.Posts.id]),
-                let imageId = UUID(uuidString: row[DatabaseSchema.Posts.imageId])
+                let id = UUID(uuidString: row[DatabaseSchema.Posts.id])
             else {
                 throw PostRepositoryError.invalidIdentifier
             }
@@ -36,8 +35,7 @@ final class PostRepository: PostRepositoryProtocol {
                 id: id,
                 posterId: row[DatabaseSchema.Posts.posterId],
                 description: row[DatabaseSchema.Posts.description],
-                imageId: imageId,
-                imageHash: Data(row[DatabaseSchema.Posts.imageHash].bytes),
+                images: try JSONDecoder().decode([PostImage].self, from: Data(row[DatabaseSchema.Posts.images].bytes)),
                 createdAt: Date(timeIntervalSince1970: row[DatabaseSchema.Posts.createdAt]),
                 formatVersion: Int(row[DatabaseSchema.Posts.formatVersion]),
                 signature: Data(row[DatabaseSchema.Posts.signature].bytes)
@@ -51,8 +49,7 @@ final class PostRepository: PostRepositoryProtocol {
         let values: [Setter] = [
             DatabaseSchema.Posts.posterId <- post.posterId,
             DatabaseSchema.Posts.description <- post.description,
-            DatabaseSchema.Posts.imageId <- post.imageId.uuidString,
-            DatabaseSchema.Posts.imageHash <- Blob(bytes: [UInt8](post.imageHash)),
+            DatabaseSchema.Posts.images <- Blob(bytes: [UInt8](try JSONEncoder().encode(post.images))),
             DatabaseSchema.Posts.createdAt <- post.createdAt.timeIntervalSince1970,
             DatabaseSchema.Posts.formatVersion <- Int64(post.formatVersion),
             DatabaseSchema.Posts.signature <- Blob(bytes: [UInt8](post.signature))
@@ -67,7 +64,7 @@ final class PostRepository: PostRepositoryProtocol {
 
     func removeUnusedImages() throws {
         guard FileManager.default.fileExists(atPath: imageDirectory.path) else { return }
-        let used = Set(try loadPosts().map { $0.imageId.uuidString })
+        let used = Set(try loadPosts().flatMap { $0.images.map { $0.id.uuidString } })
         for file in try FileManager.default.contentsOfDirectory(at: imageDirectory,
                                                                includingPropertiesForKeys: nil) {
             guard UUID(uuidString: file.lastPathComponent) != nil,

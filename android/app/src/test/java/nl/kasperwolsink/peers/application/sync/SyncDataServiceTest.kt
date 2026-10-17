@@ -6,6 +6,29 @@ import org.junit.Test
 import nl.kasperwolsink.peers.application.domain.*
 
 class SyncDataServiceTest {
+    @Test fun galleryTransfersInOrderAndRepairsOnlyTheMissingPicture() {
+        val pair = SyncPair()
+        val pictures = (1..5).map { byteArrayOf(it.toByte()) }
+        val post = pair.alice.post("Gallery", pictures, testTime)
+        pair.source.repositories.posts.save(post)
+        post.images.zip(pictures).forEach { (image, data) -> pair.source.repositories.posts.saveImage(image.id, data) }
+        val bundle = pair.outgoing.makeBundle(pair.bob.profileId, SyncInventory())
+        pair.incoming.applyBundle(bundle.copy(images = bundle.images.dropLast(1)), pair.bob.profile())
+        assertTrue(pair.target.posts.isEmpty())
+        assertTrue(pair.target.images.isEmpty())
+        pair.incoming.applyBundle(bundle, pair.bob.profile())
+        assertEquals(post.images.map { it.id }, pair.target.posts.getValue(post.id).images.map { it.id })
+        post.images.zip(pictures).forEach { (image, data) -> assertArrayEquals(data, pair.target.images[image.id]) }
+        val missing = post.images[2]
+        pair.target.images.remove(missing.id)
+        val repair = pair.outgoing.makeBundle(pair.bob.profileId, pair.incoming.makeInventory())
+        assertEquals(listOf(missing.id), repair.images.map { it.id })
+        pair.incoming.applyBundle(repair, pair.bob.profile())
+        assertArrayEquals(pictures[2], pair.target.images[missing.id])
+        val unchanged = pair.outgoing.makeBundle(pair.bob.profileId, pair.incoming.makeInventory())
+        assertTrue(unchanged.posts.isEmpty() && unchanged.images.isEmpty())
+    }
+
     @Test fun unchangedInventoryOmitsContentAndCorruptImagesAreRepairedAtTheSameRevision() {
         val pair = SyncPair()
         val (post, _) = pair.populate()
@@ -15,16 +38,16 @@ class SyncDataServiceTest {
         assertTrue(unchanged.posts.isEmpty() && unchanged.images.isEmpty() && unchanged.profilePhotos.isEmpty())
         assertTrue(unchanged.likes.isEmpty() && unchanged.comments.isEmpty() && unchanged.profiles.isEmpty())
         assertEquals(pair.incoming.makeInventory(), pair.incoming.makeInventory())
-        pair.target.images[post.imageId] = byteArrayOf(0)
+        pair.target.images[post.images[0].id] = byteArrayOf(0)
         pair.target.photoImages.remove(pair.alice.profileId)
         val inventory = pair.incoming.makeInventory()
-        assertFalse(post.imageId in inventory.images)
+        assertFalse(post.images[0].id in inventory.images)
         assertFalse(pair.alice.profileId in inventory.profilePhotos)
         val repair = pair.outgoing.makeBundle(pair.bob.profileId, inventory)
         assertEquals(listOf(post.id), repair.posts.map { it.id })
         assertEquals(1, repair.profilePhotos.size)
         pair.incoming.applyBundle(repair, pair.bob.profile())
-        assertArrayEquals(image, pair.target.images[post.imageId])
+        assertArrayEquals(image, pair.target.images[post.images[0].id])
         assertArrayEquals(image, pair.target.photoImages[pair.alice.profileId])
         assertEquals(1, pair.target.posts.size)
     }
@@ -100,12 +123,12 @@ class SyncDataServiceTest {
         val eve = identity(3)
         val graph = SyncGraph(listOf(eve.profile()), listOf(pair.alice.connection(eve.profileId), eve.connection(pair.alice.profileId)))
         pair.outgoing.applyGraph(graph); pair.incoming.applyGraph(graph)
-        val hidden = eve.post("Friends only", image, testTime)
-        pair.source.repositories.posts.save(hidden); pair.source.repositories.posts.saveImage(hidden.imageId, image)
+        val hidden = eve.post("Friends only", listOf(image), testTime)
+        pair.source.repositories.posts.save(hidden); pair.source.repositories.posts.saveImage(hidden.images[0].id, image)
         val bundle = pair.outgoing.makeBundle(pair.bob.profileId, SyncInventory())
         assertFalse(hidden.id in bundle.posts.map { it.id })
         pair.incoming.applyBundle(SyncBundle(posts = listOf(hidden, post.copy(description = "tampered")),
-            images = listOf(SyncImage(hidden.imageId, image), SyncImage(post.imageId, image))), pair.bob.profile())
+            images = listOf(SyncImage(hidden.images[0].id, image), SyncImage(post.images[0].id, image))), pair.bob.profile())
         assertTrue(pair.target.posts.isEmpty())
         pair.incoming.applyBundle(bundle.copy(images = bundle.images.map { it.copy(data = byteArrayOf(0)) }), pair.bob.profile())
         assertTrue(pair.target.posts.isEmpty())

@@ -36,7 +36,7 @@ internal class MemoryRepositories {
             }
             override fun saveImage(id: UUID, image: ByteArray) { images[id] = image.copyOf() }
             override fun loadImage(id: UUID) = images[id]?.copyOf()
-            override fun removeUnusedImages() { images.keys.retainAll(posts.values.map { it.imageId }.toSet()) }
+            override fun removeUnusedImages() { images.keys.retainAll(posts.values.flatMap { it.images.map { image -> image.id } }.toSet()) }
         },
         interactions = object : InteractionRepository {
             override fun loadComments() = comments.values.sortedBy { it.createdAt }
@@ -97,9 +97,9 @@ internal class SyncPair {
         source.currentId = alice.profileId; target.currentId = bob.profileId
     }
     fun populate(): Pair<Post, Comment> {
-        val post = alice.post("Hello", image, testTime)
+        val post = alice.post("Hello", listOf(image), testTime)
         val comment = alice.comment(post.id, "Comment", testTime)
-        source.repositories.posts.saveImage(post.imageId, image)
+        source.repositories.posts.saveImage(post.images[0].id, image)
         source.repositories.posts.save(post)
         source.repositories.interactions.save(comment)
         source.repositories.interactions.save(alice.like(post.id, true, 1))

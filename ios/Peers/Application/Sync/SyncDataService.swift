@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Prepares and applies sync data using the same repositories as local actions.
 /// The protocol engine never accesses storage or presentation state directly.
@@ -27,10 +28,13 @@ final class SyncDataService {
         }
         for post in try postRepository.loadPosts() {
             inventory.posts.insert(post.id)
-            if let author = profileMap[post.posterId],
-               let data = try postRepository.loadImage(id: post.imageId),
-               SignedEntityVerifier.verify(post, author: author, imageData: data) {
-                inventory.images[post.imageId] = post.imageHash
+            if let author = profileMap[post.posterId], SignedEntityVerifier.verify(post, author: author) {
+                for image in post.images {
+                    if let data = try postRepository.loadImage(id: image.id),
+                       Data(SHA256.hash(data: data)) == image.hash {
+                        inventory.images[image.id] = image.hash
+                    }
+                }
             }
         }
         for photo in try profilePhotoRepository.loadPhotos() {
@@ -121,10 +125,11 @@ final class SyncDataService {
                              comments.map(\.authorId) + deletions.map(\.authorId))
         let bundledProfileIds = profileIds.union(distances.keys)
         var images: [NearbySyncImage] = []
-        for post in eligiblePosts where inventory.images[post.imageId] != post.imageHash {
-            if let data = try postRepository.loadImage(id: post.imageId),
-               SignedEntityVerifier.verify(post, author: profileMap[post.posterId]!, imageData: data) {
-                images.append(NearbySyncImage(id: post.imageId, data: data))
+        for post in eligiblePosts where SignedEntityVerifier.verify(post, author: profileMap[post.posterId]!) {
+            for image in post.images where inventory.images[image.id] != image.hash {
+                if let data = try postRepository.loadImage(id: image.id), Data(SHA256.hash(data: data)) == image.hash {
+                    images.append(NearbySyncImage(id: image.id, data: data))
+                }
             }
         }
         var profilePhotos: [NearbySyncProfilePhoto] = []
@@ -143,7 +148,7 @@ final class SyncDataService {
                 (inventory.profiles[profile.id].map { $0 < profile.revision } ?? true)
             },
             posts: eligiblePosts.filter {
-                !inventory.posts.contains($0.id) || inventory.images[$0.imageId] != $0.imageHash
+                !inventory.posts.contains($0.id) || $0.images.contains { inventory.images[$0.id] != $0.hash }
             }, images: images, profilePhotos: profilePhotos,
             likes: likes, comments: comments,
             deletions: deletions
@@ -210,11 +215,15 @@ final class SyncDataService {
                   let author = profileMap[post.posterId],
                   let distance = distances[post.posterId],
                   ContentVisibility.permits(author: author, distance: distance),
-                  let image = try imageMap[post.imageId] ?? postRepository.loadImage(id: post.imageId),
-                  SignedEntityVerifier.verify(post, author: author, imageData: image)
+                  SignedEntityVerifier.verify(post, author: author)
             else { continue }
-            if imageMap[post.imageId] != nil {
-                try postRepository.saveImage(image, id: post.imageId)
+            var data: [UUID: Data] = [:]
+            for image in post.images {
+                data[image.id] = try imageMap[image.id] ?? postRepository.loadImage(id: image.id)
+            }
+            guard SignedEntityVerifier.verify(post, author: author, imageData: data) else { continue }
+            for image in post.images where imageMap[image.id] != nil {
+                try postRepository.saveImage(data[image.id]!, id: image.id)
             }
             if savedPostIds.insert(post.id).inserted { try postRepository.save(post) }
             acceptedPostIds.insert(post.id)

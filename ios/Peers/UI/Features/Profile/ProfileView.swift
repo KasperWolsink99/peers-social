@@ -48,7 +48,7 @@ struct ProfileView: View {
                                     )
                                 } label: {
                                     PostGridThumbnail(
-                                        imageData: appState.postImages[post.imageId],
+                                        imageData: post.images.first.flatMap { appState.postImages[$0.id] },
                                         description: post.description
                                     )
                                 }

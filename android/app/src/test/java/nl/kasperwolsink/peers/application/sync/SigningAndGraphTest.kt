@@ -5,6 +5,32 @@ import org.junit.Test
 import nl.kasperwolsink.peers.application.domain.*
 
 class SigningAndGraphTest {
+    @Test fun postAcceptsOneThroughFivePicturesAndRejectsEmptyOrSixPictures() {
+        val alice = identity(1)
+        for (count in 1..5) {
+            val pictures = (1..count).map { byteArrayOf(it.toByte()) }
+            val post = alice.post("Gallery", pictures, testTime)
+            assertEquals(count, post.images.size)
+            assertTrue(verifyPost(post, alice.profile(), post.images.zip(pictures).associate { it.first.id to it.second }))
+        }
+        for (count in listOf(0, 6)) {
+            assertThrows(IllegalArgumentException::class.java) { alice.post("Rejected", List(count) { image }, testTime) }
+        }
+    }
+
+    @Test fun postSignatureBindsPictureOrderIdsAndHashesAndRequiresEveryPicture() {
+        val alice = identity(1)
+        val pictures = listOf(byteArrayOf(1), byteArrayOf(2))
+        val post = alice.post("Gallery", pictures, testTime)
+        val data = post.images.zip(pictures).associate { it.first.id to it.second }
+        assertTrue(verifyPost(post, alice.profile(), data))
+        assertFalse(verifyPost(post.copy(images = post.images.reversed()), alice.profile(), data))
+        assertFalse(verifyPost(post.copy(images = post.images.take(1)), alice.profile(), data))
+        assertFalse(verifyPost(post.copy(images = listOf(post.images[0], post.images[0])), alice.profile(), data))
+        assertFalse(verifyPost(post, alice.profile(), data - post.images[1].id))
+        assertFalse(verifyPost(post, alice.profile(), data + (post.images[1].id to byteArrayOf(9))))
+    }
+
     @Test fun connectionRequiresTheAuthorsSignatureAndUnchangedApprovalFields() {
         val alice = identity(1); val bob = identity(2)
         val connection = alice.connection(bob.profileId)

@@ -246,10 +246,15 @@ class PeersApplication(
     }
 
     @Synchronized
-    fun createPost(description: String, image: ByteArray): Post = contentAction {
-        val post = identity().post(description.trimProfileWhitespace(), image, clock.now())
-        storage().posts.saveImage(post.imageId, image)
-        storage().posts.save(post)
+    fun createPost(description: String, images: List<ByteArray>): Post = contentAction {
+        val post = identity().post(description.trimProfileWhitespace(), images, clock.now())
+        try {
+            post.images.zip(images).forEach { (image, data) -> storage().posts.saveImage(image.id, data) }
+            storage().posts.save(post)
+        } catch (error: Exception) {
+            runCatching { storage().posts.removeUnusedImages() }
+            throw error
+        }
         reloadContent()
         syncEngine.requestSync(SyncReason.LOCAL_DATA_CHANGED)
         post
@@ -331,7 +336,7 @@ class PeersApplication(
             profiles[post.posterId]?.let { ContentVisibility.canView(it, profile.id, reachability.distances) } == true
         }
         val postIds = posts.map { it.id }.toSet()
-        val images = posts.mapNotNull { post -> storage.posts.loadImage(post.imageId)?.let { post.imageId to it } }.toMap()
+        val images = posts.flatMap { post -> post.images.mapNotNull { image -> storage.posts.loadImage(image.id)?.let { image.id to it } } }.toMap()
         val likes = storage.interactions.loadLikes().filter { it.postId in postIds }
         mutableContent.value = ContentState(
             posts = posts, postImages = images,

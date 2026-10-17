@@ -23,8 +23,11 @@ def test_invalid_profile_request_leaves_instance_unconfigured(app, body):
 
 @pytest.mark.parametrize("payload", [
     {"description": "Missing image"},
-    {"description": "Bad image", "imageBase64": "not base64!"},
-    {"description": 7, "imageBase64": "aGVsbG8="},
+    {"description": "Bad image", "imagesBase64": ["not base64!"]},
+    {"description": 7, "imagesBase64": ["aGVsbG8="]},
+    {"description": "Wrong shape", "imagesBase64": "aGVsbG8="},
+    {"description": "Invalid entry", "imagesBase64": [None]},
+    {"description": "Invalid second image", "imagesBase64": ["aGVsbG8=", "not base64!"]},
 ])
 def test_invalid_post_does_not_change_existing_feed(app, photo_bytes, payload):
     profile = app.create_profile()

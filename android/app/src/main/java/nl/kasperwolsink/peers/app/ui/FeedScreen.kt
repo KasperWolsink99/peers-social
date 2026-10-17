@@ -1,5 +1,9 @@
 package nl.kasperwolsink.peers.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -62,7 +66,7 @@ fun FeedScreen(posts: List<Post>, content: ContentState, graph: GraphState, curr
                         }
                     }
                 }
-                Photo(content.postImages[post.imageId], "Post photo", Modifier.fillMaxWidth().aspectRatio(4f / 3f))
+                PostGallery(post, content)
                 Text(date(post.createdAt), modifier = Modifier.align(Alignment.End).padding(top = 10.dp, end = 16.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val introducers = graph.introducers[post.posterId].orEmpty().mapNotNull { graph.profiles[it]?.name }
                 if (introducers.isNotEmpty()) Text("Connected through ${introducers.take(2).joinToString(" and ")}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -83,6 +87,26 @@ fun FeedScreen(posts: List<Post>, content: ContentState, graph: GraphState, curr
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PostGallery(post: Post, content: ContentState) {
+    if (post.images.size == 1) {
+        Photo(content.postImages[post.images[0].id], "Post picture", Modifier.fillMaxWidth().aspectRatio(4f / 3f))
+    } else {
+        val pager = rememberPagerState(pageCount = { post.images.size })
+        Box(Modifier.fillMaxWidth()) {
+            HorizontalPager(state = pager, key = { post.images[it].id.toString() }) { index ->
+                Photo(content.postImages[post.images[index].id], "Picture ${index + 1} of ${post.images.size}",
+                    Modifier.fillMaxWidth().aspectRatio(4f / 3f))
+            }
+            Text("${pager.currentPage + 1} / ${post.images.size}",
+                Modifier.align(Alignment.BottomEnd).padding(12.dp)
+                    .background(Color.Black.copy(alpha = .6f), CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                color = Color.White, style = MaterialTheme.typography.labelMedium)
         }
     }
 }

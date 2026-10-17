@@ -148,8 +148,8 @@ fun PeersRoot(app: PeersApplication) {
     }
     if (current != null && form != null) {
         ModalBottomSheet(onDismissRequest = { if (!busy) form = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.background, dragHandle = null) {
-            if (form == "post") PostForm(busy, { if (!busy) form = null }) { description, image ->
-                perform({ app.createPost(description, image) }, { form = null })
+            if (form == "post") PostForm(busy, { if (!busy) form = null }) { description, images ->
+                perform({ app.createPost(description, images) }, { form = null })
             } else ProfileForm(current, graph.profilePhotos[current.id], busy, null, { if (!busy) form = null }) { _, _, bio, _, image ->
                 perform({ app.updateProfile(bio, image) }, { form = null })
             }

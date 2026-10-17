@@ -1,5 +1,7 @@
 package nl.kasperwolsink.peers.application.storage
 
+import com.google.gson.Gson
+import nl.kasperwolsink.peers.application.domain.PostImage
 import android.content.ContentValues
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
@@ -17,7 +19,7 @@ import nl.kasperwolsink.peers.application.domain.Post
 internal fun createContentSchema(database: SQLiteDatabase) {
     database.execSQL("""CREATE TABLE IF NOT EXISTS posts (
         id TEXT PRIMARY KEY NOT NULL, poster_id TEXT NOT NULL REFERENCES profiles(id),
-        description TEXT NOT NULL, image_id TEXT NOT NULL, image_hash BLOB NOT NULL,
+        description TEXT NOT NULL, images TEXT NOT NULL,
         created_at INTEGER NOT NULL, format_version INTEGER NOT NULL, signature BLOB NOT NULL)""")
     database.execSQL("""CREATE TABLE IF NOT EXISTS comments (
         id TEXT PRIMARY KEY NOT NULL, post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
@@ -55,9 +57,12 @@ private inline fun SQLiteDatabase.transaction(action: () -> Unit) {
 internal class SQLitePostRepository(
     private val database: SQLiteDatabase, private val directory: File,
 ) : PostRepository {
+    private val gson = Gson()
+
     override fun loadPosts(): List<Post> = database.rows("SELECT * FROM posts ORDER BY created_at DESC, rowid DESC") {
-        Post(it.uuid("id"), it.string("poster_id"), it.string("description"), it.uuid("image_id"),
-            it.bytes("image_hash"), it.number("created_at"), it.number("format_version").toInt(), it.bytes("signature"))
+        Post(it.uuid("id"), it.string("poster_id"), it.string("description"),
+            gson.fromJson(it.string("images"), Array<PostImage>::class.java).toList(),
+            it.number("created_at"), it.number("format_version").toInt(), it.bytes("signature"))
     }
 
     override fun save(post: Post) {
@@ -65,8 +70,8 @@ internal class SQLitePostRepository(
             if (!database.isDeleted(DeletedEntityKind.POST, post.id, post.posterId)) {
                 val values = ContentValues().apply {
                     put("id", post.id.storageId()); put("poster_id", post.posterId)
-                    put("description", post.description); put("image_id", post.imageId.storageId())
-                    put("image_hash", post.imageHash); put("created_at", post.createdAt)
+                    put("description", post.description); put("images", gson.toJson(post.images))
+                    put("created_at", post.createdAt)
                     put("format_version", post.formatVersion); put("signature", post.signature)
                 }
                 // Preserve comments and likes on a repeated write; REPLACE would cascade.
@@ -81,7 +86,7 @@ internal class SQLitePostRepository(
     override fun loadImage(id: UUID): ByteArray? = readAtomic(File(directory, id.storageId()))
     override fun removeUnusedImages() {
         if (!directory.exists()) return
-        val used = loadPosts().map { it.imageId }.toSet()
+        val used = loadPosts().flatMap { it.images.map { image -> image.id } }.toSet()
         val files = checkNotNull(directory.listFiles()) { "Could not list post images." }
         for (file in files) {
             val name = file.name.removeSuffix(".bak").removeSuffix(".new")

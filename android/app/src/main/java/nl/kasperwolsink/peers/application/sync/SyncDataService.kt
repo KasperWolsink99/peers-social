@@ -16,10 +16,12 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
             profiles = profiles.mapValues { it.value.revision },
             connections = repositories.connections.loadConnections().associate { SyncInventory.connectionKey(it) to it.sequence },
             posts = posts.map { it.id }.toSet(),
-            images = posts.mapNotNull { post ->
+            images = posts.flatMap { post ->
                 val author = profiles[post.posterId]
-                val data = repositories.posts.loadImage(post.imageId)
-                if (author != null && data != null && verifyPost(post, author, data)) post.imageId to post.imageHash else null
+                if (author == null || !verifyPost(post, author)) emptyList() else post.images.mapNotNull { image ->
+                    val data = repositories.posts.loadImage(image.id)
+                    if (data != null && image.hash.contentEquals(sha256(data))) image.id to image.hash else null
+                }
             }.toMap(),
             profilePhotos = photos.mapNotNull { photo ->
                 val author = profiles[photo.profileId]
@@ -82,14 +84,16 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
         val comments = repositories.interactions.loadComments().filter { it.postId in postIds && it.id !in inventory.comments }
         val profileIds = (posts.map { it.posterId } + likes.map { it.profileId } + comments.map { it.authorId } +
             deletions.map { it.authorId } + distances.keys).toSet()
-        fun imageMissing(post: Post) = inventory.images[post.imageId]?.contentEquals(post.imageHash) != true
+        fun imageMissing(post: Post) = post.images.any { inventory.images[it.id]?.contentEquals(it.hash) != true }
         return SyncBundle(
             profiles = profiles.values.filter { it.id in profileIds &&
                 (inventory.profiles[it.id]?.let { revision -> revision < it.revision } ?: true) },
             posts = posts.filter { it.id !in inventory.posts || imageMissing(it) },
-            images = posts.filter(::imageMissing).mapNotNull { post ->
-                repositories.posts.loadImage(post.imageId)?.takeIf { verifyPost(post, profiles.getValue(post.posterId), it) }
-                    ?.let { SyncImage(post.imageId, it) }
+            images = posts.filter { verifyPost(it, profiles.getValue(it.posterId)) }.flatMap { post ->
+                post.images.filter { inventory.images[it.id]?.contentEquals(it.hash) != true }.mapNotNull { image ->
+                    repositories.posts.loadImage(image.id)?.takeIf { image.hash.contentEquals(sha256(it)) }
+                        ?.let { SyncImage(image.id, it) }
+                }
             },
             profilePhotos = repositories.photos.loadPhotos().mapNotNull { photo ->
                 if (photo.profileId !in distances || inventory.profilePhotos[photo.profileId]?.let { it >= photo.revision } == true) null
@@ -138,9 +142,12 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
             if (SyncInventory.deletionKey(DeletedEntityKind.POST, post.id, post.posterId) in deletions) continue
             val author = profiles[post.posterId] ?: continue
             if (!ContentVisibility.permits(author, distances[post.posterId])) continue
-            val image = images[post.imageId] ?: repositories.posts.loadImage(post.imageId) ?: continue
-            if (!verifyPost(post, author, image)) continue
-            if (post.imageId in images) repositories.posts.saveImage(post.imageId, image)
+            if (!verifyPost(post, author)) continue
+            val data = post.images.mapNotNull { image ->
+                (images[image.id] ?: repositories.posts.loadImage(image.id))?.let { image.id to it }
+            }.toMap()
+            if (!verifyPost(post, author, data)) continue
+            post.images.filter { it.id in images }.forEach { repositories.posts.saveImage(it.id, data.getValue(it.id)) }
             if (savedPostIds.add(post.id)) repositories.posts.save(post)
             acceptedPostIds.add(post.id)
         }

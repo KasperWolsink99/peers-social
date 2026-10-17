@@ -1,5 +1,7 @@
 package nl.kasperwolsink.peers.app.ui
 
+import android.content.Context
+import android.net.Uri
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -27,6 +29,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nl.kasperwolsink.peers.application.domain.*
 
+private fun readPhoto(context: Context, uri: Uri): ByteArray {
+    val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+        // Bound allocations before decoding a user-selected file.
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = stream.read(buffer)
+            if (count < 0) break
+            require(output.size() + count <= 10 * 1024 * 1024) { "Choose a photo smaller than 10 MB." }
+            output.write(buffer, 0, count)
+        }
+        output.toByteArray()
+    } ?: throw IllegalArgumentException("The selected photo could not be opened.")
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    require(bounds.outWidth > 0 && bounds.outHeight > 0) { "The selected photo could not be loaded." }
+    return bytes
+}
+
 @Composable
 private fun PhotoPicker(enabled: Boolean, label: String = "Change photo", large: Boolean = false, onPhoto: (ByteArray) -> Unit) {
     val context = LocalContext.current
@@ -39,22 +60,7 @@ private fun PhotoPicker(enabled: Boolean, label: String = "Change photo", large:
             scope.launch {
                 try {
                     val data = withContext(Dispatchers.IO) {
-                        val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-                            // Bound allocations before decoding a user-selected file.
-                            val output = java.io.ByteArrayOutputStream()
-                            val buffer = ByteArray(8192)
-                            while (true) {
-                                val count = stream.read(buffer)
-                                if (count < 0) break
-                                require(output.size() + count <= 10 * 1024 * 1024) { "Choose a photo smaller than 10 MB." }
-                                output.write(buffer, 0, count)
-                            }
-                            output.toByteArray()
-                        } ?: throw IllegalArgumentException("The selected photo could not be opened.")
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "The selected photo could not be loaded." }
-                        bytes
+                        readPhoto(context, uri)
                     }
                     onPhoto(data); error = null
                 } catch (exception: Exception) { error = exception.message ?: "The selected photo could not be loaded." }
@@ -147,14 +153,62 @@ fun ProfileForm(profile: Profile?, photo: ByteArray?, busy: Boolean, error: Stri
 }
 
 @Composable
-fun PostForm(busy: Boolean, onCancel: () -> Unit, onSave: (String, ByteArray) -> Unit) {
+fun PostForm(busy: Boolean, onCancel: () -> Unit, onSave: (String, List<ByteArray>) -> Unit) {
     var description by rememberSaveable { mutableStateOf("") }
-    var image by remember { mutableStateOf<ByteArray?>(null) }
+    var images by remember { mutableStateOf<List<ByteArray>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val remaining = MAX_POST_IMAGES - images.size
+    val loadPictures: (List<Uri>) -> Unit = { uris ->
+        if (uris.isNotEmpty()) {
+            loading = true
+            error = null
+            scope.launch {
+                try {
+                    require(images.size + uris.size <= MAX_POST_IMAGES) { "Choose up to five pictures per post." }
+                    val loaded = withContext(Dispatchers.IO) { uris.map { readPhoto(context, it) } }
+                    images = images + loaded
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (exception: Exception) {
+                    error = exception.message ?: "The selected pictures could not be loaded."
+                } finally { loading = false }
+            }
+        }
+    }
+    val singlePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) loadPictures(listOf(uri))
+    }
+    val multiplePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(maxItems = remaining.coerceAtLeast(2))
+    ) { uris -> loadPictures(uris) }
+    val enabled = !busy && !loading
     Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        SheetToolbar("New Post", if (busy) "Sharing…" else "Share", !busy && image != null, onCancel) { image?.let { onSave(description, it) } }
+        SheetToolbar("New Post", if (busy) "Sharing…" else "Share", enabled && images.isNotEmpty(), onCancel) {
+            onSave(description, images)
+        }
         Text("Share something that feels worth remembering.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (image != null) Photo(image, "Selected photo", Modifier.fillMaxWidth().aspectRatio(4f / 3f))
-        PhotoPicker(!busy, large = image == null) { image = it }
+        Text("${images.size} of $MAX_POST_IMAGES pictures", style = MaterialTheme.typography.labelLarge)
+        images.forEachIndexed { index, image ->
+            Column {
+                Photo(image, "Picture ${index + 1}", Modifier.fillMaxWidth().aspectRatio(4f / 3f))
+                TextButton(enabled = enabled, onClick = { images = images.filterIndexed { position, _ -> position != index } }) {
+                    Text("Remove picture ${index + 1}")
+                }
+            }
+        }
+        if (remaining > 0) {
+            OutlinedButton(enabled = enabled, onClick = {
+                val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                if (remaining == 1) singlePicker.launch(request) else multiplePicker.launch(request)
+            }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (images.isEmpty()) "Choose pictures" else "Add pictures")
+            }
+        }
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         FormField("Caption", description, { description = it }, "What's happening?", Icons.Default.FormatQuote, !busy, 4)
     }
 }
