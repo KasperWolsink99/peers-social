@@ -9,7 +9,7 @@ import requests
 
 
 class AppClient:
-    def __init__(self, base_url: str, timeout: float = 5):
+    def __init__(self, base_url: str, timeout: float = 30):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.session = requests.Session()

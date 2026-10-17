@@ -190,7 +190,10 @@ a short bind handoff window, so a competing process can still cause a startup
 failure. Readiness checks verify API version, disabled transport, unconfigured
 profile state, and a run ID not seen by earlier tests in the session.
 
-HTTP calls have explicit timeouts and mutations are not retried. Readiness is
+HTTP calls default to a 30-second timeout, configurable with `--request-timeout`
+for slower devices or emulators. Mutations are not retried. Android debug logs
+record each request's method, path, response status and handling duration to help
+diagnose timeouts. Readiness is
 polled against a deadline. The app must remain in the foreground while requests
 run. Startup failures report the latest response and application log tails.
 Failed scenarios attach the simulator app's stdout/stderr logs to pytest output;

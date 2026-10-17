@@ -23,11 +23,20 @@ internal class TestHTTPServer(port: Int, private val router: TestHTTPRouter) : A
                     listener.accept().use { socket ->
                         active = socket
                         socket.soTimeout = 5000
-                        val response = try { router.handle(readRequest(socket)) }
+                        val started = System.nanoTime()
+                        var operation = "request framing"
+                        val response = try {
+                            val request = readRequest(socket)
+                            operation = "${request.method} ${request.path}"
+                            Log.d("Peers", "Test HTTP started: $operation")
+                            router.handle(request)
+                        }
                         catch (error: HTTPFailure) { router.failure(error) }
                         catch (error: SocketTimeoutException) {
                             router.failure(HTTPFailure(408, "request_timeout", "The request timed out."))
                         }
+                        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+                        Log.d("Peers", "Test HTTP handled: $operation -> ${response.status} in ${elapsedMs}ms")
                         writeResponse(socket, response)
                     }
                 } catch (error: Exception) {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+import math
 import socket
 import time
 
@@ -33,6 +34,7 @@ def pytest_addoption(parser):
                     help="Explicitly skip scenarios requiring three simulators")
     group.addoption("--bundle-id", default="nl.kasperwolsink.peers")
     group.addoption("--startup-timeout", type=float, default=30, help="Seconds to wait for HTTP readiness")
+    group.addoption("--request-timeout", type=float, default=30, help="Seconds to wait for each application HTTP request")
 
 
 def pytest_collection_modifyitems(config, items):
@@ -73,13 +75,16 @@ def running_app(launcher, pytestconfig, tmp_path, seen_runs, transport_environme
     timeout = pytestconfig.getoption("--startup-timeout")
     if timeout <= 0:
         raise pytest.UsageError("--startup-timeout must be positive")
+    request_timeout = pytestconfig.getoption("--request-timeout")
+    if not math.isfinite(request_timeout) or request_timeout <= 0:
+        raise pytest.UsageError("--request-timeout must be finite and positive")
     # OS chooses a free host port. Release immediately before launch. A conflicting
     # listener is detected through readiness/contract checks; no fixed port shared
     # between tests or developers is assumed.
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
-    client = AppClient(f"http://127.0.0.1:{port}")
+    client = AppClient(f"http://127.0.0.1:{port}", timeout=request_timeout)
     tmp_path.mkdir(parents=True, exist_ok=True)
     try:
         launcher.start(port, tmp_path, transport_environment=transport_environment)
