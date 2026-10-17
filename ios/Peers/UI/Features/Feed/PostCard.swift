@@ -108,7 +108,7 @@ struct PostCard: View {
                     isShowingComments = true
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(appState.profiles[latestComment.authorId]?.username ?? "peer")
+                        Text(appState.profiles[latestComment.authorId]?.name ?? "Peer")
                             .fontWeight(.semibold)
                         Text(latestComment.body)
                             .lineLimit(2)
@@ -168,13 +168,8 @@ struct PostCard: View {
             PeerAvatar(name: profile.name,
                        imageData: appState.profilePhoto(for: profile.id))
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(profile.name)
-                    .font(.subheadline.bold())
-                Text("@\(profile.username)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            Text(profile.name)
+                .font(.subheadline.bold())
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .foregroundStyle(.primary)

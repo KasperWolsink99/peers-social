@@ -31,7 +31,7 @@ fun ProfileScreen(profile: Profile, current: Profile, content: ContentState, gra
                     Avatar(profile.name, graph.profilePhotos[profile.id], 76)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(profile.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("@${profile.username}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(profile.id.take(8), style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         val introducers = graph.introducers[profile.id].orEmpty().mapNotNull { graph.profiles[it]?.name }
                         if (introducers.isNotEmpty()) Text("Connected through ${introducers.take(2).joinToString(" and ")}", style = MaterialTheme.typography.labelSmall)
                         if (profile.bio.isNotBlank()) Text(profile.bio, Modifier.padding(top = 3.dp))
@@ -44,9 +44,9 @@ fun ProfileScreen(profile: Profile, current: Profile, content: ContentState, gra
                 HorizontalDivider(Modifier.padding(top = 8.dp, bottom = 2.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = .15f))
             }
         }
-        if (!visible) item(span = { GridItemSpan(3) }) { EmptyState("Posts unavailable", "@${profile.username} is outside your network. Their posts are not shared with you.") }
+        if (!visible) item(span = { GridItemSpan(3) }) { EmptyState("Posts unavailable", "${profile.name} is outside your network. Their posts are not shared with you.") }
         else if (posts.isEmpty()) item(span = { GridItemSpan(3) }) {
-            EmptyState("No Posts Yet", if (own) "Share your first moment to start your profile grid." else "@${profile.username} hasn't shared any moments yet.", if (own) "Create your first post" else null, onCreate)
+            EmptyState("No Posts Yet", if (own) "Share your first moment to start your profile grid." else "${profile.name} hasn't shared any moments yet.", if (own) "Create your first post" else null, onCreate)
         }
         else items(posts, key = { it.id.toString() }) { post ->
             Photo(content.postImages[post.imageId], post.description.ifEmpty { "Open post" }, Modifier.fillMaxWidth().aspectRatio(1f).clickable { onPost(post.id) })
@@ -63,7 +63,7 @@ fun ConnectionsScreen(profileId: String, graph: GraphState, onProfile: (String) 
             Card(Modifier.fillMaxWidth().clickable { onProfile(profile.id) }) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Avatar(profile.name, graph.profilePhotos[profile.id])
-                    Column { Text(profile.name, fontWeight = FontWeight.Bold); Text("@${profile.username}") }
+                    Text(profile.name, fontWeight = FontWeight.Bold)
                 }
             }
         }

@@ -51,7 +51,6 @@ fun FeedScreen(posts: List<Post>, content: ContentState, graph: GraphState, curr
                     Avatar(author?.name ?: "Peer", graph.profilePhotos[post.posterId], 44)
                     Column(Modifier.weight(1f)) {
                         Text(author?.name ?: "Peer", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                        Text("@${author?.username ?: "peer"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (post.posterId == currentId) {
                         var menu by remember { mutableStateOf(false) }
@@ -79,7 +78,7 @@ fun FeedScreen(posts: List<Post>, content: ContentState, graph: GraphState, curr
                 }
                 content.commentsByPost[post.id]?.maxByOrNull { it.createdAt }?.let { comment ->
                     Row(Modifier.fillMaxWidth().clickable { onComments(post.id) }.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(graph.profiles[comment.authorId]?.username ?: "peer", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelSmall)
+                        Text(graph.profiles[comment.authorId]?.name ?: "Peer", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelSmall)
                         Text(comment.body, maxLines = 2, style = MaterialTheme.typography.labelSmall)
                     }
                 }

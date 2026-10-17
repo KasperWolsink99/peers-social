@@ -50,7 +50,7 @@ struct ProfileConnectionsView: View {
                         .foregroundStyle(PeersTheme.accent)
                     Text("No Connections Yet")
                         .font(.headline)
-                    Text("@\(profile.username) has no connections yet.")
+                    Text("\(profile.name) has no connections yet.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -87,9 +87,6 @@ struct ProfileConnectionsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(connection.name)
                         .font(.body.weight(.semibold))
-                    Text("@\(connection.username)")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
                 }
                 if connection.id == currentProfile.id {
                     Spacer()

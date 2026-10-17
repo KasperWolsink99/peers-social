@@ -152,8 +152,8 @@ struct ProfileView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(profile.name)
                     .font(.title2.bold())
-                Text("@\(profile.username)")
-                    .font(.subheadline)
+                Text(String(profile.id.prefix(8)))
+                    .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
                 ConnectionIntroducersView(
                     profiles: appState.introducers(for: profile.id),
@@ -207,7 +207,7 @@ struct ProfileView: View {
                 .font(.title3.bold())
             Text(isCurrentProfile
                  ? "Share your first moment to start your profile grid."
-                 : "@\(profile.username) hasn't shared any moments yet.")
+                 : "\(profile.name) hasn't shared any moments yet.")
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
@@ -229,7 +229,7 @@ struct ProfileView: View {
                 .foregroundStyle(PeersTheme.accent)
             Text("Posts unavailable")
                 .font(.title3.bold())
-            Text("@\(profile.username) is outside your network. Their profile is available, but their posts are not shared with you.")
+            Text("\(profile.name) is outside your network. Their profile is available, but their posts are not shared with you.")
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
