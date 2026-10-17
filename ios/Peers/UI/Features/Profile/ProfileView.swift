@@ -60,9 +60,6 @@ struct ProfileView: View {
                 }
                 .padding(.bottom, 24)
             }
-            .refreshable {
-                appState.reloadPosts()
-            }
         }
         .navigationTitle(isCurrentProfile ? "Profile" : profile.name)
         .navigationBarTitleDisplayMode(.large)

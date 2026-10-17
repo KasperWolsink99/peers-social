@@ -132,14 +132,14 @@ fun PeersRoot(app: PeersApplication) {
                             val post = content.posts.firstOrNull { it.id.toString() == postId }
                             if (post == null) EmptyState("Post unavailable", "This post is no longer available.")
                             else FeedScreen(listOf(post), content, graph, state.profile.id, busy, openProfile, openComments,
-                                { id -> perform({ app.toggleLike(id) }, {}) }, { deletePostId = it.toString() }, {}, { perform({ app.reloadContent() }, {}) }, showHeading = false)
+                                { id -> perform({ app.toggleLike(id) }, {}) }, { deletePostId = it.toString() }, {}, showHeading = false)
                         }
                         connectionsId != null -> ConnectionsScreen(connectionsId!!, graph, openProfile)
                         profileId != null || tab == 2 -> ProfileScreen(shownProfile, state.profile, content, graph, busy, openPost,
                             { rememberRoute(); connectionsId = shownProfile.id }, { form = "post" })
                         tab == 1 -> NearbyScreen(peers, graph, busy, openProfile) { endpoint -> perform({ app.requestNearbyConnection(endpoint) }, {}) }
                         else -> FeedScreen(content.posts.sortedByDescending { it.createdAt }, content, graph, state.profile.id, busy, openProfile, openComments,
-                            { id -> perform({ app.toggleLike(id) }, {}) }, { deletePostId = it.toString() }, { form = "post" }, { perform({ app.reloadContent() }, {}) })
+                            { id -> perform({ app.toggleLike(id) }, {}) }, { deletePostId = it.toString() }, { form = "post" })
                     }
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }

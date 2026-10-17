@@ -14,7 +14,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -29,12 +28,10 @@ import java.util.Date
 
 private fun date(time: Long): String = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(time))
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedScreen(posts: List<Post>, content: ContentState, graph: GraphState, currentId: String, busy: Boolean,
                onProfile: (String) -> Unit, onComments: (UUID) -> Unit, onLike: (UUID) -> Unit, onDelete: (UUID) -> Unit,
-               onCreate: () -> Unit, onRefresh: () -> Unit, showHeading: Boolean = true) {
-    PullToRefreshBox(isRefreshing = busy, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
+               onCreate: () -> Unit, showHeading: Boolean = true) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         if (showHeading && posts.isNotEmpty()) item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -89,8 +86,6 @@ fun FeedScreen(posts: List<Post>, content: ContentState, graph: GraphState, curr
             }
         }
     }
-}
-
 }
 
 @Composable

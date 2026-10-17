@@ -68,9 +68,6 @@ struct FeedView: View {
                         }
                         .padding(.vertical, 18)
                     }
-                    .refreshable {
-                        appState.reloadPosts()
-                    }
                 }
             }
             .navigationTitle("Peers")
