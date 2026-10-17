@@ -1,0 +1,123 @@
+package nl.kasperwolsink.peers.app.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import nl.kasperwolsink.peers.application.api.*
+import nl.kasperwolsink.peers.application.domain.Post
+import java.util.UUID
+import java.text.DateFormat
+import java.util.Date
+
+private fun date(time: Long): String = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(time))
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FeedScreen(posts: List<Post>, content: ContentState, graph: GraphState, currentId: String, busy: Boolean,
+               onProfile: (String) -> Unit, onComments: (UUID) -> Unit, onLike: (UUID) -> Unit, onDelete: (UUID) -> Unit,
+               onCreate: () -> Unit, onRefresh: () -> Unit, showHeading: Boolean = true) {
+    PullToRefreshBox(isRefreshing = busy, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        if (showHeading && posts.isNotEmpty()) item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("YOUR CIRCLE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text("Latest moments", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                }
+
+            }
+        }
+        content.error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
+        if (posts.isEmpty()) item { EmptyState("Start the conversation", "Share a moment and give your nearby peers something to talk about.", "Share your first post", onCreate) }
+        items(posts, key = { it.id.toString() }) { post ->
+            val author = graph.profiles[post.posterId]
+            Card(shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = .07f)), elevation = CardDefaults.cardElevation(defaultElevation = 2.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Row(Modifier.fillMaxWidth().clickable { onProfile(post.posterId) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Avatar(author?.name ?: "Peer", graph.profilePhotos[post.posterId], 44)
+                    Column(Modifier.weight(1f)) {
+                        Text(author?.name ?: "Peer", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                        Text("@${author?.username ?: "peer"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (post.posterId == currentId) {
+                        var menu by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreHoriz, "Post options", tint = Accent) }
+                            DropdownMenu(menu, { menu = false }) {
+                                DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, enabled = !busy, onClick = { menu = false; onDelete(post.id) })
+                            }
+                        }
+                    }
+                }
+                Photo(content.postImages[post.imageId], "Post photo", Modifier.fillMaxWidth().aspectRatio(4f / 3f))
+                Text(date(post.createdAt), modifier = Modifier.align(Alignment.End).padding(top = 10.dp, end = 16.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val introducers = graph.introducers[post.posterId].orEmpty().mapNotNull { graph.profiles[it]?.name }
+                if (introducers.isNotEmpty()) Text("Connected through ${introducers.take(2).joinToString(" and ")}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (post.description.isNotEmpty()) Text(post.description, Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp))
+                Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(enabled = !busy, onClick = { onLike(post.id) }, colors = ButtonDefaults.textButtonColors(contentColor = if (post.id in content.likedPostIds) Color.Red else MaterialTheme.colorScheme.onSurface)) {
+                        Icon(if (post.id in content.likedPostIds) Icons.Default.Favorite else Icons.Default.FavoriteBorder, if (post.id in content.likedPostIds) "Unlike post" else "Like post")
+                        Spacer(Modifier.width(8.dp)); Text("${content.likeCounts[post.id] ?: 0}")
+                    }
+                    TextButton(onClick = { onComments(post.id) }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)) {
+                        Icon(Icons.Default.ChatBubbleOutline, "Comments"); Spacer(Modifier.width(8.dp)); Text("${content.commentsByPost[post.id]?.size ?: 0}")
+                    }
+                }
+                content.commentsByPost[post.id]?.maxByOrNull { it.createdAt }?.let { comment ->
+                    Row(Modifier.fillMaxWidth().clickable { onComments(post.id) }.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(graph.profiles[comment.authorId]?.username ?: "peer", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelSmall)
+                        Text(comment.body, maxLines = 2, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+}
+
+@Composable
+fun CommentsScreen(postId: UUID, content: ContentState, graph: GraphState, currentId: String, busy: Boolean,
+                   onProfile: (String) -> Unit, onSend: (String, () -> Unit) -> Unit, onDelete: (UUID) -> Unit) {
+    var body by rememberSaveable(postId.toString()) { mutableStateOf("") }
+    val comments = content.commentsByPost[postId].orEmpty().sortedBy { it.createdAt }
+    if (content.posts.none { it.id == postId }) { EmptyState("Post unavailable", "This post is no longer available."); return }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (comments.isEmpty()) item { EmptyState("No comments yet", "Be the first to start a conversation.") }
+            items(comments, key = { it.id.toString() }) { comment ->
+                val author = graph.profiles[comment.authorId]
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.clickable { onProfile(comment.authorId) }) { Avatar(author?.name ?: "Peer", graph.profilePhotos[comment.authorId], 38) }
+                    Column(Modifier.weight(1f)) {
+                        Text(author?.name ?: "Peer", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                        Text(comment.body)
+                        Text(date(comment.createdAt), style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (comment.authorId == currentId) IconButton(enabled = !busy, onClick = { onDelete(comment.id) }) { Icon(Icons.Default.Delete, "Delete comment") }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(body, { body = it }, placeholder = { Text("Add a comment…") }, enabled = !busy, modifier = Modifier.weight(1f), maxLines = 4)
+            TextButton(enabled = !busy && body.isNotBlank(), onClick = { onSend(body) { body = "" } }) { Text("Send") }
+        }
+    }
+}

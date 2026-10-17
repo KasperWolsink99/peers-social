@@ -1,14 +1,13 @@
-# Peers for Android: multi-device testing milestone
+# Peers for Android
 
-Native Kotlin application with a minimal foreground activity. The application
+Native Kotlin application with a Jetpack Compose UI following the iOS design:
+purple accents, rounded cards, circular avatars, and Feed/Nearby/Profile tabs. The application
 layer implements profiles, posts/feed, comments, likes, signed deletion, connection
 graphs, visibility, inventory/bundle reconciliation and the protocol-9 sync engine.
 Debug socket transport, peer controls, signed bundle diagnostics, timing overrides
-and multi-device fixtures are implemented. Feature UI and Google Nearby remain
-unimplemented. Normal launches use disabled transport; isolated Debug tests can
-select socket transport. Build/device and Android/iOS validation are pending.
-See the [Android application completion plan](../docs/android-application-plan.md)
-for remaining iOS parity work, shared-suite coverage, and implementation milestones.
+and multi-device fixtures are implemented. Production launches use Google Nearby;
+isolated Debug tests can select socket transport. Build/device and Android/iOS
+validation are pending.
 The shared Python scenarios exercise the production application layer
 through a debug-only HTTP adapter. Passing them still requires build/device validation.
 
@@ -31,8 +30,9 @@ app/src/release/            Production composition only
 `PeersApplication` serializes actions and exposes `StateFlow<ProfileState>`. Its
 repository factory is injected so startup errors become visible state and startup
 can be retried. Neither domain nor application API depends on Android activities,
-HTTP, or concrete SQLite classes. The activity is only a foreground host; its
-application runtime survives activity recreation.
+HTTP, or concrete SQLite classes. The activity hosts Compose screens; its
+application runtime survives activity recreation. Screens observe lifecycle-aware
+state and dispatch startup and mutations to an IO dispatcher.
 
 `contentState` exposes posts, images, comments, like counts, current-user likes and
 operation errors. Feed reads reload SQLite. Content dates use Unix milliseconds
@@ -248,3 +248,20 @@ busy local/manual coalescing and periodic suppression, fallback reset, manual
 cancellation of debounce, signed profile and photo revisions, persistence reload,
 visibility filtering, and three-peer forwarding/graph queries without echoes.
 This coverage has not yet been executed.
+
+## Android interface
+
+The UI includes profile creation with an optional photo, visibility settings,
+photo posts and captions, likes, comments, authored-content deletion, profile
+editing, three-column profile grids, connection lists, Nearby approval prompts
+and sync status. Loading, empty, permission denial and operation failure states
+have explicit screens or messages. The theme supports light and dark mode.
+
+Photo selection uses the system photo picker without requesting library access.
+Files are validated and limited to 10 MB before loading; display images are
+downsampled off the main thread. Text drafts and navigation survive activity
+recreation; selected photo bytes must be picked again after recreation.
+
+The Debug APK has been built and the profile creation screen launched on an
+Android 35 emulator. Full UI interaction and physical-device validation remain
+pending.
