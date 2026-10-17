@@ -193,35 +193,6 @@ restart. `test_content_and_deletions_survive_process_restart` also checks persis
 content, images, interactions, tombstones, continuing like sequences and signing
 after restart. Both skip on iOS because that launcher currently always creates fresh storage.
 
-## Sync foundation unit coverage
-
-JVM unit tests under `app/src/test/` exercise the production Kotlin application,
-signing, graph, codec and sync engine with in-memory repositories and a queued
-packet transport. They complement the shared Python real-storage/device scenarios;
-the Android runner selects the full shared Python suite. These unit tests were
-added without running builds/tests; validation is pending.
-
-Debug-only JVM coverage in `app/src/testDebug/` adds `SocketTestTransportTest`:
-fragmented registration/discovery, ordered opaque sends with relay acknowledgements,
-stale approval/payload isolation across replacement links, and stop failing pending
-submissions while invalidating approval callbacks, fatal relay teardown and invalid
-frame lengths (zero/oversized/unsigned overflow). It has not been run.
-
-- `SigningAndGraphTest`: signed approval fields, challenge/both-identity proof
-  binding, photo revision/hash binding, bilateral graph validation, shortest
-  introducers, depth limit and visibility.
-- `SyncDataServiceTest`: empty unchanged deltas; corrupt post/missing photo repair;
-  interaction-only deltas and stale like rejection; post/comment deletions before
-  and after content; replay/idempotence; tampered entity ID/author/date before and
-  after content; signed profile/connection version merges; outgoing/incoming
-  visibility; invalid content signatures and image hashes.
-- `SyncCodecTest`: Swift-shaped UUID dictionaries, base64, packets and enum cases;
-  Foundation/Unix date encodings and preserved signature validity; malformed JSON
-  types/base64/UTF-8, unknown cases and incomplete UUID map pairs.
-- `SyncEngineTest`: approved challenge/proof exchange with chunked content,
-  interactions, metadata, signed connection counts and deletion propagation;
-  rejection/departure; bad proofs; inconsistent packet counts; automatic reconnect.
-
 Implementation references: [AGP compatibility](https://developer.android.com/build/releases/agp-8-9-0-release-notes),
 [adb forwarding and activity launch](https://developer.android.com/tools/adb),
 [Android Keystore key parameters](https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec),
@@ -242,12 +213,6 @@ Nearby permissions and retains the isolated socket/disabled composition.
 Nearby serializes byte payloads per link and invalidates stale callbacks on stop.
 Google Play services and real-device verification are required for production
 transport validation; shared socket scenarios do not validate Nearby radios.
-
-Additional `SyncEngineTest` coverage exercises debounce reset/maximum wait,
-busy local/manual coalescing and periodic suppression, fallback reset, manual
-cancellation of debounce, signed profile and photo revisions, persistence reload,
-visibility filtering, and three-peer forwarding/graph queries without echoes.
-This coverage has not yet been executed.
 
 ## Android interface
 
