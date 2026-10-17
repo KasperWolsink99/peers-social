@@ -28,7 +28,7 @@ def assert_post_removed(app, post):
     assert all(p["id"] != post["id"] for p in state["posts"])
     assert all(c["postId"] != post["id"] for c in state["comments"])
     assert all(like["postId"] != post["id"] for like in state["likes"])
-    assert not app.image_exists(post["imageId"])
+    assert all(not app.image_exists(image["id"]) for image in post["images"])
     assert all(p["id"] != post["id"] for p in app.get_feed())
     deletion = tombstone(state, "post", post["id"])
     assert deletion["authorId"] == post["posterId"]
@@ -39,19 +39,20 @@ def assert_comment_removed(app, post, comment):
     state = app.storage()
     assert all(c["id"] != comment["id"] for c in state["comments"])
     assert any(p["id"] == post["id"] for p in state["posts"])
-    assert app.image_exists(post["imageId"])
+    assert app.image_exists(post["images"][0]["id"])
     deletion = tombstone(state, "comment", comment["id"])
     assert deletion["authorId"] == comment["authorId"]
     return deletion
 
 
-def test_author_deletes_post_and_all_associated_content(app, photo_bytes):
+@pytest.mark.parametrize("count", [1, 5])
+def test_author_deletes_post_and_all_associated_content(app, photo_bytes, count):
     app.create_profile()
-    post, _ = populated_post(app, photo_bytes)
+    post, _ = populated_post(app, [photo_bytes] * count)
     survivor, _ = populated_post(app, photo_bytes, "Keep me")
     before = app.storage()
     assert len(before["posts"]) == len(before["comments"]) == len(before["likes"]) == 2
-    assert app.image_exists(post["imageId"])
+    assert app.image_exists(post["images"][0]["id"])
     started = time.time() * 1000
     app.delete_post(post["id"])
     deletion = assert_post_removed(app, post)
@@ -60,7 +61,7 @@ def test_author_deletes_post_and_all_associated_content(app, photo_bytes):
     for collection, key in (("posts", "id"), ("comments", "postId"), ("likes", "postId")):
         assert after[collection] == [row for row in before[collection] if row[key] == survivor["id"]]
     assert app.get_feed() == [survivor]
-    assert app.image_exists(survivor["imageId"])
+    assert app.image_exists(survivor["images"][0]["id"])
     assert len(after["deletions"]) == 1
 
 
@@ -140,15 +141,16 @@ def test_user_cannot_delete_another_authors_content(peer_apps, photo_bytes, kind
     assert bob.expect(response, 409)["error"]["code"] == "not_author"
     assert bob.storage() == before
     assert alice.storage()["deletions"] == []
-    assert bob.image_exists(post["imageId"])
+    assert bob.image_exists(post["images"][0]["id"])
 
 
 @pytest.mark.parametrize("kind", ["post", "comment"])
 def test_deletion_propagates_and_repeated_sync_is_harmless(peer_apps, photo_bytes, kind):
     alice, bob, _ = connected(peer_apps)
-    post, comment = populated_post(alice, photo_bytes)
+    pictures = [photo_bytes + bytes([index]) for index in range(5)]
+    post, comment = populated_post(alice, pictures)
     alice.sync()
-    wait_post(bob, post, photo_bytes)
+    wait_post(bob, post, pictures)
     wait_content(bob, post, comment)
     delete(alice, kind, post, comment)
     sync_again(alice, bob)
@@ -235,7 +237,7 @@ def test_tampered_deletion_cannot_remove_or_suppress_content(peer_apps, photo_by
     assert len(before["posts"]) == len(before["comments"]) == len(before["likes"]) == 2
     bob.import_bundle(copy.deepcopy(forged))  # After content: cannot delete it.
     assert bob.storage() == before
-    assert bob.image_exists(post["imageId"]) and bob.image_exists(target["imageId"])
+    assert bob.image_exists(post["images"][0]["id"]) and bob.image_exists(target["images"][0]["id"])
     assert len(bob.get_feed()) == 2
 
 

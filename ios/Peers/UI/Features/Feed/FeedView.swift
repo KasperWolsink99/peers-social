@@ -59,7 +59,6 @@ struct FeedView: View {
                                 let author = appState.profiles[post.posterId]!
                                 PostCard(
                                     post: post,
-                                    imageData: appState.postImages[post.imageId],
                                     profile: author,
                                     currentProfile: profile,
                                     appState: appState

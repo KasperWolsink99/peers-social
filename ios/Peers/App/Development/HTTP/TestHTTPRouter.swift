@@ -87,14 +87,17 @@ final class TestHTTPRouter {
             case ("POST", "/posts"):
                 let profile = try requireProfile()
                 let input: CreatePost = try decode(request)
+                guard (1...Post.maximumImages).contains(input.imagesBase64.count) else {
+                    throw failure(400, "invalid_json", "Choose between one and five pictures.")
+                }
                 application.clearPostError()
-                guard application.savePost(description: input.description, imageData: input.imageBase64,
+                guard application.savePost(description: input.description, imageData: input.imagesBase64,
                                            posterId: profile.id),
                       let post = application.posts.first else {
                     throw failure(500, "post_creation_failed", application.postErrorMessage ?? "The application could not create the post.")
                 }
                 // savePost inserts the newly created post at the front, synchronously.
-                return try .json(PostEnvelope(post: PostDTO(post, imageData: application.postImages[post.imageId])), status: 201)
+                return try .json(PostEnvelope(post: PostDTO(post, imageData: application.postImages)), status: 201)
             case ("POST", "/posts/delete"):
                 let profile = try requireProfile()
                 let input: EntityID = try decode(request)
@@ -178,7 +181,7 @@ final class TestHTTPRouter {
                 application.reloadPosts()
                 try checkOperationError()
                 return try .json(FeedEnvelope(posts: application.posts.map {
-                    PostDTO($0, imageData: application.postImages[$0.imageId])
+                    PostDTO($0, imageData: application.postImages)
                 }))
             default:
                 throw failure(404, "not_found", "No endpoint exists at this path.")
@@ -273,7 +276,7 @@ private struct CreateProfile: Decodable {
 
 private struct CreatePost: Decodable {
     let description: String
-    let imageBase64: Data
+    let imagesBase64: [Data]
 }
 
 private struct HealthResponse: Encodable {
@@ -305,16 +308,18 @@ private struct PostDTO: Encodable {
     let id: UUID
     let posterId: String
     let description: String
-    let imageId: UUID
-    let imageBase64: Data?
+    struct ImageDTO: Encodable {
+        let id: UUID
+        let imageBase64: Data?
+    }
+    let images: [ImageDTO]
     let createdAt: Date
 
-    init(_ post: Post, imageData: Data?) {
+    init(_ post: Post, imageData: [UUID: Data]) {
         id = post.id
         posterId = post.posterId
         description = post.description
-        imageId = post.imageId
-        imageBase64 = imageData
+        images = post.images.map { ImageDTO(id: $0.id, imageBase64: imageData[$0.id]) }
         createdAt = post.createdAt
     }
 }

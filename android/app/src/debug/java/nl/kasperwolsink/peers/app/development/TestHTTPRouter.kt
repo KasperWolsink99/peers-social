@@ -15,6 +15,7 @@ import nl.kasperwolsink.peers.application.api.ProfileState
 import nl.kasperwolsink.peers.application.domain.PostVisibility
 import nl.kasperwolsink.peers.application.domain.Profile
 import nl.kasperwolsink.peers.application.domain.Post
+import nl.kasperwolsink.peers.application.domain.MAX_POST_IMAGES
 import nl.kasperwolsink.peers.application.domain.Comment
 import nl.kasperwolsink.peers.application.domain.Like
 import nl.kasperwolsink.peers.application.domain.DeletionTombstone
@@ -185,12 +186,19 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
                 "/feed" -> {
                     application.reloadContent()
                     val state = application.contentState.value
-                    HTTPResponse(200, mapOf("posts" to state.posts.map { dto(it, state.postImages[it.imageId]) }))
+                    HTTPResponse(200, mapOf("posts" to state.posts.map { dto(it, state.postImages) }))
                 }
                 "/posts" -> {
-                    val (description, image) = decode(request) { it.string("description", required = true)!! to it.image()!! }
-                    val post = application.createPost(description, image)
-                    HTTPResponse(201, mapOf("post" to dto(post, image)))
+                    val (description, images) = decode(request) { fields ->
+                        val values = fields.get("imagesBase64")
+                        require(values != null && values.isJsonArray && values.asJsonArray.size() in 1..MAX_POST_IMAGES)
+                        fields.string("description", required = true)!! to values.asJsonArray.map { value ->
+                            val item = JsonObject().apply { add("imageBase64", value) }
+                            item.image()!!
+                        }
+                    }
+                    val post = application.createPost(description, images)
+                    HTTPResponse(201, mapOf("post" to dto(post, post.images.zip(images).associate { it.first.id to it.second })))
                 }
                 "/comments" -> {
                     val (postId, body) = decode(request) { it.uuid("postId") to it.string("body", required = true)!! }
@@ -250,14 +258,15 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
 
     private fun UUID.dto() = toString().uppercase(Locale.ROOT)
     private fun ByteArray.base64() = Base64.getEncoder().encodeToString(this)
-    private fun dto(post: Post, image: ByteArray?): Map<String, Any> = with(post) {
-        mutableMapOf<String, Any>("id" to id.dto(), "posterId" to posterId, "description" to description,
-            "imageId" to imageId.dto(), "createdAt" to createdAt).apply {
-            if (image != null) put("imageBase64", image.base64())
-        }
+    private fun dto(post: Post, data: Map<UUID, ByteArray>): Map<String, Any> = with(post) {
+        mapOf("id" to id.dto(), "posterId" to posterId, "description" to description,
+            "images" to images.map { image -> mutableMapOf<String, Any>("id" to image.id.dto()).apply {
+                data[image.id]?.let { put("imageBase64", it.base64()) }
+            } }, "createdAt" to createdAt)
     }
-    private fun signedDto(post: Post): Map<String, Any> = dto(post, null) + mapOf(
-        "imageHash" to post.imageHash.base64(), "formatVersion" to post.formatVersion, "signature" to post.signature.base64())
+    private fun signedDto(post: Post): Map<String, Any> = dto(post, emptyMap()) + mapOf(
+        "images" to post.images.map { mapOf("id" to it.id.dto(), "hash" to it.hash.base64()) },
+        "formatVersion" to post.formatVersion, "signature" to post.signature.base64())
     private fun dto(comment: Comment) = with(comment) {
         mapOf("id" to id.dto(), "postId" to postId.dto(), "authorId" to authorId, "body" to body,
             "createdAt" to createdAt, "formatVersion" to formatVersion, "signature" to signature.base64())

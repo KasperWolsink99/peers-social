@@ -233,7 +233,7 @@ final class PeersApplication: ObservableObject {
     }
 
     @discardableResult
-    func savePost(description: String, imageData: Data, posterId: ProfileID) -> Bool {
+    func savePost(description: String, imageData: [Data], posterId: ProfileID) -> Bool {
         guard let postRepository, let entityFactory else {
             postErrorMessage = "The database or signing key is unavailable."
             return false
@@ -245,9 +245,16 @@ final class PeersApplication: ObservableObject {
                 imageData: imageData, createdAt: clock.now
             )
             guard post.posterId == posterId else { throw IdentityError.missingPrivateKey }
-            try postRepository.saveImage(imageData, id: post.imageId)
-            try postRepository.save(post)
-            postImages[post.imageId] = imageData
+            do {
+                for (image, data) in zip(post.images, imageData) {
+                    try postRepository.saveImage(data, id: image.id)
+                }
+                try postRepository.save(post)
+            } catch {
+                try? postRepository.removeUnusedImages()
+                throw error
+            }
+            for (image, data) in zip(post.images, imageData) { postImages[image.id] = data }
             posts.insert(post, at: 0)
             postErrorMessage = nil
             syncEngine.requestSync(.localDataChanged)
@@ -330,7 +337,7 @@ final class PeersApplication: ObservableObject {
                 try entityFactory.deletion(for: post, deletedAt: clock.now)
             )
             posts.removeAll { $0.id == post.id }
-            postImages.removeValue(forKey: post.imageId)
+            for image in post.images { postImages.removeValue(forKey: image.id) }
             commentsByPost.removeValue(forKey: post.id)
             likeCounts.removeValue(forKey: post.id)
             likedPostIds.remove(post.id)
@@ -538,8 +545,8 @@ final class PeersApplication: ObservableObject {
             var loadedImages: [UUID: Data] = [:]
 
             for post in loadedPosts {
-                if let data = try postRepository.loadImage(id: post.imageId) {
-                    loadedImages[post.imageId] = data
+                for image in post.images {
+                    if let data = try postRepository.loadImage(id: image.id) { loadedImages[image.id] = data }
                 }
             }
 

@@ -85,10 +85,15 @@ The response is `{"profile":{...}}`. Profile fields are `id`, `username`, `name`
 `bio` and numeric `postVisibility`. Application trimming and signing are performed
 by `PeersApplication`.
 
-POST `/posts` requires `description` and `imageBase64`. The author is taken from
+POST `/posts` requires `description` and `imagesBase64`, an ordered array of one
+to five base64-encoded pictures. Empty lists and lists exceeding five pictures
+return HTTP 400 (`invalid_json`). The author is taken from
 the current profile, not from the HTTP request. The response is `{"post":{...}}`.
 GET `/feed` returns `{"posts":[...]}`. Each post contains `id`, `posterId`,
-`description`, `imageId`, `createdAt`, and `imageBase64` when the image is available.
+`description`, `createdAt`, and an ordered `images` array. Each picture contains
+`id` and `imageBase64` when its bytes are available. Signed storage and sync
+records use `images` entries containing `id` and `hash`; the signature binds the
+complete ordered list.
 These operations require a profile; otherwise they return 409 `profile_required`.
 The feed's ordering is the application's ordering.
 
@@ -153,7 +158,7 @@ curl --fail-with-body http://127.0.0.1:8765/profile \
 # A small PNG encoded as base64.
 curl --fail-with-body http://127.0.0.1:8765/posts \
   -H 'Content-Type: application/json' \
-  --data-binary '{"description":"First test post","imageBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="}'
+  --data-binary '{"description":"First test post","imagesBase64":["iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="]}'
 
 curl --fail-with-body http://127.0.0.1:8765/feed
 ```

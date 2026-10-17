@@ -28,7 +28,7 @@ class SyncEngine(
     private val callbacks: SyncCallbacks, private val lock: Any,
     private val timing: SyncTiming = SyncTiming(),
 ) : PeerTransportDelegate, AutoCloseable {
-    companion object { const val PROTOCOL_VERSION = 9; private const val CHUNK_SIZE = 20_000 }
+    companion object { const val PROTOCOL_VERSION = 10; private const val CHUNK_SIZE = 20_000 }
     private val mutableState = MutableStateFlow(PeerState())
     val state: StateFlow<PeerState> = mutableState.asStateFlow()
     var didStartSync: ((String, SyncReason) -> Unit)? = null

@@ -4,9 +4,13 @@ import java.util.UUID
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
 import org.bouncycastle.crypto.signers.Ed25519Signer
 
+data class PostImage(val id: UUID, val hash: ByteArray)
+
+const val MAX_POST_IMAGES = 5
+
 data class Post(
-    val id: UUID, val posterId: String, val description: String, val imageId: UUID,
-    val imageHash: ByteArray, val createdAt: Long, val formatVersion: Int = 2,
+    val id: UUID, val posterId: String, val description: String, val images: List<PostImage>,
+    val createdAt: Long, val formatVersion: Int = 2,
     val signature: ByteArray,
 )
 
@@ -28,9 +32,12 @@ data class DeletionTombstone(
     val signature: ByteArray,
 )
 
-private fun Post.payload() = CanonicalEncoder("peers:post:v$formatVersion")
-    .uuid(id).string(posterId).string(description).uuid(imageId).bytes(imageHash)
-    .timestamp(createdAt).finish()
+private fun Post.payload(): ByteArray {
+    val encoder = CanonicalEncoder("peers:post:v$formatVersion")
+        .uuid(id).string(posterId).string(description).integer(images.size.toLong())
+    images.forEach { encoder.uuid(it.id).bytes(it.hash) }
+    return encoder.timestamp(createdAt).finish()
+}
 private fun Comment.payload() = CanonicalEncoder("peers:comment:v$formatVersion")
     .uuid(id).uuid(postId).string(authorId).string(body).timestamp(createdAt).finish()
 private fun Like.payload() = CanonicalEncoder("peers:like:v$formatVersion")
@@ -39,9 +46,10 @@ private fun DeletionTombstone.payload() = CanonicalEncoder("peers:deletion:v$for
     .string(entityKind.value).uuid(entityId).string(authorId).integer(sequence)
     .timestamp(deletedAt).finish()
 
-fun SigningIdentity.post(description: String, image: ByteArray, createdAt: Long): Post {
-    val unsigned = Post(UUID.randomUUID(), profileId, description, UUID.randomUUID(),
-        sha256(image), createdAt, signature = byteArrayOf())
+fun SigningIdentity.post(description: String, images: List<ByteArray>, createdAt: Long): Post {
+    require(images.size in 1..MAX_POST_IMAGES) { "Choose between one and five pictures." }
+    val unsigned = Post(UUID.randomUUID(), profileId, description,
+        images.map { PostImage(UUID.randomUUID(), sha256(it)) }, createdAt, signature = byteArrayOf())
     return unsigned.copy(signature = sign(unsigned.payload()))
 }
 fun SigningIdentity.comment(postId: UUID, body: String, createdAt: Long): Comment {
@@ -76,9 +84,10 @@ internal fun verifyEntity(author: Profile, signature: ByteArray, payload: () -> 
     }
 } catch (_: Exception) { false }
 
-fun verifyPost(post: Post, author: Profile, image: ByteArray? = null): Boolean =
-    post.formatVersion == 2 && post.posterId == author.id &&
-        (image == null || post.imageHash.contentEquals(sha256(image))) &&
+fun verifyPost(post: Post, author: Profile, images: Map<UUID, ByteArray>? = null): Boolean =
+    post.images.size in 1..MAX_POST_IMAGES && post.images.map { it.id }.toSet().size == post.images.size &&
+        post.images.all { it.hash.size == 32 } && post.formatVersion == 2 && post.posterId == author.id &&
+        (images == null || post.images.all { image -> images[image.id]?.let { image.hash.contentEquals(sha256(it)) } == true }) &&
         verifyEntity(author, post.signature) { post.payload() }
 fun verifyComment(comment: Comment, author: Profile): Boolean =
     comment.formatVersion == 2 && comment.authorId == author.id &&

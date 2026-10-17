@@ -3,10 +3,10 @@ import UIKit
 
 struct PostCard: View {
     let post: Post
-    let imageData: Data?
     let profile: Profile
     let currentProfile: Profile
     @ObservedObject var appState: AppState
+    @State private var pictureIndex = 0
     @State private var isShowingComments = false
     @State private var isConfirmingDeletion = false
 
@@ -29,24 +29,27 @@ struct PostCard: View {
                 }
             }
 
-            if let imageData, let image = UIImage(data: imageData) {
-                Color.clear
+            if post.images.count == 1 {
+                picture(post.images[0])
                     .aspectRatio(4.0 / 3.0, contentMode: .fit)
-                    .overlay {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
-                            .allowsHitTesting(false)
-                    }
-                    .clipped()
             } else {
-                ZStack {
-                    Color.secondary.opacity(0.12)
-                    Image(systemName: "photo")
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
+                TabView(selection: $pictureIndex) {
+                    ForEach(Array(post.images.enumerated()), id: \.element.id) { index, image in
+                        picture(image).tag(index)
+                    }
                 }
+                .tabViewStyle(.page(indexDisplayMode: .never))
                 .aspectRatio(4.0 / 3.0, contentMode: .fit)
+                .overlay(alignment: .bottomTrailing) {
+                    Text("\(pictureIndex + 1) / \(post.images.count)")
+                        .font(.caption.bold())
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .foregroundStyle(.white)
+                        .background(.black.opacity(0.6), in: Capsule())
+                        .padding(12)
+                        .allowsHitTesting(false)
+                }
             }
 
             Text(
@@ -146,6 +149,23 @@ struct PostCard: View {
                 appState: appState
             )
         }
+    }
+
+    private func picture(_ image: PostImage) -> some View {
+        Color.secondary.opacity(0.12)
+            .overlay {
+                if let data = appState.postImages[image.id], let decoded = UIImage(data: data) {
+                    Image(uiImage: decoded)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "photo")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .clipped()
+            .accessibilityLabel("Picture \((post.images.firstIndex { $0.id == image.id } ?? 0) + 1) of \(post.images.count)")
     }
 
     private var postAuthor: some View {

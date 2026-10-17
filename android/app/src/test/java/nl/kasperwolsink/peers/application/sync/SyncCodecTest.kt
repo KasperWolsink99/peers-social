@@ -40,11 +40,12 @@ class SyncCodecTest {
 
     @Test fun peerDatesUseTheFoundationEpochWhileDiagnosticsUseUnixMilliseconds() {
         val alice = identity(1)
-        val post = alice.post("Hello", image, testTime)
+        val pictures = listOf(image, byteArrayOf(4, 5, 6))
+        val post = alice.post("Hello", pictures, testTime)
         val comment = alice.comment(post.id, "Comment", testTime)
         val deletion = alice.deletion(post, testTime)
         val bundle = SyncBundle(profiles = listOf(alice.profile()), posts = listOf(post),
-            images = listOf(SyncImage(post.imageId, image)), comments = listOf(comment), deletions = listOf(deletion))
+            images = post.images.zip(pictures).map { SyncImage(it.first.id, it.second) }, comments = listOf(comment), deletions = listOf(deletion))
         val wire = JsonParser.parseString(SyncCodec.encodeMessage(WireMessage.Content(id, SyncGraph(), bundle)).toString(Charsets.UTF_8)).asJsonObject
         val encodedBundle = wire.getAsJsonObject("syncContent").getAsJsonObject("bundle")
         assertEquals(821_692_800.123, encodedBundle.getAsJsonArray("posts")[0].asJsonObject.get("createdAt").asDouble, 0.000001)
@@ -53,7 +54,8 @@ class SyncCodecTest {
         assertEquals(testTime, decoded.posts.single().createdAt)
         assertEquals(testTime, decoded.comments.single().createdAt)
         assertEquals(testTime, decoded.deletions.single().deletedAt)
-        assertTrue(verifyPost(decoded.posts.single(), decoded.profiles.single(), decoded.images.single().data))
+        assertEquals(post.images.map { it.id }, decoded.posts.single().images.map { it.id })
+        assertTrue(verifyPost(decoded.posts.single(), decoded.profiles.single(), decoded.images.associate { it.id to it.data }))
         assertTrue(verifyComment(decoded.comments.single(), decoded.profiles.single()))
         assertTrue(verifyDeletion(decoded.deletions.single(), decoded.profiles.single()))
         val diagnostic = SyncCodec.encodeBundle(bundle)

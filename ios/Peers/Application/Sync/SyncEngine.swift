@@ -17,7 +17,7 @@ final class SyncEngine: ObservableObject {
 
     var didStartSync: ((PeerEndpointID, SyncReason) -> Void)?
     var didCompleteSync: ((PeerEndpointID, Bool) -> Void)?
-    private static let protocolVersion = 9
+    private static let protocolVersion = 10
     private let timing: SyncTiming
 
     private var currentProfile: Profile?

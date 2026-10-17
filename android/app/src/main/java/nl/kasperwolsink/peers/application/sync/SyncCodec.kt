@@ -119,11 +119,13 @@ object SyncCodec {
             it.field("revision").longValue().also { require(it >= 0) }, it.field("formatVersion").intValue(), it.field("signature").bytesValue())
     }
     private fun encodePost(value: Post, mode: SyncDateEncoding): JsonObject = with(value) { obj("id" to uuid(id),
-        "posterId" to text(posterId), "description" to text(description), "imageId" to uuid(imageId), "imageHash" to bytes(imageHash),
+        "posterId" to text(posterId), "description" to text(description), "images" to array(images) { obj("id" to uuid(it.id), "hash" to bytes(it.hash)) },
         "createdAt" to date(createdAt, mode), "formatVersion" to number(formatVersion), "signature" to bytes(signature)) }
     private fun decodePost(value: JsonElement, mode: SyncDateEncoding): Post = value.objectValue().let {
         Post(it.field("id").uuidValue(), it.field("posterId").stringValue(), it.field("description").stringValue(),
-            it.field("imageId").uuidValue(), it.field("imageHash").bytesValue(), it.field("createdAt").dateValue(mode),
+            it.field("images").arrayValue().map { image -> image.objectValue().let { fields ->
+                PostImage(fields.field("id").uuidValue(), fields.field("hash").bytesValue())
+            } }, it.field("createdAt").dateValue(mode),
             it.field("formatVersion").intValue(), it.field("signature").bytesValue())
     }
     private fun encodeComment(value: Comment, mode: SyncDateEncoding): JsonObject = with(value) { obj("id" to uuid(id),

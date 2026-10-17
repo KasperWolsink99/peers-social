@@ -42,10 +42,11 @@ class AppClient:
     def get_profile(self) -> dict:
         return self.expect(self.request("GET", "/profile"), 200)["profile"]
 
-    def create_post(self, description: str, image: bytes) -> dict:
+    def create_post(self, description: str, image: bytes | list[bytes]) -> dict:
+        images = [image] if isinstance(image, bytes) else image
         response = self.request("POST", "/posts", json={
             "description": description,
-            "imageBase64": base64.b64encode(image).decode("ascii"),
+            "imagesBase64": [base64.b64encode(data).decode("ascii") for data in images],
         })
         return self.expect(response, 201)["post"]
 

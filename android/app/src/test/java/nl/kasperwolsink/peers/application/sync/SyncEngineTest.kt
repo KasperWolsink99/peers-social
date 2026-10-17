@@ -76,14 +76,14 @@ class SyncEngineTest {
     @Test fun approvedPeersAuthenticateExchangeChunkedContentAndPersistSyncMetadata() {
         PairFixture().use { fixture ->
             val largeImage = ByteArray(50_000) { (it % 251).toByte() }
-            val alicePost = fixture.alice.createPost("Alice", largeImage)
+            val alicePost = fixture.alice.createPost("Alice", listOf(largeImage))
             val comment = fixture.alice.addComment(alicePost.id, "Comment")
             fixture.alice.toggleLike(alicePost.id)
-            val bobPost = fixture.bob.createPost("Bob", image)
+            val bobPost = fixture.bob.createPost("Bob", listOf(image))
             fixture.connect()
             assertEquals(setOf(alicePost.id, bobPost.id), fixture.alice.contentState.value.posts.map { it.id }.toSet())
             assertEquals(setOf(alicePost.id, bobPost.id), fixture.bob.contentState.value.posts.map { it.id }.toSet())
-            assertArrayEquals(largeImage, fixture.bob.contentState.value.postImages[alicePost.imageId])
+            assertArrayEquals(largeImage, fixture.bob.contentState.value.postImages[alicePost.images[0].id])
             assertEquals(listOf(comment.id), fixture.bob.contentState.value.commentsByPost[alicePost.id]?.map { it.id })
             assertEquals(1, fixture.bob.contentState.value.likeCounts[alicePost.id])
             assertEquals(1, fixture.alice.currentProfile?.connectionCount)
@@ -93,7 +93,7 @@ class SyncEngineTest {
             assertEquals(testTime, fixture.aliceStore.syncDates[checkNotNull(fixture.bob.currentProfile).id])
             fixture.alice.deletePost(alicePost.id)
             fixture.alice.requestSync(); fixture.network.drain()
-            assertFalse(fixture.bob.imageExists(alicePost.imageId))
+            assertFalse(fixture.bob.imageExists(alicePost.images[0].id))
             assertTrue(fixture.bob.storageSnapshot().validDeletionSignatures)
             assertEquals(listOf(bobPost.id), fixture.bob.contentState.value.posts.map { it.id })
         }
@@ -101,7 +101,7 @@ class SyncEngineTest {
 
     @Test fun declineAndDepartureClearApprovalWithoutExchangingContent() {
         for (depart in listOf(false, true)) PairFixture().use { fixture ->
-            val post = fixture.alice.createPost("Private", image)
+            val post = fixture.alice.createPost("Private", listOf(image))
             fixture.discoverAndRequest()
             assertNotNull(fixture.bob.peerState.value.incomingRequest)
             if (depart) fixture.network.depart() else fixture.bob.respondToNearbyRequest(false)
@@ -137,7 +137,7 @@ class SyncEngineTest {
         PairFixture().use { fixture ->
             fixture.connect()
             fixture.network.depart(); fixture.network.drain()
-            val post = fixture.alice.createPost("While apart", image)
+            val post = fixture.alice.createPost("While apart", listOf(image))
             fixture.network.discover(); fixture.network.drain()
             assertNull(fixture.bob.peerState.value.incomingRequest)
             assertEquals(listOf(post.id), fixture.bob.contentState.value.posts.map { it.id })
@@ -149,16 +149,16 @@ class SyncEngineTest {
         PairFixture().use { f ->
             f.connect()
             val mark = f.alice.syncEventSnapshot().size
-            f.alice.createPost("first", image)
+            f.alice.createPost("first", listOf(image))
             f.aliceScheduler.advance(4.0)
-            f.alice.createPost("second", image)
+            f.alice.createPost("second", listOf(image))
             f.aliceScheduler.advance(4.0)
             assertEquals(mark, f.alice.syncEventSnapshot().size)
             f.aliceScheduler.advance(1.0); f.network.drain()
             assertEquals(2, f.bob.contentState.value.posts.size)
             val nextMark = f.alice.syncEventSnapshot().size
             repeat(8) {
-                f.alice.createPost("continuous", image)
+                f.alice.createPost("continuous", listOf(image))
                 f.aliceScheduler.advance(4.0)
             }
             f.network.drain()
@@ -175,7 +175,7 @@ class SyncEngineTest {
                 val mark = initiator.syncEventSnapshot().size
                 initiator.requestSync() // Leave packets queued to keep the exchange busy.
                 if (reason == SyncReason.LOCAL_DATA_CHANGED) {
-                    initiator.createPost("during sync", image)
+                    initiator.createPost("during sync", listOf(image))
                     scheduler.advance(5.0)
                 } else if (reason == SyncReason.MANUAL) {
                     initiator.requestSync(); initiator.requestSync()
@@ -193,8 +193,8 @@ class SyncEngineTest {
     @Test fun invalidatedTimerCallbacksCannotStartAnExchange() {
         PairFixture().use { f ->
             f.connect()
-            f.alice.createPost("first", image)
-            f.alice.createPost("reset", image)
+            f.alice.createPost("first", listOf(image))
+            f.alice.createPost("reset", listOf(image))
             val mark = f.alice.syncEventSnapshot().size
             f.aliceScheduler.fireCancelled()
             assertEquals(mark, f.alice.syncEventSnapshot().size)
@@ -212,7 +212,7 @@ class SyncEngineTest {
         PairFixture().use { f ->
             f.connect()
             f.aliceScheduler.advance(500.0); f.bobScheduler.advance(500.0)
-            f.alice.createPost("manual", image)
+            f.alice.createPost("manual", listOf(image))
             f.alice.requestSync(); f.network.drain()
             val marks = listOf(f.alice, f.bob).map { it.syncEventSnapshot().size }
             f.aliceScheduler.advance(401.0); f.bobScheduler.advance(401.0); f.network.drain()
@@ -281,7 +281,7 @@ class SyncEngineTest {
                 assertEquals(setOf(aliceId, checkNotNull(charlie.currentProfile).id),
                     f.bob.connections(bobId).map { it.id }.toSet())
                 val mark = f.bob.syncEventSnapshot().size
-                val post = f.alice.createPost("onward", image)
+                val post = f.alice.createPost("onward", listOf(image))
                 settle()
                 assertEquals(listOf(post.id), charlie.contentState.value.posts.map { it.id })
                 assertTrue(f.bob.syncEventSnapshot().drop(mark).any {

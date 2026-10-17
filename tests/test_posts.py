@@ -9,16 +9,20 @@ def test_new_profile_has_empty_feed(app):
     assert app.get_feed() == []
 
 
-def test_created_post_round_trips_through_persisted_feed(app, photo_bytes):
+@pytest.mark.parametrize("count", range(1, 6))
+def test_created_post_round_trips_through_persisted_feed(app, photo_bytes, count):
     profile = app.create_profile()
     before = time.time() * 1000
-    created = app.create_post("Hello 🌍", photo_bytes)
+    images = [photo_bytes + bytes([index]) for index in range(count)]
+    created = app.create_post("Hello 🌍", images)
     after = time.time() * 1000
     assert isinstance(created["id"], str) and created["id"]
-    assert isinstance(created["imageId"], str) and created["imageId"]
+    assert len(created["images"]) == count
+    assert len({image["id"] for image in created["images"]}) == count
+    assert all(isinstance(image["id"], str) and image["id"] for image in created["images"])
     assert created["posterId"] == profile["id"]
     assert created["description"] == "Hello 🌍"
-    assert base64.b64decode(created["imageBase64"], validate=True) == photo_bytes
+    assert [base64.b64decode(image["imageBase64"], validate=True) for image in created["images"]] == images
     # Simulator and runner use the host clock. Allow small clock/encoding skew,
     # while catching accidental seconds or Swift-reference-epoch timestamps.
     assert type(created["createdAt"]) is int
@@ -38,7 +42,7 @@ def test_multiple_posts_appear_exactly_once(app, photo_bytes):
     app.create_profile()
     created = [app.create_post(text, photo_bytes) for text in ["First", "Second", "Third"]]
     assert len({post["id"] for post in created}) == 3
-    assert len({post["imageId"] for post in created}) == 3
+    assert len({post["images"][0]["id"] for post in created}) == 3
     feed = app.get_feed()
     assert len(feed) == 3
     assert {post["id"]: post for post in feed} == {post["id"]: post for post in created}
@@ -61,8 +65,57 @@ def test_feed_requires_profile(app):
 def test_post_requires_profile_and_rejection_does_not_create_a_post(app, photo_bytes):
     response = app.request("POST", "/posts", json={
         "description": "Should not be saved",
-        "imageBase64": base64.b64encode(photo_bytes).decode("ascii"),
+        "imagesBase64": [base64.b64encode(photo_bytes).decode("ascii")],
     })
     assert app.expect(response, 409)["error"]["code"] == "profile_required"
     app.create_profile()
     assert app.get_feed() == []
+
+
+@pytest.mark.parametrize("count", [0, 6], ids=["no-pictures", "six-pictures"])
+def test_invalid_picture_count_preserves_existing_content(app, photo_bytes, count):
+    app.create_profile()
+    original = app.create_post("Keep me", photo_bytes)
+    storage = app.storage()
+    inventory = app.inventory()
+    response = app.request("POST", "/posts", json={
+        "description": "Rejected",
+        "imagesBase64": [base64.b64encode(photo_bytes).decode("ascii")] * count,
+    })
+    assert app.expect(response, 400)["error"]["code"] == "invalid_json"
+    assert app.get_feed() == [original]
+    assert app.storage() == storage
+    assert app.inventory() == inventory
+
+
+@pytest.mark.parametrize("change", ["reorder", "six-pictures", "duplicate-id", "missing-bytes", "corrupt-bytes"])
+def test_invalid_picture_bundle_is_rejected_without_partial_post(peer_apps, photo_bytes, change):
+    import copy
+    import uuid
+    from test_deletions import connected, separate
+
+    alice, bob, relay = connected(peer_apps)
+    separate(alice, bob, relay)
+    pictures = [photo_bytes + bytes([index]) for index in range(5)]
+    post = alice.create_post("Ordered gallery", pictures)
+    valid = alice.export_bundle(bob.get_profile()["id"])
+    invalid = copy.deepcopy(valid)
+    images = invalid["posts"][0]["images"]
+    if change == "reorder":
+        images.reverse()
+    elif change == "six-pictures":
+        extra = copy.deepcopy(images[0])
+        extra["id"] = str(uuid.uuid4()).upper()
+        images.append(extra)
+    elif change == "duplicate-id":
+        images[1]["id"] = images[0]["id"]
+    elif change == "missing-bytes":
+        invalid["images"].pop()
+    else:
+        invalid["images"][-1]["data"] = base64.b64encode(b"corrupt").decode("ascii")
+    bob.import_bundle(invalid)
+    assert bob.get_feed() == []
+    assert bob.storage()["posts"] == []
+    assert all(not bob.image_exists(image["id"]) for image in post["images"])
+    bob.import_bundle(valid)
+    assert bob.get_feed() == [post]

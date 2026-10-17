@@ -39,14 +39,16 @@ def wait_post(app, post, image):
     received = next(p for p in feed if p["id"] == post["id"])
     assert received["posterId"] == post["posterId"]
     assert received["description"] == post["description"]
-    assert base64.b64decode(received["imageBase64"]) == image
+    images = [image] if isinstance(image, bytes) else image
+    assert [base64.b64decode(item["imageBase64"]) for item in received["images"]] == images
+    assert received == post
     assert sum(p["id"] == post["id"] for p in feed) == 1
 
 
 def test_posts_sync_both_directions_after_approval(peer_apps, photo_bytes):
     alice, bob, relay = prepare(peer_apps)
     # Larger than one production sync packet: exercises opaque chunk forwarding.
-    image = photo_bytes * 1000
+    image = [photo_bytes * 1000] + [photo_bytes + bytes([index]) for index in range(4)]
     first = alice.create_post("From Alice", image)
     second = bob.create_post("From Bob", photo_bytes)
     discover(alice, bob, relay)

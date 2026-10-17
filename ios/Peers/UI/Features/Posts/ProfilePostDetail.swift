@@ -14,7 +14,6 @@ struct ProfilePostDetail: View {
             ScrollView {
                 PostCard(
                     post: post,
-                    imageData: appState.postImages[post.imageId],
                     profile: profile,
                     currentProfile: currentProfile,
                     appState: appState
