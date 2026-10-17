@@ -24,7 +24,7 @@ struct NearbyView: View {
             List {
                 if !connectedPeers.isEmpty || !offlineConnections.isEmpty {
                     Section("Already connected") {
-                        ForEach(connectedPeers) { peer in
+                        ForEach(connectedPeers, id: \.profileId) { peer in
                             connectedRow(peer)
                         }
                         ForEach(offlineConnections, id: \.id) { profile in
@@ -40,7 +40,7 @@ struct NearbyView: View {
                                 .font(.title2)
                                 .foregroundStyle(.secondary)
                             Text(appState.nearbyErrorMessage == nil
-                                 ? "No nearby users"
+                                 ? (connectedPeers.isEmpty ? "No nearby users" : "No new nearby users")
                                  : "Nearby unavailable")
                                 .font(.headline)
                             Text(appState.nearbyErrorMessage
@@ -52,7 +52,7 @@ struct NearbyView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 24)
                     } else {
-                        ForEach(newPeers) { peer in
+                        ForEach(newPeers, id: \.profileId) { peer in
                             unconnectedRow(peer)
                         }
                     }

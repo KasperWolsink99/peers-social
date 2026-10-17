@@ -39,6 +39,7 @@ class SyncEngine(
     private val sessions = mutableMapOf<String, Session>()
     private val pendingApprovals = mutableMapOf<String, (Boolean) -> Unit>()
     private val discovered = mutableSetOf<String>()
+    private val endpointPeers = linkedMapOf<String, NearbyPeer>()
     private val transfers = mutableMapOf<String, MutableMap<UUID, IncomingTransfer>>()
     private val fallbackTimers = mutableMapOf<String, ScheduledTask>()
     private var debounceTimer: ScheduledTask? = null
@@ -65,12 +66,25 @@ class SyncEngine(
     private fun announcement(): ByteArray = checkNotNull(profile).let {
         SyncCodec.encodeAnnouncement(Announcement(it.username, it.id, PROTOCOL_VERSION))
     }
-    private fun updatePeer(endpoint: String, status: PeerStatus, error: String? = null) {
-        mutableState.value = mutableState.value.copy(peers = mutableState.value.peers.map {
-            if (it.endpointId == endpoint) it.copy(status = status, error = error) else it
-        })
+    // Keep endpoint aliases internally, but publish one routable peer per identity.
+    private fun publishPeers() {
+        val peers = endpointPeers.values.groupBy { it.profileId }.values.map { candidates ->
+            candidates.lastOrNull { it.endpointId in sessions || it.endpointId in pendingApprovals }
+                ?: candidates.last()
+        }
+        mutableState.value = mutableState.value.copy(peers = peers)
     }
-    private fun peer(endpoint: String) = mutableState.value.peers.firstOrNull { it.endpointId == endpoint }
+    private fun rememberPeer(peer: NearbyPeer) {
+        endpointPeers.remove(peer.endpointId)
+        endpointPeers[peer.endpointId] = peer
+        publishPeers()
+    }
+    private fun removePeer(endpoint: String) { endpointPeers.remove(endpoint); publishPeers() }
+    private fun updatePeer(endpoint: String, status: PeerStatus, error: String? = null) {
+        endpointPeers[endpoint]?.let { endpointPeers[endpoint] = it.copy(status = status, error = error) }
+        publishPeers()
+    }
+    private fun peer(endpoint: String) = endpointPeers[endpoint]
     private fun setError(message: String) { mutableState.value = mutableState.value.copy(error = message) }
 
     fun start(profile: Profile, identity: SigningIdentity): Unit = synchronized(lock) {
@@ -90,6 +104,7 @@ class SyncEngine(
         pendingApprovals.clear()
         sessions.clear()
         discovered.clear()
+        endpointPeers.clear()
         transfers.clear()
         fallbackTimers.values.forEach { it.invalidate() }
         fallbackTimers.clear()
@@ -103,15 +118,25 @@ class SyncEngine(
     fun lastSyncDate(profileId: String): Long? = synchronized(lock) {
         mutableState.value.lastSyncDates[profileId] ?: metadata.lastSyncDate(profileId)
     }
-    fun requestConnection(endpoint: String): Unit = synchronized(lock) { peer(endpoint)?.let { connect(it) } }
+    fun requestConnection(endpoint: String): Unit = synchronized(lock) {
+        peer(endpoint)?.let { requested ->
+            mutableState.value.peers.firstOrNull { it.profileId == requested.profileId }?.let { connect(it) }
+        }
+    }
     private fun connect(peer: NearbyPeer) {
         val local = profile ?: return
         if (peer.profileId == local.id) return
-        if (sessions[peer.endpointId]?.authenticated == true) { beginSync(peer.endpointId, SyncReason.MANUAL); return }
+        val active = sessions.entries.firstOrNull { it.value.expectedProfileId == peer.profileId }
+        if (active != null) {
+            if (active.value.authenticated) beginSync(active.key, SyncReason.MANUAL)
+            return
+        }
+        if (pendingApprovals.keys.any { endpointPeers[it]?.profileId == peer.profileId }) return
         fallbackTimers.remove(peer.endpointId)?.invalidate()
         updatePeer(peer.endpointId, PeerStatus.REQUESTING)
         val session = Session(peer.profileId)
         sessions[peer.endpointId] = session
+        publishPeers()
         try {
             transport.requestConnection(peer.endpointId, announcement()) { failure -> synchronized(lock) {
                 if (failure != null && sessions[peer.endpointId] === session) fail(peer.endpointId, failure.message ?: "Connection failed.")
@@ -126,6 +151,7 @@ class SyncEngine(
             sessions[request.endpointId] = Session(request.profileId)
             updatePeer(request.endpointId, PeerStatus.AUTHENTICATING)
         }
+        publishPeers()
         handler(accept)
     }
     fun requestSync(reason: SyncReason = SyncReason.MANUAL): Unit = synchronized(lock) {
@@ -330,12 +356,14 @@ class SyncEngine(
     private fun clearApproval(endpoint: String) {
         val handler = pendingApprovals.remove(endpoint)
         if (mutableState.value.incomingRequest?.endpointId == endpoint) mutableState.value = mutableState.value.copy(incomingRequest = null)
+        publishPeers()
         handler?.invoke(false)
     }
     private fun fail(endpoint: String, message: String) {
         sessions.remove(endpoint); transfers.remove(endpoint)
         fallbackTimers.remove(endpoint)?.invalidate()
-        updatePeer(endpoint, PeerStatus.FAILED, message); setError(message)
+        if (endpoint !in discovered) removePeer(endpoint) else updatePeer(endpoint, PeerStatus.FAILED, message)
+        setError(message)
         transport.disconnect(endpoint)
     }
 
@@ -347,15 +375,17 @@ class SyncEngine(
         val announcement = runCatching { SyncCodec.decodeAnnouncement(context) }.getOrNull() ?: return@synchronized
         if (announcement.protocolVersion != PROTOCOL_VERSION || announcement.profileId == local.id) return@synchronized
         discovered.add(endpoint)
-        val found = NearbyPeer(endpoint, announcement.profileId, announcement.username)
-        mutableState.value = mutableState.value.copy(peers = mutableState.value.peers.filter { it.endpointId != endpoint } + found)
-        if (callbacks.isExistingConnection(found.profileId) && local.id < found.profileId && endpoint !in sessions) connect(found)
+        val found = peer(endpoint)?.takeIf { it.profileId == announcement.profileId }?.copy(username = announcement.username)
+            ?: NearbyPeer(endpoint, announcement.profileId, announcement.username)
+        rememberPeer(found)
+        if (callbacks.isExistingConnection(found.profileId) && local.id < found.profileId &&
+            sessions.values.none { it.expectedProfileId == found.profileId }) connect(found)
     }
     override fun didLose(endpoint: String): Unit = synchronized(lock) {
         discovered.remove(endpoint)
         if (endpoint !in sessions && endpoint !in pendingApprovals) {
             fallbackTimers.remove(endpoint)?.invalidate()
-            mutableState.value = mutableState.value.copy(peers = mutableState.value.peers.filter { it.endpointId != endpoint })
+            removePeer(endpoint)
         }
     }
     override fun didRequestConnection(endpoint: String, context: ByteArray, respond: (Boolean) -> Unit): Unit = synchronized(lock) {
@@ -365,14 +395,18 @@ class SyncEngine(
             announcement.protocolVersion != PROTOCOL_VERSION || announcement.profileId == local.id) {
             respond(false); return@synchronized
         }
-        if (peer(endpoint) == null) mutableState.value = mutableState.value.copy(
-            peers = mutableState.value.peers + NearbyPeer(endpoint, announcement.profileId, announcement.username))
+        if (sessions.any { (id, session) -> id != endpoint && session.expectedProfileId == announcement.profileId } ||
+            pendingApprovals.keys.any { it != endpoint && peer(it)?.profileId == announcement.profileId }) {
+            respond(false); return@synchronized
+        }
+        if (peer(endpoint) == null) rememberPeer(NearbyPeer(endpoint, announcement.profileId, announcement.username))
         if (callbacks.isExistingConnection(announcement.profileId)) {
             sessions[endpoint] = Session(announcement.profileId)
             updatePeer(endpoint, PeerStatus.AUTHENTICATING)
             respond(true)
         } else {
             pendingApprovals[endpoint] = respond
+            publishPeers()
             mutableState.value = mutableState.value.copy(incomingRequest = IncomingNearbyRequest(endpoint, announcement.profileId, announcement.username))
         }
     }
@@ -401,14 +435,13 @@ class SyncEngine(
             PeerConnectionState.CONNECTED -> authenticate(endpoint)
             PeerConnectionState.REJECTED -> { clearApproval(endpoint); fail(endpoint, "The connection request was declined.") }
             PeerConnectionState.DISCONNECTED -> {
+                val departedProfileId = peer(endpoint)?.profileId
                 clearApproval(endpoint); sessions.remove(endpoint); transfers.remove(endpoint)
                 fallbackTimers.remove(endpoint)?.invalidate()
-                if (endpoint !in discovered) mutableState.value = mutableState.value.copy(peers = mutableState.value.peers.filter { it.endpointId != endpoint })
-                else {
-                    updatePeer(endpoint, PeerStatus.AVAILABLE)
-                    val found = peer(endpoint)
-                    if (found != null && callbacks.isExistingConnection(found.profileId) && checkNotNull(profile).id < found.profileId) connect(found)
-                }
+                if (endpoint !in discovered) removePeer(endpoint)
+                else updatePeer(endpoint, PeerStatus.AVAILABLE)
+                val found = mutableState.value.peers.firstOrNull { it.profileId == departedProfileId }
+                if (found != null && callbacks.isExistingConnection(found.profileId) && checkNotNull(profile).id < found.profileId) connect(found)
             }
         }
     }
