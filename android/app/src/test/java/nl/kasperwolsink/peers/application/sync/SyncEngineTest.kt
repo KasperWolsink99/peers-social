@@ -7,6 +7,72 @@ import nl.kasperwolsink.peers.application.api.*
 import nl.kasperwolsink.peers.application.domain.*
 
 class SyncEngineTest {
+    @Test fun endpointAliasesPublishOneProfileAndFallBackWhenLatestIsLost() {
+        PairFixture().use { fixture ->
+            val delegate = checkNotNull(fixture.network.transports.getValue("alice").delegate)
+            val bob = checkNotNull(fixture.bob.currentProfile)
+            val announcement = SyncCodec.encodeAnnouncement(Announcement(bob.username, bob.id, SyncEngine.PROTOCOL_VERSION))
+            delegate.didFind("bob-old", announcement)
+            delegate.didFind("bob-new", announcement)
+            assertEquals(listOf("bob-new"), fixture.alice.peerState.value.peers.map { it.endpointId })
+            delegate.didLose("bob-new")
+            assertEquals(listOf("bob-old"), fixture.alice.peerState.value.peers.map { it.endpointId })
+            delegate.didLose("bob-old")
+            assertTrue(fixture.alice.peerState.value.peers.isEmpty())
+        }
+    }
+
+    @Test fun rediscoveryAndEndpointAliasesPreserveTheActiveConnection() {
+        PairFixture().use { fixture ->
+            fixture.connect()
+            val delegate = checkNotNull(fixture.network.transports.getValue("alice").delegate)
+            val bob = checkNotNull(fixture.bob.currentProfile)
+            val announcement = SyncCodec.encodeAnnouncement(Announcement(bob.username, bob.id, SyncEngine.PROTOCOL_VERSION))
+            delegate.didFind("bob", announcement)
+            delegate.didFind("bob-alias", announcement)
+            val peer = fixture.alice.peerState.value.peers.single()
+            assertEquals("bob", peer.endpointId)
+            assertEquals(PeerStatus.CONNECTED, peer.status)
+            delegate.didLose("bob") // Advertising loss alone must preserve the live session.
+            assertEquals("bob", fixture.alice.peerState.value.peers.single().endpointId)
+            fixture.alice.requestNearbyConnection("bob-alias")
+            fixture.network.drain()
+            assertEquals(PeerStatus.CONNECTED, fixture.alice.peerState.value.peers.single().status)
+        }
+    }
+
+    @Test fun duplicateIncomingEndpointIsRejectedWithoutReplacingAnActiveSession() {
+        PairFixture().use { fixture ->
+            fixture.connect()
+            val delegate = checkNotNull(fixture.network.transports.getValue("alice").delegate)
+            val bob = checkNotNull(fixture.bob.currentProfile)
+            val announcement = SyncCodec.encodeAnnouncement(Announcement(bob.username, bob.id, SyncEngine.PROTOCOL_VERSION))
+            var accepted: Boolean? = null
+            delegate.didRequestConnection("bob-alias", announcement) { accepted = it }
+            assertEquals(false, accepted)
+            assertEquals("bob", fixture.alice.peerState.value.peers.single().endpointId)
+            assertEquals(PeerStatus.CONNECTED, fixture.alice.peerState.value.peers.single().status)
+        }
+    }
+
+    @Test fun aliasDiscoveryDoesNotStartASecondPendingConnection() {
+        PairFixture().use { fixture ->
+            fixture.network.discover(); fixture.network.drain()
+            fixture.alice.requestNearbyConnection("bob")
+            val transport = fixture.network.transports.getValue("alice")
+            val bob = checkNotNull(fixture.bob.currentProfile)
+            val announcement = SyncCodec.encodeAnnouncement(Announcement(bob.username, bob.id, SyncEngine.PROTOCOL_VERSION))
+            checkNotNull(transport.delegate).didFind("bob-alias", announcement)
+            fixture.alice.requestNearbyConnection("bob-alias")
+            assertEquals(1, transport.connectionRequests)
+            assertEquals("bob", fixture.alice.peerState.value.peers.single().endpointId)
+            assertEquals(PeerStatus.REQUESTING, fixture.alice.peerState.value.peers.single().status)
+            fixture.network.drain()
+            fixture.bob.respondToNearbyRequest(true); fixture.network.drain()
+            assertEquals(PeerStatus.CONNECTED, fixture.alice.peerState.value.peers.single().status)
+        }
+    }
+
     @Test fun approvedPeersAuthenticateExchangeChunkedContentAndPersistSyncMetadata() {
         PairFixture().use { fixture ->
             val largeImage = ByteArray(50_000) { (it % 251).toByte() }
@@ -322,10 +388,12 @@ class SyncEngineTest {
         inner class TestTransport(private val id: String) : PeerTransport {
             override var delegate: PeerTransportDelegate? = null
             var context: ByteArray? = null
+            var connectionRequests = 0
             override fun start(context: ByteArray) { this.context = context.copyOf() }
             override fun stop() { context = null }
             override fun disconnect(endpoint: String) { if (linked) this@Network.disconnect() }
             override fun requestConnection(endpoint: String, context: ByteArray, completion: (Exception?) -> Unit) {
+                connectionRequests++
                 if (!nearby) { completion(IllegalStateException("Not nearby.")); return }
                 events.add {
                     transports.getValue(endpoint).delegate?.didRequestConnection(id, context) { accepted ->

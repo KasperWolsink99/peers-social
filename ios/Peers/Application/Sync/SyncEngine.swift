@@ -44,6 +44,7 @@ final class SyncEngine: ObservableObject {
     private var debounceTimer: ScheduledTask?
     private var maximumWaitTimer: ScheduledTask?
     private var changedEndpoints: Set<PeerEndpointID> = []
+    private var endpointPeers: [NearbyPeer] = []
     private var discoveredEndpoints: Set<PeerEndpointID> = []
 
     func start(profile: Profile, factory: SignedEntityFactory) {
@@ -72,6 +73,7 @@ final class SyncEngine: ObservableObject {
         pendingIncomingHandlers.values.forEach { $0(false) }
         transport.stop()
         peers.removeAll()
+        endpointPeers.removeAll()
         discoveredEndpoints.removeAll()
         incomingRequest = nil
         errorMessage = nil
@@ -84,14 +86,16 @@ final class SyncEngine: ObservableObject {
     }
 
     func requestConnection(to peer: NearbyPeer) {
-        connect(to: peer)
+        guard let current = peers.first(where: { $0.profileId == peer.profileId }) else { return }
+        connect(to: current)
     }
 
     private func connect(to peer: NearbyPeer) {
-        if sessions[peer.endpointId]?.didFinish == true {
-            beginSync(endpointId: peer.endpointId, reason: .manual)
+        if let active = sessions.first(where: { $0.value.expectedProfileId == peer.profileId }) {
+            if active.value.didFinish { beginSync(endpointId: active.key, reason: .manual) }
             return
         }
+        guard !pendingIncomingHandlers.keys.contains(where: { self.peer($0)?.profileId == peer.profileId }) else { return }
         syncTimers.removeValue(forKey: peer.endpointId)?.invalidate()
         guard let currentProfile,
               peer.profileId != currentProfile.id,
@@ -103,6 +107,7 @@ final class SyncEngine: ObservableObject {
 
         updatePeer(endpointId: peer.endpointId, status: .requesting)
         sessions[peer.endpointId] = Session(expectedProfileId: peer.profileId)
+        publishPeers()
         transport.requestConnection(to: peer.endpointId, using: context) { [weak self] error in
             guard let error else { return }
             self?.fail(endpointId: peer.endpointId, message: error.localizedDescription)
@@ -119,6 +124,7 @@ final class SyncEngine: ObservableObject {
             sessions[request.endpointId] = Session(expectedProfileId: request.profileId)
             updatePeer(endpointId: request.endpointId, status: .authenticating)
         }
+        publishPeers()
         handler(accept)
     }
 
@@ -446,7 +452,7 @@ final class SyncEngine: ObservableObject {
     }
 
     private func scheduleAutomaticConnection(to peer: NearbyPeer) {
-        guard sessions[peer.endpointId] == nil else { return }
+        guard !sessions.values.contains(where: { $0.expectedProfileId == peer.profileId }) else { return }
         connect(to: peer)
     }
 
@@ -472,19 +478,46 @@ final class SyncEngine: ObservableObject {
         return Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &generator) })
     }
 
+    // Endpoint aliases stay private; callers see one routable peer per profile.
+    private func publishPeers() {
+        var selected: [ProfileID: NearbyPeer] = [:]
+        for candidate in endpointPeers {
+            if let previous = selected[candidate.profileId],
+               sessions[previous.endpointId] != nil || pendingIncomingHandlers[previous.endpointId] != nil {
+                continue
+            }
+            selected[candidate.profileId] = candidate
+        }
+        peers = selected.values.sorted { $0.profileId < $1.profileId }
+    }
+
+    private func rememberPeer(_ peer: NearbyPeer) {
+        endpointPeers.removeAll { $0.endpointId == peer.endpointId }
+        endpointPeers.append(peer)
+        publishPeers()
+    }
+
+    private func removePeer(_ endpointId: PeerEndpointID) {
+        endpointPeers.removeAll { $0.endpointId == endpointId }
+        publishPeers()
+    }
+
     private func peer(_ endpointId: PeerEndpointID) -> NearbyPeer? {
-        peers.first { $0.endpointId == endpointId }
+        endpointPeers.first { $0.endpointId == endpointId }
     }
 
     private func updatePeer(endpointId: PeerEndpointID, status: NearbyPeer.Status) {
-        guard let index = peers.firstIndex(where: { $0.endpointId == endpointId }) else { return }
-        peers[index].status = status
+        guard let index = endpointPeers.firstIndex(where: { $0.endpointId == endpointId }) else { return }
+        endpointPeers[index].status = status
+        publishPeers()
     }
 
     private func fail(endpointId: PeerEndpointID, message: String) {
         updatePeer(endpointId: endpointId, status: .failed(message))
         errorMessage = message
         sessions.removeValue(forKey: endpointId)
+        if !discoveredEndpoints.contains(endpointId) { removePeer(endpointId) }
+        else { publishPeers() }
         syncTimers.removeValue(forKey: endpointId)?.invalidate()
         transport.disconnect(from: endpointId)
     }
@@ -503,13 +536,9 @@ extension SyncEngine: PeerTransportDelegate {
             endpointId: endpointID,
             profileId: announcement.profileId,
             username: announcement.username,
-            status: .available
+            status: peer(endpointID)?.status ?? .available
         )
-        if let index = peers.firstIndex(where: { $0.endpointId == endpointID }) {
-            peers[index] = found
-        } else {
-            peers.append(found)
-        }
+        rememberPeer(found)
 
         guard isExistingConnection?(announcement.profileId) == true,
               let currentProfile,
@@ -523,12 +552,13 @@ extension SyncEngine: PeerTransportDelegate {
         // Discovery loss alone does not end an established or pending connection.
         guard sessions[endpointID] == nil, pendingIncomingHandlers[endpointID] == nil else { return }
         syncTimers.removeValue(forKey: endpointID)?.invalidate()
-        peers.removeAll { $0.endpointId == endpointID }
+        removePeer(endpointID)
     }
 
     private func clearIncomingRequest(from endpointID: PeerEndpointID) {
         let handler = pendingIncomingHandlers.removeValue(forKey: endpointID)
         if incomingRequest?.endpointId == endpointID { incomingRequest = nil }
+        publishPeers()
         handler?(false)
     }
 
@@ -544,13 +574,14 @@ extension SyncEngine: PeerTransportDelegate {
             return
         }
 
-        if !peers.contains(where: { $0.endpointId == endpointID }) {
-            peers.append(NearbyPeer(
-                endpointId: endpointID,
-                profileId: announcement.profileId,
-                username: announcement.username,
-                status: .available
-            ))
+        guard !sessions.contains(where: { $0.key != endpointID && $0.value.expectedProfileId == announcement.profileId }),
+              !pendingIncomingHandlers.keys.contains(where: { $0 != endpointID && peer($0)?.profileId == announcement.profileId }) else {
+            connectionRequestHandler(false)
+            return
+        }
+        if peer(endpointID) == nil {
+            rememberPeer(NearbyPeer(endpointId: endpointID, profileId: announcement.profileId,
+                                   username: announcement.username, status: .available))
         }
         if isExistingConnection?(announcement.profileId) == true {
             sessions[endpointID] = Session(expectedProfileId: announcement.profileId)
@@ -559,6 +590,7 @@ extension SyncEngine: PeerTransportDelegate {
             return
         }
         pendingIncomingHandlers[endpointID] = connectionRequestHandler
+        publishPeers()
         incomingRequest = IncomingNearbyRequest(
             endpointId: endpointID,
             profileId: announcement.profileId,
@@ -606,21 +638,20 @@ extension SyncEngine: PeerTransportDelegate {
             clearIncomingRequest(from: endpointID)
             fail(endpointId: endpointID, message: "The connection request was declined.")
         case .disconnected:
+            let departedProfileId = peer(endpointID)?.profileId
             clearIncomingRequest(from: endpointID)
             sessions.removeValue(forKey: endpointID)
             incomingTransfers.removeValue(forKey: endpointID)
             syncTimers.removeValue(forKey: endpointID)?.invalidate()
-            guard discoveredEndpoints.contains(endpointID) else {
-                peers.removeAll { $0.endpointId == endpointID }
-                return
-            }
-            if let nearbyPeer = peer(endpointID) {
+            if !discoveredEndpoints.contains(endpointID) {
+                removePeer(endpointID)
+            } else {
                 updatePeer(endpointId: endpointID, status: .available)
-                if isExistingConnection?(nearbyPeer.profileId) == true,
-                   let currentProfile,
-                   currentProfile.id < nearbyPeer.profileId {
-                    scheduleAutomaticConnection(to: nearbyPeer)
-                }
+            }
+            if let nearbyPeer = peers.first(where: { $0.profileId == departedProfileId }),
+               isExistingConnection?(nearbyPeer.profileId) == true,
+               let currentProfile, currentProfile.id < nearbyPeer.profileId {
+                scheduleAutomaticConnection(to: nearbyPeer)
             }
         case .connecting:
             updatePeer(endpointId: endpointID, status: .authenticating)
