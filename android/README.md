@@ -44,7 +44,7 @@ unused image files and atomic recovery files are removed after content reload.
 
 `graphState` exposes remote profiles/photos, bilateral connection IDs, distances
 and shortest-path introducers. Graph edges require valid signed approvals from
-both profiles; feed visibility follows the author's setting at distances 1/2/3.
+both profiles; feed visibility follows the author's setting at distances 1/2.
 Connection changes re-sign the current profile with its updated count and revision.
 `peerState` exposes discovery, approval and exchange progress; successful sync
 dates persist in SQLite. Storage, clock, transport, scheduler and timing can be
@@ -68,7 +68,7 @@ sync, busy-exchange follow-ups and inventory-based onward forwarding. Shared Pyt
 scheduler verification remains pending; Debug timing/event adapters are implemented.
 
 Profile creation trims whitespace, defaults bio to empty and visibility to 1,
-accepts visibility 1/2/3, and preserves the HTTP duplicate-profile/error contract.
+accepts visibility 1/2, and preserves the HTTP duplicate-profile/error contract.
 Like Swift, it does not impose additional nonempty-name validation. SQLite stores
 the complete signed profile and current-profile pointer transactionally. Optional
 profile images are stored as files with signed photo metadata in SQLite.

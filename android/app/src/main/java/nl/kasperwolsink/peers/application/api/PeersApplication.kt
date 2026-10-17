@@ -1,5 +1,6 @@
 package nl.kasperwolsink.peers.application.api
 
+import nl.kasperwolsink.peers.application.domain.ImagePolicy
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -144,12 +145,13 @@ class PeersApplication(
         if (currentProfile != null) throw ProfileAlreadyExists()
         check(profileState.value is ProfileState.NeedsProfile) { "The application is unavailable." }
         try {
+            val preparedImage = image?.let { ImagePolicy.prepare(it, 512) }
             val storage = checkNotNull(repositories)
             val identity = identityService.loadOrCreate()
             val profile = identity.profile(username.trimProfileWhitespace(), name.trimProfileWhitespace(),
                 bio.trimProfileWhitespace(), postVisibility)
             storage.profiles.saveCurrent(profile)
-            if (image != null) storage.photos.save(identity.photo(image), image)
+            if (preparedImage != null) storage.photos.save(identity.photo(preparedImage), preparedImage)
             mutableState.value = ProfileState.Ready(profile)
             reloadContent()
             syncEngine.start(profile, identity)
@@ -177,6 +179,7 @@ class PeersApplication(
     @Synchronized
     fun updateProfile(bio: String, newImageData: ByteArray? = null): Profile = contentAction {
         val current = checkNotNull(currentProfile) { "Create a profile first." }
+        val preparedImage = newImageData?.let { ImagePolicy.prepare(it, 512) }
         val signer = identity()
         val updated = signer.profile(current.username, current.name, bio.trimProfileWhitespace(),
             current.postVisibility, current.connectionCount, Math.addExact(current.revision, 1L))
@@ -185,9 +188,9 @@ class PeersApplication(
         mutableState.value = ProfileState.Ready(updated)
         syncEngine.updateCurrentProfile(updated)
         try {
-            if (newImageData != null) {
+            if (preparedImage != null) {
                 val revision = storage().photos.loadPhotos().firstOrNull { it.profileId == current.id }?.revision ?: 0L
-                storage().photos.save(signer.photo(newImageData, Math.addExact(revision, 1L)), newImageData)
+                storage().photos.save(signer.photo(preparedImage, Math.addExact(revision, 1L)), preparedImage)
             }
         } finally {
             reloadContent()
@@ -247,9 +250,12 @@ class PeersApplication(
 
     @Synchronized
     fun createPost(description: String, images: List<ByteArray>): Post = contentAction {
-        val post = identity().post(description.trimProfileWhitespace(), images, clock.now())
+        val signer = identity()
+        require(images.size in 1..nl.kasperwolsink.peers.application.domain.MAX_POST_IMAGES) { "Choose between one and five pictures." }
+        val preparedImages = images.map { ImagePolicy.prepare(it, 1600) }
+        val post = signer.post(description.trimProfileWhitespace(), preparedImages, clock.now())
         try {
-            post.images.zip(images).forEach { (image, data) -> storage().posts.saveImage(image.id, data) }
+            post.images.zip(preparedImages).forEach { (image, data) -> storage().posts.saveImage(image.id, data) }
             storage().posts.save(post)
         } catch (error: Exception) {
             runCatching { storage().posts.removeUnusedImages() }

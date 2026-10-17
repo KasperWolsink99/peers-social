@@ -138,6 +138,7 @@ final class PeersApplication: ObservableObject {
         }
 
         do {
+            let imageData = try imageData.map { try ImagePolicy.prepare($0, edge: 512) }
             let identity = try identityService.loadIdentity() ?? identityService.createIdentity()
             let factory = SignedEntityFactory(identity: identity)
             let profile = try factory.profile(
@@ -189,6 +190,7 @@ final class PeersApplication: ObservableObject {
             return false
         }
         do {
+            let newImageData = try newImageData.map { try ImagePolicy.prepare($0, edge: 512) }
             let updated = try entityFactory.profile(
                 username: profile.username,
                 name: profile.name,
@@ -240,6 +242,7 @@ final class PeersApplication: ObservableObject {
         }
 
         do {
+            let imageData = try imageData.map { try ImagePolicy.prepare($0, edge: 1600) }
             let post = try entityFactory.post(
                 description: description.trimmingCharacters(in: .whitespacesAndNewlines),
                 imageData: imageData, createdAt: clock.now

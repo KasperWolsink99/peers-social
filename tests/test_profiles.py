@@ -38,7 +38,7 @@ def test_profile_whitespace_is_trimmed(app):
     assert profile["bio"] == "Hello"
 
 
-@pytest.mark.parametrize("visibility", [1, 2, 3])
+@pytest.mark.parametrize("visibility", [1, 2])
 def test_supported_profile_visibility(app, visibility):
     app.create_profile(postVisibility=visibility)
     assert app.get_profile()["postVisibility"] == visibility

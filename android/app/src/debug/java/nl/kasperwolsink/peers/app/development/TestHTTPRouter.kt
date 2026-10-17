@@ -59,6 +59,8 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
         }
     } catch (error: HTTPFailure) {
         failure(error)
+    } catch (error: nl.kasperwolsink.peers.application.domain.InvalidImage) {
+        failure(HTTPFailure(400, "invalid_image", error.message!!))
     } catch (error: ContentRejected) {
         val (status, code) = when (error.reason) {
             ContentRejection.NOT_FOUND -> 404 to "not_found"
@@ -115,6 +117,8 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
         }
         val profile = try {
             application.createProfile(input.username, input.name, input.bio, input.visibility, input.image)
+        } catch (error: nl.kasperwolsink.peers.application.domain.InvalidImage) {
+            throw error
         } catch (error: ProfileAlreadyExists) {
             throw HTTPFailure(409, "profile_exists", error.message!!)
         } catch (error: Exception) {
@@ -198,7 +202,7 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
                         }
                     }
                     val post = application.createPost(description, images)
-                    HTTPResponse(201, mapOf("post" to dto(post, post.images.zip(images).associate { it.first.id to it.second })))
+                    HTTPResponse(201, mapOf("post" to dto(post, application.contentState.value.postImages)))
                 }
                 "/comments" -> {
                     val (postId, body) = decode(request) { it.uuid("postId") to it.string("body", required = true)!! }

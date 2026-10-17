@@ -5,10 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 import nl.kasperwolsink.peers.application.domain.*
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [28])
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class SyncDataServiceTest {
     @Test fun galleryTransfersInOrderAndRepairsOnlyTheMissingPicture() {
         val pair = SyncPair()
-        val pictures = (1..5).map { byteArrayOf(it.toByte()) }
+        val pictures = (1..5).map { image + byteArrayOf(it.toByte()) }
         val post = pair.alice.post("Gallery", pictures, testTime)
         pair.source.repositories.posts.save(post)
         post.images.zip(pictures).forEach { (image, data) -> pair.source.repositories.posts.saveImage(image.id, data) }
@@ -27,6 +30,24 @@ class SyncDataServiceTest {
         assertArrayEquals(pictures[2], pair.target.images[missing.id])
         val unchanged = pair.outgoing.makeBundle(pair.bob.profileId, pair.incoming.makeInventory())
         assertTrue(unchanged.posts.isEmpty() && unchanged.images.isEmpty())
+    }
+
+    @Test fun signedNonImageContentIsSkippedWithoutDroppingValidContent() {
+        val pair = SyncPair()
+        val (valid, _) = pair.populate()
+        val bytes = "not an image".toByteArray()
+        val invalid = pair.alice.post("Invalid image", listOf(bytes), testTime)
+        val photo = pair.alice.photo(bytes)
+        val bundle = pair.outgoing.makeBundle(pair.bob.profileId, SyncInventory())
+        pair.incoming.applyBundle(bundle.copy(
+            posts = bundle.posts + invalid,
+            images = bundle.images + SyncImage(invalid.images.single().id, bytes),
+            profilePhotos = listOf(SyncProfilePhoto(photo, bytes))
+        ), pair.bob.profile())
+        assertEquals(setOf(valid.id), pair.target.posts.keys)
+        assertFalse(invalid.images.single().id in pair.target.images)
+        assertTrue(pair.target.photos.isEmpty())
+        assertTrue(pair.alice.profileId in pair.target.profiles)
     }
 
     @Test fun unchangedInventoryOmitsContentAndCorruptImagesAreRepairedAtTheSameRevision() {
@@ -107,13 +128,13 @@ class SyncDataServiceTest {
 
     @Test fun graphMergesOnlyNewerSignedProfilesAndConnections() {
         val pair = SyncPair()
-        val updated = pair.alice.profile(PostVisibility.EXTENDED_NETWORK, revision = 2)
+        val updated = pair.alice.profile(PostVisibility.FRIENDS_OF_FRIENDS, revision = 2)
         val revoked = pair.alice.connection(pair.bob.profileId, isConnected = false, sequence = 2)
         pair.incoming.applyGraph(SyncGraph(listOf(updated), listOf(revoked)))
         pair.incoming.applyGraph(SyncGraph(listOf(pair.alice.profile()), listOf(pair.alice.connection(pair.bob.profileId))))
         pair.incoming.applyGraph(SyncGraph(listOf(updated.copy(bio = "tampered", revision = 3)), listOf(revoked.copy(isConnected = true, sequence = 3))))
         assertEquals(2L, pair.target.profiles.getValue(pair.alice.profileId).revision)
-        assertEquals(PostVisibility.EXTENDED_NETWORK, pair.target.profiles.getValue(pair.alice.profileId).postVisibility)
+        assertEquals(PostVisibility.FRIENDS_OF_FRIENDS, pair.target.profiles.getValue(pair.alice.profileId).postVisibility)
         assertFalse(pair.target.connections.getValue(SyncInventory.connectionKey(revoked)).isConnected)
         assertNull(ConnectionGraph.reachability(pair.bob.profileId, pair.target.profiles, pair.target.connections.values.toList()).distances[pair.alice.profileId])
     }

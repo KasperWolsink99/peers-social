@@ -23,7 +23,7 @@ object SQLiteRepositories {
             database.execSQL("""CREATE TABLE IF NOT EXISTS profiles (
                 id TEXT PRIMARY KEY NOT NULL, public_key BLOB NOT NULL,
                 username TEXT NOT NULL, name TEXT NOT NULL, bio TEXT NOT NULL,
-                post_visibility INTEGER NOT NULL CHECK(post_visibility BETWEEN 1 AND 3),
+                post_visibility INTEGER NOT NULL CHECK(post_visibility BETWEEN 1 AND 2),
                 connection_count INTEGER NOT NULL, revision INTEGER NOT NULL,
                 format_version INTEGER NOT NULL, signature BLOB NOT NULL)""")
             database.execSQL("""CREATE TABLE IF NOT EXISTS app_state (

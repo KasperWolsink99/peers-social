@@ -1,7 +1,7 @@
 package nl.kasperwolsink.peers.application.domain
 
 enum class PostVisibility(val value: Int) {
-    FRIENDS(1), FRIENDS_OF_FRIENDS(2), EXTENDED_NETWORK(3);
+    FRIENDS(1), FRIENDS_OF_FRIENDS(2);
     companion object {
         fun fromValue(value: Int) = entries.single { it.value == value }
     }

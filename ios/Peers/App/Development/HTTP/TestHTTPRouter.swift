@@ -80,7 +80,7 @@ final class TestHTTPRouter {
                                         bio: input.bio ?? "", imageData: input.imageBase64,
                                         postVisibility: input.postVisibility ?? .friends)
                 guard let profile = application.currentProfile else {
-                    throw failure(500, "profile_creation_failed", profileError ?? "The application could not create the profile.")
+                    throw failure(profileError == ImagePolicy.invalidMessage ? 400 : 500, profileError == ImagePolicy.invalidMessage ? "invalid_image" : "profile_creation_failed", profileError ?? "The application could not create the profile.")
                 }
                 try checkOperationError()
                 return try .json(ProfileEnvelope(profile: ProfileDTO(profile)), status: 201)
@@ -94,7 +94,7 @@ final class TestHTTPRouter {
                 guard application.savePost(description: input.description, imageData: input.imagesBase64,
                                            posterId: profile.id),
                       let post = application.posts.first else {
-                    throw failure(500, "post_creation_failed", application.postErrorMessage ?? "The application could not create the post.")
+                    throw failure(application.postErrorMessage == ImagePolicy.invalidMessage ? 400 : 500, application.postErrorMessage == ImagePolicy.invalidMessage ? "invalid_image" : "post_creation_failed", application.postErrorMessage ?? "The application could not create the post.")
                 }
                 // savePost inserts the newly created post at the front, synchronously.
                 return try .json(PostEnvelope(post: PostDTO(post, imageData: application.postImages)), status: 201)

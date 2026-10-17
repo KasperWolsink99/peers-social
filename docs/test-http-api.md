@@ -78,8 +78,8 @@ POST `/profile` accepts:
 ```
 
 `username` and `name` are required strings. `bio` defaults to an empty string.
-`postVisibility` defaults to 1: 1 means friends, 2 friends of friends, and 3 the
-extended network. Optional `imageBase64` supplies profile image bytes.
+`postVisibility` defaults to 1: 1 means friends and 2 means friends of friends.
+Other values are rejected. Optional `imageBase64` supplies profile image bytes.
 
 The response is `{"profile":{...}}`. Profile fields are `id`, `username`, `name`,
 `bio` and numeric `postVisibility`. Application trimming and signing are performed

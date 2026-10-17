@@ -94,7 +94,7 @@ enum FixtureLoader {
             ("noah", "Noah Williams", "Finding the best corners of the city.", .friends, 2),
             ("sofia", "Sofia Martins", "Food, friends, and small adventures.", .friends, 1),
             ("liam", "Liam Dubois", "A friend of Maya and Noah, two hops away.", .friendsOfFriends, 3),
-            ("elena", "Elena Rossi", "In your extended network, three hops away.", .extendedNetwork, 1)
+            ("elena", "Elena Rossi", "In your extended network, three hops away.", .friendsOfFriends, 1)
         ]
         return try values.map { username, name, bio, visibility, connectionCount in
             let factory = SignedEntityFactory(identity: try .fixture(username))
@@ -138,7 +138,7 @@ enum FixtureLoader {
         "Such a beautiful shot.", "We should ride together next time.",
         "Where are we going first?", "That sounds like a perfect afternoon.",
         "Adding this one to my list too.", "Cozy nights are the best nights.",
-        "Nice to meet someone from Maya's circle!", "The extended network is working!"
+        "Nice to meet someone from Maya's circle!", "What a lovely postcard!"
     ]
 
     private static func fixtureUUID(prefix: String, index: Int) -> UUID {

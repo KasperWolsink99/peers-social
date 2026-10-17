@@ -3,7 +3,6 @@ import Foundation
 enum PostVisibility: Int, CaseIterable, Identifiable, Codable {
     case friends = 1
     case friendsOfFriends = 2
-    case extendedNetwork = 3
 
     var id: Int { rawValue }
 
@@ -11,7 +10,6 @@ enum PostVisibility: Int, CaseIterable, Identifiable, Codable {
         switch self {
         case .friends: "Friends only"
         case .friendsOfFriends: "Friends of friends"
-        case .extendedNetwork: "Friends of friends of friends"
         }
     }
 }

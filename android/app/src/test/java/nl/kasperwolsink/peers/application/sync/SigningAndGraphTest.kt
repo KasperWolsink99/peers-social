@@ -79,6 +79,7 @@ class SigningAndGraphTest {
         assertEquals(mapOf(users[0].profileId to 0), ConnectionGraph.reachability(users[0].profileId, profiles, tampered).distances)
         assertFalse(ContentVisibility.canView(users[3].profile(), users[0].profileId, result.distances))
         assertTrue(ContentVisibility.canView(users[3].profile(PostVisibility.FRIENDS_OF_FRIENDS), users[0].profileId, result.distances))
+        assertFalse(ContentVisibility.canView(users[4].profile(PostVisibility.FRIENDS_OF_FRIENDS), users[0].profileId, result.distances))
         assertTrue(ContentVisibility.canView(users[0].profile(), users[0].profileId, emptyMap()))
     }
 }

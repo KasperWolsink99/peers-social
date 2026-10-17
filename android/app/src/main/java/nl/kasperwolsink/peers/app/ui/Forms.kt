@@ -84,7 +84,6 @@ private fun PhotoPicker(enabled: Boolean, label: String = "Change photo", large:
 fun PostVisibility.title(): String = when (this) {
     PostVisibility.FRIENDS -> "Friends"
     PostVisibility.FRIENDS_OF_FRIENDS -> "Friends of friends"
-    PostVisibility.EXTENDED_NETWORK -> "Extended network"
 }
 
 @Composable

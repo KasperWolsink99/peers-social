@@ -6,6 +6,9 @@ import org.junit.Test
 import nl.kasperwolsink.peers.application.api.*
 import nl.kasperwolsink.peers.application.domain.*
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [28])
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class SyncEngineTest {
     @Test fun endpointAliasesPublishOneProfileAndFallBackWhenLatestIsLost() {
         PairFixture().use { fixture ->
@@ -75,7 +78,7 @@ class SyncEngineTest {
 
     @Test fun approvedPeersAuthenticateExchangeChunkedContentAndPersistSyncMetadata() {
         PairFixture().use { fixture ->
-            val largeImage = ByteArray(50_000) { (it % 251).toByte() }
+            val largeImage = image.copyOf(50_000)
             val alicePost = fixture.alice.createPost("Alice", listOf(largeImage))
             val comment = fixture.alice.addComment(alicePost.id, "Comment")
             fixture.alice.toggleLike(alicePost.id)
@@ -237,7 +240,7 @@ class SyncEngineTest {
             val revision = checkNotNull(f.alice.currentProfile).revision
             f.alice.updatePostVisibility(PostVisibility.FRIENDS_OF_FRIENDS)
             assertEquals(revision, f.alice.currentProfile?.revision)
-            val replacement = byteArrayOf(9, 8, 7)
+            val replacement = image + byteArrayOf(9, 8, 7)
             f.alice.updateProfile("Updated", replacement)
             assertEquals(2L, f.aliceStore.photos.values.single().revision)
             f.alice.requestSync(); f.network.drain()

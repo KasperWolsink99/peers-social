@@ -6,9 +6,10 @@ import pytest
     '[]',
     '{"username":"alice"}',
     '{"username":7,"name":"Alice"}',
+    '{"username":"alice","name":"Alice","postVisibility":3}',
     '{"username":"alice","name":"Alice","postVisibility":4}',
     '{"username":"alice","name":"Alice","imageBase64":"not base64!"}',
-], ids=["malformed", "wrong-shape", "missing-name", "wrong-type", "visibility", "image"])
+], ids=["malformed", "wrong-shape", "missing-name", "wrong-type", "removed-visibility", "visibility-out-of-range", "image"])
 def test_invalid_profile_request_leaves_instance_unconfigured(app, body):
     response = app.request("POST", "/profile", data=body, headers={"Content-Type": "application/json"})
     error = app.expect(response, 400)["error"]

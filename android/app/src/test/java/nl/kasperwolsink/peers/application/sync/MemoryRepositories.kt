@@ -82,7 +82,7 @@ internal fun identity(seed: Int) = SigningIdentity(ByteArray(32) { seed.toByte()
 internal fun SigningIdentity.profile(visibility: PostVisibility = PostVisibility.FRIENDS, revision: Long = 1) =
     profile("user", "User", "", visibility, revision = revision)
 internal const val testTime = 1_800_000_000_123L
-internal val image = "test image 🌍".toByteArray(Charsets.UTF_8)
+internal val image = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwaDgAAAJUAXHIMWMAAAAAAElFTkSuQmCC")
 
 internal class SyncPair {
     val alice = identity(1)

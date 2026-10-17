@@ -2,7 +2,7 @@
 
 
 def test_profile_survives_process_restart(restart_app, app):
-    original = app.create_profile(username="alice", name="Alice", bio="Saved 🌍", postVisibility=3)
+    original = app.create_profile(username="alice", name="Alice", bio="Saved 🌍", postVisibility=2)
     first_run = app.health()["runID"]
     restarted = restart_app()
     assert restarted["runID"] != first_run
