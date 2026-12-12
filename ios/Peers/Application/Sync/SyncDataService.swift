@@ -176,7 +176,7 @@ final class SyncDataService {
             guard distances[photo.profileId] != nil,
                   let author = profileMap[photo.profileId],
                   SignedEntityVerifier.verify(photo, author: author, imageData: item.data),
-                  ImagePolicy.accepts(item.data, edge: 512)
+                  ImagePolicy.accepts(item.data, frame: .profile)
             else { continue }
             if let saved = savedPhotos[photo.profileId] {
                 guard saved.revision <= photo.revision else { continue }
@@ -223,7 +223,7 @@ final class SyncDataService {
                 data[image.id] = try imageMap[image.id] ?? postRepository.loadImage(id: image.id)
             }
             guard SignedEntityVerifier.verify(post, author: author, imageData: data),
-                  data.values.allSatisfy({ ImagePolicy.accepts($0, edge: 1600) }) else { continue }
+                  data.values.allSatisfy({ ImagePolicy.accepts($0, frame: .post) }) else { continue }
             for image in post.images where imageMap[image.id] != nil {
                 try postRepository.saveImage(data[image.id]!, id: image.id)
             }

@@ -114,7 +114,7 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
         for (item in bundle.profilePhotos) {
             val photo = item.photo
             val author = profiles[photo.profileId] ?: continue
-            if (photo.profileId !in distances || !verifyPhoto(photo, author, item.data) || !ImagePolicy.accepts(item.data, 512)) continue
+            if (photo.profileId !in distances || !verifyPhoto(photo, author, item.data) || !ImagePolicy.accepts(item.data, ImagePolicy.Frame.PROFILE)) continue
             val saved = savedPhotos[photo.profileId]
             if (saved != null) {
                 if (saved.revision > photo.revision) continue
@@ -146,7 +146,7 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
             val data = post.images.mapNotNull { image ->
                 (images[image.id] ?: repositories.posts.loadImage(image.id))?.let { image.id to it }
             }.toMap()
-            if (!verifyPost(post, author, data) || data.values.any { !ImagePolicy.accepts(it, 1600) }) continue
+            if (!verifyPost(post, author, data) || data.values.any { !ImagePolicy.accepts(it, ImagePolicy.Frame.POST) }) continue
             post.images.filter { it.id in images }.forEach { repositories.posts.saveImage(it.id, data.getValue(it.id)) }
             if (savedPostIds.add(post.id)) repositories.posts.save(post)
             acceptedPostIds.add(post.id)

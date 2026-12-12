@@ -145,7 +145,7 @@ class PeersApplication(
         if (currentProfile != null) throw ProfileAlreadyExists()
         check(profileState.value is ProfileState.NeedsProfile) { "The application is unavailable." }
         try {
-            val preparedImage = image?.let { ImagePolicy.prepare(it, 512) }
+            val preparedImage = image?.let { ImagePolicy.prepare(it, ImagePolicy.Frame.PROFILE) }
             val storage = checkNotNull(repositories)
             val identity = identityService.loadOrCreate()
             val profile = identity.profile(username.trimProfileWhitespace(), name.trimProfileWhitespace(),
@@ -179,7 +179,7 @@ class PeersApplication(
     @Synchronized
     fun updateProfile(bio: String, newImageData: ByteArray? = null): Profile = contentAction {
         val current = checkNotNull(currentProfile) { "Create a profile first." }
-        val preparedImage = newImageData?.let { ImagePolicy.prepare(it, 512) }
+        val preparedImage = newImageData?.let { ImagePolicy.prepare(it, ImagePolicy.Frame.PROFILE) }
         val signer = identity()
         val updated = signer.profile(current.username, current.name, bio.trimProfileWhitespace(),
             current.postVisibility, current.connectionCount, Math.addExact(current.revision, 1L))
@@ -252,7 +252,7 @@ class PeersApplication(
     fun createPost(description: String, images: List<ByteArray>): Post = contentAction {
         val signer = identity()
         require(images.size in 1..nl.kasperwolsink.peers.application.domain.MAX_POST_IMAGES) { "Choose between one and five pictures." }
-        val preparedImages = images.map { ImagePolicy.prepare(it, 1600) }
+        val preparedImages = images.map { ImagePolicy.prepare(it, ImagePolicy.Frame.POST) }
         val post = signer.post(description.trimProfileWhitespace(), preparedImages, clock.now())
         try {
             post.images.zip(preparedImages).forEach { (image, data) -> storage().posts.saveImage(image.id, data) }

@@ -2,69 +2,112 @@ package nl.kasperwolsink.peers.application.domain
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.media.ExifInterface
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 
-class InvalidImage : IllegalArgumentException("Choose a supported image within the size and dimension limits.")
+class InvalidImage : IllegalArgumentException("The selected image could not be processed.")
 
-/** Normalize before signing. Never re-encode another author's signed bytes. */
 object ImagePolicy {
     const val MAXIMUM_BYTES = 2 * 1024 * 1024
+    enum class Frame(val width: Int, val height: Int) {
+        POST(1200, 1500), PROFILE(512, 512);
 
-    private fun bounds(data: ByteArray, limit: Int): BitmapFactory.Options {
-        if (data.isEmpty() || data.size > limit) throw InvalidImage()
+        val aspectRatio: Float get() = width.toFloat() / height
+    }
+
+    private fun bounds(open: () -> InputStream): BitmapFactory.Options {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(data, 0, data.size, options)
-        val w = options.outWidth
-        val h = options.outHeight
-        if (w <= 0 || h <= 0 || w > 20_000 || h > 20_000 || w.toLong() * h > 80_000_000) throw InvalidImage()
+        open().use { BitmapFactory.decodeStream(it, null, options) }
+        if (options.outWidth <= 0 || options.outHeight <= 0) throw InvalidImage()
         return options
     }
 
-    private fun decode(data: ByteArray, bounds: BitmapFactory.Options, edge: Int): Bitmap {
+    private fun orientation(open: () -> InputStream) = try {
+        open().use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }
+    } catch (_: java.io.IOException) { 1 }
+
+    private fun BitmapFactory.Options.matches(frame: Frame) =
+        outMimeType == "image/jpeg" && outWidth == frame.width && outHeight == frame.height
+
+    fun prepare(data: ByteArray, frame: Frame): ByteArray {
+        // Picker previews are already encoded. Sign exactly the bytes the user saw.
+        if (accepts(data, frame)) return data
+        return prepare(frame) { ByteArrayInputStream(data) }
+    }
+
+    fun prepare(frame: Frame, open: () -> InputStream): ByteArray {
+        val bounds = bounds(open)
+        val orientation = orientation(open)
+        val rotated = orientation in 5..8
+        val width = if (rotated) bounds.outHeight else bounds.outWidth
+        val height = if (rotated) bounds.outWidth else bounds.outHeight
+        // Keep enough detail on the cropped axis while bounding panoramic decodes.
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= edge) sample *= 2
-        return BitmapFactory.decodeByteArray(data, 0, data.size,
-            BitmapFactory.Options().apply { inSampleSize = sample }) ?: throw InvalidImage()
+        while (width / sample / 2 >= frame.width && height / sample / 2 >= frame.height ||
+            width.toLong() * height / sample / sample > 8_000_000L) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        val source = open().use { BitmapFactory.decodeStream(it, null, options) } ?: throw InvalidImage()
+        val target = try {
+            centerCrop(source, frame, orientation, rotated)
+        } finally { source.recycle() }
+        return try { encode(target) } finally { target.recycle() }
     }
 
-    fun prepare(data: ByteArray, edge: Int): ByteArray {
-        val bounds = bounds(data, 12 * 1024 * 1024)
-        var bitmap = decode(data, bounds, edge)
-        try {
-            if (maxOf(bounds.outWidth, bounds.outHeight) <= edge && data.size <= 256 * 1024) return data
-            val orientation = runCatching {
-                ExifInterface(ByteArrayInputStream(data)).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
-            }.getOrDefault(1)
-            val matrix = Matrix().apply {
-                when (orientation) {
-                    2 -> setScale(-1f, 1f)
-                    3 -> setRotate(180f)
-                    4 -> setScale(1f, -1f)
-                    5 -> { setRotate(90f); postScale(-1f, 1f) }
-                    6 -> setRotate(90f)
-                    7 -> { setRotate(-90f); postScale(-1f, 1f) }
-                    8 -> setRotate(-90f)
-                }
+    private fun centerCrop(source: Bitmap, frame: Frame, orientation: Int, rotated: Boolean): Bitmap {
+        val target = Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888)
+        val transform = Matrix().apply {
+            when (orientation) {
+                2 -> setScale(-1f, 1f)
+                3 -> setRotate(180f)
+                4 -> setScale(1f, -1f)
+                5 -> { setRotate(90f); postScale(-1f, 1f) }
+                6 -> setRotate(90f)
+                7 -> { setRotate(-90f); postScale(-1f, 1f) }
+                8 -> setRotate(-90f)
             }
-            fun replace(next: Bitmap) {
-                if (next !== bitmap) { bitmap.recycle(); bitmap = next }
-            }
-            replace(Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true))
-            val scale = minOf(1.0, edge.toDouble() / maxOf(bitmap.width, bitmap.height))
-            replace(Bitmap.createScaledBitmap(bitmap, maxOf(1, (bitmap.width * scale).toInt()),
-                maxOf(1, (bitmap.height * scale).toInt()), true))
-            val output = ByteArrayOutputStream()
-            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 80, output) || output.size() > MAXIMUM_BYTES) throw InvalidImage()
-            return output.toByteArray()
-        } finally { bitmap.recycle() }
+            preTranslate(-source.width / 2f, -source.height / 2f)
+            val scale = maxOf(frame.width.toFloat() / (if (rotated) source.height else source.width),
+                frame.height.toFloat() / (if (rotated) source.width else source.height))
+            postScale(scale, scale)
+            postTranslate(frame.width / 2f, frame.height / 2f)
+        }
+        target.eraseColor(Color.WHITE)
+        Canvas(target).drawBitmap(source, transform, Paint(Paint.FILTER_BITMAP_FLAG))
+        return target
     }
 
-    fun accepts(data: ByteArray, edge: Int): Boolean = try {
-        val bounds = bounds(data, MAXIMUM_BYTES)
-        if (maxOf(bounds.outWidth, bounds.outHeight) > edge) false
-        else { decode(data, bounds, edge).recycle(); true }
-    } catch (_: Exception) { false }
+    private fun encode(bitmap: Bitmap): ByteArray {
+        val output = ByteArrayOutputStream()
+        var best: ByteArray? = null
+        var low = 0
+        var high = 95
+        var quality = high
+        while (low <= high) {
+            output.reset()
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)) throw InvalidImage()
+            if (output.size() <= MAXIMUM_BYTES) {
+                best = output.toByteArray()
+                low = quality + 1
+            } else high = quality - 1
+            quality = (low + high) / 2
+        }
+        return best ?: throw InvalidImage()
+    }
+
+    fun accepts(data: ByteArray, frame: Frame): Boolean {
+        if (data.size > MAXIMUM_BYTES) return false
+        val open = { ByteArrayInputStream(data) }
+        return try {
+            if (!bounds(open).matches(frame) || orientation(open) != 1) return false
+            val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return false
+            bitmap.recycle()
+            true
+        } catch (_: Exception) { false }
+    }
 }

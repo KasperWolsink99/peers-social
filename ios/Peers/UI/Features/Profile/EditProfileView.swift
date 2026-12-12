@@ -37,6 +37,7 @@ struct EditProfileView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                     }
+                    .disabled(selectedPhoto != nil)
                 }
 
                 Section("Bio") {
@@ -62,17 +63,14 @@ struct EditProfileView: View {
                         if onSave(bio, newImageData) { dismiss() }
                     }
                     .fontWeight(.semibold)
+                    .disabled(selectedPhoto != nil)
                 }
             }
             .onChange(of: selectedPhoto) { item in
                 guard let item else { return }
                 Task {
                     do {
-                        guard let data = try await item.loadTransferable(type: Data.self),
-                              UIImage(data: data) != nil else {
-                            throw EditProfileError.invalidImage
-                        }
-                        newImageData = data
+                        newImageData = try await item.preparedImage(for: .profile)
                         imageErrorMessage = nil
                     } catch {
                         imageErrorMessage = error.localizedDescription
@@ -83,10 +81,4 @@ struct EditProfileView: View {
         }
         .tint(PeersTheme.accent)
     }
-}
-
-private enum EditProfileError: LocalizedError {
-    case invalidImage
-
-    var errorDescription: String? { "The selected photo could not be loaded." }
 }

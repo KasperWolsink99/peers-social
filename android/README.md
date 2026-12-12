@@ -182,7 +182,7 @@ Implemented HTTP endpoints: `/health`, `/profile`, `/posts`, `/feed`, `/comments
 `/test/sync/events`, as defined in [the shared HTTP contract](../docs/test-http-api.md). Health reports
 `socket` or `disabled` according to the selected transport. JSON types, UTF-8, visibility and base64 are checked
 before mutations. The server binds only to device loopback, bounds headers to
-16 KiB and bodies to 12 MiB, and closes each connection after its response.
+16 KiB and bodies to 24 MiB, and closes each connection after its response.
 Release source sets contain neither this adapter nor test-intent handling.
 
 App logcat output is written to `app.logcat.log` in pytest's per-test temporary
@@ -223,8 +223,8 @@ and sync status. Loading, empty, permission denial and operation failure states
 have explicit screens or messages. The theme supports light and dark mode.
 
 Photo selection uses the system photo picker without requesting library access.
-Files are validated and limited to 10 MB before loading; display images are
-downsampled off the main thread. Text drafts and navigation survive activity
+The picker decodes, center-crops and compresses selected images off the main
+thread using the [shared image policy](../docs/image-policy.md). Text drafts and navigation survive activity
 recreation; selected photo bytes must be picked again after recreation.
 
 The Debug APK has been built and the profile creation screen launched on an

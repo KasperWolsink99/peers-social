@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import nl.kasperwolsink.peers.application.api.*
+import nl.kasperwolsink.peers.application.domain.ImagePolicy
 import nl.kasperwolsink.peers.application.domain.Post
 import java.util.UUID
 import java.text.DateFormat
@@ -94,13 +95,13 @@ fun FeedScreen(posts: List<Post>, content: ContentState, graph: GraphState, curr
 @Composable
 private fun PostGallery(post: Post, content: ContentState) {
     if (post.images.size == 1) {
-        Photo(content.postImages[post.images[0].id], "Post picture", Modifier.fillMaxWidth().aspectRatio(4f / 3f))
+        Photo(content.postImages[post.images[0].id], "Post picture", Modifier.fillMaxWidth().aspectRatio(ImagePolicy.Frame.POST.aspectRatio))
     } else {
         val pager = rememberPagerState(pageCount = { post.images.size })
         Box(Modifier.fillMaxWidth()) {
             HorizontalPager(state = pager, key = { post.images[it].id.toString() }) { index ->
                 Photo(content.postImages[post.images[index].id], "Picture ${index + 1} of ${post.images.size}",
-                    Modifier.fillMaxWidth().aspectRatio(4f / 3f))
+                    Modifier.fillMaxWidth().aspectRatio(ImagePolicy.Frame.POST.aspectRatio))
             }
             Text("${pager.currentPage + 1} / ${post.images.size}",
                 Modifier.align(Alignment.BottomEnd).padding(12.dp)

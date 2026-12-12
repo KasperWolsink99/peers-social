@@ -20,7 +20,9 @@ def test_comment_is_trimmed_signed_and_attributed_to_current_profile(app, photo_
     assert len(base64.b64decode(comment["signature"], validate=True)) == 64
     assert app.storage()["comments"] == [comment]
     stored_post = app.storage()["posts"][0]
-    assert base64.b64decode(stored_post["images"][0]["hash"], validate=True) == hashlib.sha256(photo_bytes).digest()
+    assert base64.b64decode(stored_post["images"][0]["hash"], validate=True) == hashlib.sha256(
+        base64.b64decode(post["images"][0]["imageBase64"], validate=True)
+    ).digest()
     assert len(base64.b64decode(stored_post["signature"], validate=True)) == 64
 
 

@@ -1,7 +1,9 @@
 import base64
 import time
+from io import BytesIO
 
 import pytest
+from PIL import Image
 
 
 def test_new_profile_has_empty_feed(app):
@@ -10,10 +12,10 @@ def test_new_profile_has_empty_feed(app):
 
 
 @pytest.mark.parametrize("count", range(1, 6))
-def test_created_post_round_trips_through_persisted_feed(app, photo_bytes, count):
+def test_created_post_round_trips_through_persisted_feed(app, gallery, count):
     profile = app.create_profile()
     before = time.time() * 1000
-    images = [photo_bytes + bytes([index]) for index in range(count)]
+    images = gallery[:count]
     created = app.create_post("Hello 🌍", images)
     after = time.time() * 1000
     assert isinstance(created["id"], str) and created["id"]
@@ -22,7 +24,11 @@ def test_created_post_round_trips_through_persisted_feed(app, photo_bytes, count
     assert all(isinstance(image["id"], str) and image["id"] for image in created["images"])
     assert created["posterId"] == profile["id"]
     assert created["description"] == "Hello 🌍"
-    assert [base64.b64decode(image["imageBase64"], validate=True) for image in created["images"]] == images
+    for image, original in zip(created["images"], images, strict=True):
+        with Image.open(BytesIO(original)) as source:
+            color = source.getpixel((0, 0))
+        with Image.open(BytesIO(base64.b64decode(image["imageBase64"], validate=True))) as decoded:
+            assert decoded.getpixel((600, 750)) == pytest.approx(color, abs=3)
     # Simulator and runner use the host clock. Allow small clock/encoding skew,
     # while catching accidental seconds or Swift-reference-epoch timestamps.
     assert type(created["createdAt"]) is int
@@ -89,15 +95,14 @@ def test_invalid_picture_count_preserves_existing_content(app, photo_bytes, coun
 
 
 @pytest.mark.parametrize("change", ["reorder", "six-pictures", "duplicate-id", "missing-bytes", "corrupt-bytes"])
-def test_invalid_picture_bundle_is_rejected_without_partial_post(peer_apps, photo_bytes, change):
+def test_invalid_picture_bundle_is_rejected_without_partial_post(peer_apps, gallery, change):
     import copy
     import uuid
     from test_deletions import connected, separate
 
     alice, bob, relay = connected(peer_apps)
     separate(alice, bob, relay)
-    pictures = [photo_bytes + bytes([index]) for index in range(5)]
-    post = alice.create_post("Ordered gallery", pictures)
+    post = alice.create_post("Ordered gallery", gallery)
     valid = alice.export_bundle(bob.get_profile()["id"])
     invalid = copy.deepcopy(valid)
     images = invalid["posts"][0]["images"]

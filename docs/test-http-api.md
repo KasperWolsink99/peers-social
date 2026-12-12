@@ -175,7 +175,7 @@ persistent/pipelined requests are not supported. Clients should send a new
 request after consuming each response. `curl --data-binary` supplies the length;
 use `-H 'Expect:'` if your client adds an Expect header for a large body.
 
-Headers are limited to 16 KiB and JSON request bodies to 12 MiB, including base64
+Headers are limited to 16 KiB and JSON request bodies to 24 MiB, including base64
 expansion. The server accepts at most 16 simultaneous connections and closes each
 connection after 15 seconds if it has not finished. Extra connections are closed.
 

@@ -8,7 +8,7 @@ struct PostGridThumbnail: View {
     var body: some View {
         Rectangle()
             .fill(Color.secondary.opacity(0.12))
-            .aspectRatio(1, contentMode: .fit)
+            .aspectRatio(ImagePolicy.Frame.post.aspectRatio, contentMode: .fit)
             .overlay {
                 if let imageData, let image = UIImage(data: imageData) {
                     Image(uiImage: image)

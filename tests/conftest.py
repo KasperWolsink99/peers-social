@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
+from io import BytesIO
 from pathlib import Path
 import math
 import socket
@@ -8,6 +9,7 @@ import time
 
 import pytest
 import requests
+from PIL import Image
 
 from support.client import AppClient
 from support.launchers.ios import IOSLauncher
@@ -138,6 +140,17 @@ def pytest_runtest_makereport(item, call):
 @pytest.fixture
 def photo_bytes():
     return (Path(__file__).parent / "fixtures" / "photo.png").read_bytes()
+
+
+@pytest.fixture
+def gallery():
+    # Distinct pixels survive re-encoding, unlike trailing bytes appended to a PNG.
+    pictures = []
+    for level in range(0, 200, 40):
+        buffer = BytesIO()
+        Image.new("RGB", (8, 10), (level,) * 3).save(buffer, "PNG")
+        pictures.append(buffer.getvalue())
+    return pictures
 
 
 @pytest.fixture

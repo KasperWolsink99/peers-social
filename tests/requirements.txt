@@ -1,3 +1,4 @@
 # Kept in sync with pyproject.toml for a simple, non-packaged test environment.
 pytest>=8.3,<9
 requests>=2.32,<3
+Pillow>=11,<14

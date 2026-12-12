@@ -2,7 +2,6 @@ package nl.kasperwolsink.peers.app.ui
 
 import android.content.Context
 import android.net.Uri
-import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,42 +28,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nl.kasperwolsink.peers.application.domain.*
 
-private fun readPhoto(context: Context, uri: Uri): ByteArray {
-    val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
-        // Bound allocations before decoding a user-selected file.
-        val output = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(8192)
-        while (true) {
-            val count = stream.read(buffer)
-            if (count < 0) break
-            require(output.size() + count <= 10 * 1024 * 1024) { "Choose a photo smaller than 10 MB." }
-            output.write(buffer, 0, count)
-        }
-        output.toByteArray()
-    } ?: throw IllegalArgumentException("The selected photo could not be opened.")
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    require(bounds.outWidth > 0 && bounds.outHeight > 0) { "The selected photo could not be loaded." }
-    return bytes
-}
+private fun readPhoto(context: Context, uri: Uri, frame: ImagePolicy.Frame) =
+    ImagePolicy.prepare(frame) { context.contentResolver.openInputStream(uri) ?: throw InvalidImage() }
 
 @Composable
-private fun PhotoPicker(enabled: Boolean, label: String = "Change photo", large: Boolean = false, onPhoto: (ByteArray) -> Unit) {
+private fun PhotoPicker(enabled: Boolean, loading: Boolean, onLoading: (Boolean) -> Unit, label: String = "Change photo", large: Boolean = false, onPhoto: (ByteArray) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            loading = true
+            onLoading(true)
             scope.launch {
                 try {
                     val data = withContext(Dispatchers.IO) {
-                        readPhoto(context, uri)
+                        readPhoto(context, uri, ImagePolicy.Frame.PROFILE)
                     }
                     onPhoto(data); error = null
                 } catch (exception: Exception) { error = exception.message ?: "The selected photo could not be loaded." }
-                finally { loading = false }
+                finally { onLoading(false) }
             }
         }
     }
@@ -128,16 +110,17 @@ fun ProfileForm(profile: Profile?, photo: ByteArray?, busy: Boolean, error: Stri
     var name by rememberSaveable(profile?.id) { mutableStateOf(profile?.name ?: "") }
     var bio by rememberSaveable(profile?.id) { mutableStateOf(profile?.bio ?: "") }
     var visibility by rememberSaveable(profile?.id) { mutableStateOf(profile?.postVisibility ?: PostVisibility.FRIENDS) }
+    var loading by remember { mutableStateOf(false) }
     var image by remember { mutableStateOf<ByteArray?>(null) }
     Column(Modifier.fillMaxWidth().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         if (profile == null) {
             Icon(Icons.Default.People, null, tint = Accent, modifier = Modifier.size(58.dp).background(Accent.copy(alpha = .12f), RoundedCornerShape(18.dp)).padding(14.dp))
             Text("Welcome to Peers", style = MaterialTheme.typography.headlineLarge)
-        } else SheetToolbar("Edit Profile", "Save", !busy, { onCancel?.invoke() }, { onSave(username, name, bio, visibility, image) })
+        } else SheetToolbar("Edit Profile", "Save", !busy && !loading, { onCancel?.invoke() }, { onSave(username, name, bio, visibility, image) })
         if (profile == null) Text("Create a profile so the people around you know who they're sharing with.")
         Column(Modifier.fillMaxWidth().background(if (profile != null) MaterialTheme.colorScheme.surface else Color.Transparent, RoundedCornerShape(12.dp)).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Avatar(name.ifEmpty { "You" }, image ?: photo, if (profile == null) 96 else 104)
-            PhotoPicker(!busy, if (profile == null) "Add profile photo" else "Change photo") { image = it }
+            PhotoPicker(!busy, loading, { loading = it }, if (profile == null) "Add profile photo" else "Change photo") { image = it }
         }
         if (profile == null) {
             FormField("Username", username, { username = it }, "yourhandle", Icons.Default.AlternateEmail, !busy)
@@ -146,7 +129,7 @@ fun ProfileForm(profile: Profile?, photo: ByteArray?, busy: Boolean, error: Stri
         FormField("Bio", bio, { bio = it }, "A little about you", Icons.Default.Subject, !busy, 3)
         if (profile == null) VisibilityPicker(visibility, !busy) { visibility = it }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (profile == null) Button(shape = RoundedCornerShape(18.dp), onClick = { onSave(username, name, bio, visibility, image) }, enabled = !busy && username.isNotBlank() && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Saving…" else if (profile == null) "Create my profile" else "Save") }
+        if (profile == null) Button(shape = RoundedCornerShape(18.dp), onClick = { onSave(username, name, bio, visibility, image) }, enabled = !busy && !loading && username.isNotBlank() && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Saving…" else if (profile == null) "Create my profile" else "Save") }
 
     }
 }
@@ -167,7 +150,7 @@ fun PostForm(busy: Boolean, onCancel: () -> Unit, onSave: (String, List<ByteArra
             scope.launch {
                 try {
                     require(images.size + uris.size <= MAX_POST_IMAGES) { "Choose up to five pictures per post." }
-                    val loaded = withContext(Dispatchers.IO) { uris.map { readPhoto(context, it) } }
+                    val loaded = withContext(Dispatchers.IO) { uris.map { readPhoto(context, it, ImagePolicy.Frame.POST) } }
                     images = images + loaded
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
@@ -192,7 +175,7 @@ fun PostForm(busy: Boolean, onCancel: () -> Unit, onSave: (String, List<ByteArra
         Text("${images.size} of $MAX_POST_IMAGES pictures", style = MaterialTheme.typography.labelLarge)
         images.forEachIndexed { index, image ->
             Column {
-                Photo(image, "Picture ${index + 1}", Modifier.fillMaxWidth().aspectRatio(4f / 3f))
+                Photo(image, "Picture ${index + 1}", Modifier.fillMaxWidth().aspectRatio(ImagePolicy.Frame.POST.aspectRatio))
                 TextButton(enabled = enabled, onClick = { images = images.filterIndexed { position, _ -> position != index } }) {
                     Text("Remove picture ${index + 1}")
                 }

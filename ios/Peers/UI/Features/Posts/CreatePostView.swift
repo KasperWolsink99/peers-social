@@ -112,10 +112,7 @@ struct CreatePostView: View {
                     do {
                         var loaded: [Data] = []
                         for item in items {
-                            guard let data = try await item.loadTransferable(type: Data.self),
-                                  UIImage(data: data) != nil else {
-                                throw CreatePostError.invalidImage
-                            }
+                            let data = try await item.preparedImage(for: .post)
                             loaded.append(data)
                         }
                         guard images.count + loaded.count <= Post.maximumImages else {
@@ -137,12 +134,4 @@ struct CreatePostView: View {
 private struct SelectedPostImage: Identifiable {
     let id = UUID()
     let data: Data
-}
-
-private enum CreatePostError: LocalizedError {
-    case invalidImage
-
-    var errorDescription: String? {
-        "The selected photo could not be loaded."
-    }
 }

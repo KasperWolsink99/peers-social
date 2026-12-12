@@ -1,35 +1,32 @@
 """Image policy exercised through the same application API on both platforms."""
 import base64
 import hashlib
-import struct
-import zlib
+from io import BytesIO
+from random import Random
 
 import pytest
+from PIL import Image
 
 from test_peer_sync import prepare, discover, connect, wait_post
 
 
-def png(width, height):
-    def chunk(kind, data):
-        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
-    # A real RGB image; no image-library dependency in the shared suite.
-    row = b'\0' + bytes(value for x in range(width) for value in (x % 256, (x * 7) % 256, 128))
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
-            + chunk(b'IDAT', zlib.compress(row * height, 0)) + chunk(b'IEND', b''))
+MAX_BYTES = 2 * 1024 * 1024
+POST_SIZE = (1200, 1500)
 
 
-def jpeg_dimensions(data):
-    assert data[:2] == b'\xff\xd8'
-    offset = 2
-    while offset < len(data):
-        assert data[offset] == 255
-        marker = data[offset + 1]
-        offset += 2
-        length = int.from_bytes(data[offset:offset + 2], 'big')
-        if marker in (0xC0, 0xC1, 0xC2):
-            return struct.unpack('>HH', data[offset + 3:offset + 7])[::-1]
-        offset += length
-    raise AssertionError('Missing JPEG dimensions')
+def png(image, **options):
+    buffer = BytesIO()
+    image.save(buffer, 'PNG', **options)
+    return buffer.getvalue()
+
+
+def checked_jpeg(data, size=POST_SIZE):
+    assert len(data) <= MAX_BYTES
+    image = Image.open(BytesIO(data))
+    assert image.format == 'JPEG'
+    assert image.size == size
+    image.load()
+    return image
 
 
 @pytest.mark.parametrize('payload', [b'not an image', b'%PDF-1.7', b'\x89PNG\r\n\x1a\n'],
@@ -52,42 +49,68 @@ def test_invalid_image_upload_does_not_change_storage(app, payload, path):
 
 def test_large_upload_is_resized_compressed_and_signed_after_encoding(app):
     app.create_profile()
-    original = png(2000, 1200)
+    original = png(Image.new('RGB', (2000, 2500), 'blue'), compress_level=0)
+    assert len(original) > 12 * 1024 * 1024
     post = app.create_post('Large photo', original)
     encoded = base64.b64decode(post['images'][0]['imageBase64'])
-    assert jpeg_dimensions(encoded) == (1600, 960)
-    assert len(encoded) < len(original) / 2
-    assert len(encoded) <= 2 * 1024 * 1024
+    image = checked_jpeg(encoded)
+    assert image.getpixel((600, 750)) == pytest.approx((0, 0, 255), abs=5)
     assert base64.b64decode(app.storage()['posts'][0]['images'][0]['hash']) == hashlib.sha256(encoded).digest()
     assert app.get_feed() == [post]
 
 
+def test_small_photo_fills_post_frame(app):
+    app.create_profile()
+    post = app.create_post('Small photo', png(Image.new('RGB', (16, 20), 'red')))
+    image = checked_jpeg(base64.b64decode(post['images'][0]['imageBase64']))
+    for point in [(0, 0), (1199, 1499)]:
+        assert image.getpixel(point) == pytest.approx((255, 0, 0), abs=5)
+
+
+def test_landscape_photo_is_center_cropped_without_stretching(app):
+    app.create_profile()
+    # The central 800 x 1000 region should fill the frame. The square stays square.
+    source = Image.new('RGB', (2000, 1000), 'red')
+    source.paste('blue', (600, 0, 1400, 1000))
+    source.paste('white', (900, 400, 1100, 600))
+    post = app.create_post('Landscape', png(source))
+    image = checked_jpeg(base64.b64decode(post['images'][0]['imageBase64']))
+    for point in [(15, 750), (1185, 750), (430, 750), (770, 750), (600, 580), (600, 920)]:
+        assert image.getpixel(point) == pytest.approx((0, 0, 255), abs=5)
+    for point in [(470, 620), (730, 880)]:
+        assert image.getpixel(point) == pytest.approx((255, 255, 255), abs=5)
+
+
+def test_detailed_photo_is_compressed_to_fit_two_mib(app):
+    app.create_profile()
+    # Random full-contrast channels are hard to compress even at the target size.
+    pixels = Random(42).randbytes(1200 * 1500 * 3)
+    source = Image.frombytes('RGB', POST_SIZE, pixels).point(lambda value: 255 if value >= 128 else 0)
+    reference = BytesIO()
+    source.save(reference, 'JPEG', quality=95)
+    assert reference.tell() > MAX_BYTES
+    post = app.create_post('Detailed photo', png(source))
+    checked_jpeg(base64.b64decode(post['images'][0]['imageBase64']))
+
+
 def test_compressed_photo_sync_preserves_signed_bytes(peer_apps):
     alice, bob, relay = prepare(peer_apps)
-    post = alice.create_post('Compressed before signing', png(2000, 1200))
-    encoded = base64.b64decode(post['images'][0]['imageBase64'])
-    assert jpeg_dimensions(encoded) == (1600, 960)
+    post = alice.create_post('Compressed before signing', png(Image.new('RGB', (2000, 1200), 'orange')))
+    checked_jpeg(base64.b64decode(post['images'][0]['imageBase64']))
     discover(alice, bob, relay)
     connect(alice, bob)
-    wait_post(bob, post, encoded)
+    wait_post(bob, post)
 
 
 def test_profile_photo_upload_is_resized_and_signed_after_encoding(app):
-    profile = app.create_profile(imageBase64=base64.b64encode(png(1000, 600)).decode())
+    source = Image.new('RGB', (1000, 600), 'red')
+    source.paste('blue', (200, 0, 800, 600))
+    profile = app.create_profile(imageBase64=base64.b64encode(png(source)).decode())
     photos = app.export_bundle(profile['id'])['profilePhotos']
     assert len(photos) == 1
     photo = photos[0]
     encoded = base64.b64decode(photo['data'])
-    width, height = jpeg_dimensions(encoded)
-    assert width == 512
-    assert height in (307, 308)  # Native resizing may round the fractional pixel differently.
+    image = checked_jpeg(encoded, (512, 512))
+    for point in [(10, 256), (501, 256)]:
+        assert image.getpixel(point) == pytest.approx((0, 0, 255), abs=5)
     assert base64.b64decode(photo['photo']['imageHash']) == hashlib.sha256(encoded).digest()
-
-
-def test_upload_over_dimension_limit_is_rejected_without_saving(app):
-    app.create_profile()
-    response = app.request('POST', '/posts', json={
-        'description': 'Too wide', 'imagesBase64': [base64.b64encode(png(20001, 1)).decode()],
-    })
-    assert app.expect(response, 400)['error']['code'] == 'invalid_image'
-    assert app.get_feed() == []

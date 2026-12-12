@@ -31,7 +31,7 @@ struct PostCard: View {
 
             if post.images.count == 1 {
                 picture(post.images[0])
-                    .aspectRatio(4.0 / 3.0, contentMode: .fit)
+                    .aspectRatio(ImagePolicy.Frame.post.aspectRatio, contentMode: .fit)
             } else {
                 TabView(selection: $pictureIndex) {
                     ForEach(Array(post.images.enumerated()), id: \.element.id) { index, image in
@@ -39,7 +39,7 @@ struct PostCard: View {
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
-                .aspectRatio(4.0 / 3.0, contentMode: .fit)
+                .aspectRatio(ImagePolicy.Frame.post.aspectRatio, contentMode: .fit)
                 .overlay(alignment: .bottomTrailing) {
                     Text("\(pictureIndex + 1) / \(post.images.count)")
                         .font(.caption.bold())

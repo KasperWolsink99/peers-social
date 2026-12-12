@@ -78,7 +78,7 @@ internal class TestHTTPServer(port: Int, private val router: TestHTTPRouter) : A
         val rawLength = headers["content-length"] ?: "0"
         if (!rawLength.matches(Regex("[0-9]+"))) malformed()
         val length = rawLength.toLongOrNull() ?: malformed()
-        if (length > 12 * 1024 * 1024) throw HTTPFailure(413, "body_too_large", "The JSON body exceeds 12 MiB.")
+        if (length > 24 * 1024 * 1024) throw HTTPFailure(413, "body_too_large", "The JSON body exceeds 24 MiB.")
         val body = ByteArray(length.toInt())
         var offset = 0
         while (offset < body.size) {

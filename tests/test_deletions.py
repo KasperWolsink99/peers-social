@@ -133,7 +133,7 @@ def test_user_cannot_delete_another_authors_content(peer_apps, photo_bytes, kind
     alice, bob, _ = connected(peer_apps)
     post, comment = populated_post(alice, photo_bytes)
     alice.sync()
-    wait_post(bob, post, photo_bytes)
+    wait_post(bob, post)
     wait_content(bob, post, comment)
     before = bob.storage()
     entity = post if kind == "post" else comment
@@ -145,12 +145,11 @@ def test_user_cannot_delete_another_authors_content(peer_apps, photo_bytes, kind
 
 
 @pytest.mark.parametrize("kind", ["post", "comment"])
-def test_deletion_propagates_and_repeated_sync_is_harmless(peer_apps, photo_bytes, kind):
+def test_deletion_propagates_and_repeated_sync_is_harmless(peer_apps, gallery, kind):
     alice, bob, _ = connected(peer_apps)
-    pictures = [photo_bytes + bytes([index]) for index in range(5)]
-    post, comment = populated_post(alice, pictures)
+    post, comment = populated_post(alice, gallery)
     alice.sync()
-    wait_post(bob, post, pictures)
+    wait_post(bob, post)
     wait_content(bob, post, comment)
     delete(alice, kind, post, comment)
     sync_again(alice, bob)
@@ -174,7 +173,7 @@ def test_offline_peer_cannot_restore_deleted_content(peer_apps, photo_bytes, kin
     alice, bob, relay = connected(peer_apps)
     post, comment = populated_post(alice, photo_bytes)
     alice.sync()
-    wait_post(bob, post, photo_bytes)
+    wait_post(bob, post)
     wait_content(bob, post, comment)
     stale = bob.export_bundle(alice.get_profile()["id"])
     assert stale["posts"] and stale["images"] and stale["comments"] and stale["likes"]
@@ -256,7 +255,7 @@ def test_peer_relays_deletion_without_the_author_present(three_peer_apps, photo_
     bob.connect("charlie")
     wait_until(charlie.peers, lambda s: s.get("incomingRequest", {}).get("endpointId") == "bob")
     charlie.respond("bob", True)
-    wait_post(charlie, post, photo_bytes)
+    wait_post(charlie, post)
     wait_content(charlie, post, comment)
     # Charlie goes offline before the author deletes anything.
     relay.set_nearby("bob", "charlie", False)

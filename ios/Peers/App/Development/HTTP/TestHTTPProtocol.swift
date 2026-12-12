@@ -72,7 +72,7 @@ struct TestHTTPResponse {
 /// connection, Content-Length bodies only; TCP reads may split anywhere.
 struct TestHTTPRequestParser {
     static let maxHeaderBytes = 16 * 1024
-    static let maxBodyBytes = 12 * 1024 * 1024
+    static let maxBodyBytes = 24 * 1024 * 1024
     private var buffer = Data()
     private var head: (method: String, path: String, headers: [String: String], length: Int)?
 
@@ -135,7 +135,7 @@ struct TestHTTPRequestParser {
                   let length = Int(rawLength) else { throw malformed() }
             guard length <= Self.maxBodyBytes else {
                 throw TestHTTPFailure(status: 413, code: "body_too_large",
-                                      message: "The JSON body exceeds 12 MiB.")
+                                      message: "The JSON body exceeds 24 MiB.")
             }
             head = (method, String(requestLine[1]), headers, length)
             buffer = Data(buffer[separator.upperBound...])

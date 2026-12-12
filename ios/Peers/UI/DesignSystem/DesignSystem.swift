@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -135,5 +136,14 @@ struct PeersPrimaryButtonStyle: ButtonStyle {
             .shadow(color: PeersTheme.accent.opacity(0.24), radius: 12, y: 6)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .animation(.easeOut(duration: 0.16), value: configuration.isPressed)
+    }
+}
+
+extension PhotosPickerItem {
+    func preparedImage(for frame: ImagePolicy.Frame) async throws -> Data {
+        guard let data = try await loadTransferable(type: Data.self) else { throw ImagePolicy.InvalidImage() }
+        return try await Task.detached(priority: .userInitiated) {
+            try ImagePolicy.prepare(data, frame: frame)
+        }.value
     }
 }

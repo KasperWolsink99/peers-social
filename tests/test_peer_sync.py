@@ -1,5 +1,4 @@
 """Shared application scenarios: platform lifecycle lives entirely in peer_apps."""
-import base64
 
 from support.client import wait_until
 
@@ -34,28 +33,26 @@ def wait_synced(app):
     ))
 
 
-def wait_post(app, post, image):
+def wait_post(app, post):
     feed = wait_until(app.get_feed, lambda posts: any(p["id"] == post["id"] for p in posts))
     received = next(p for p in feed if p["id"] == post["id"])
     assert received["posterId"] == post["posterId"]
     assert received["description"] == post["description"]
-    images = [image] if isinstance(image, bytes) else image
-    assert [base64.b64decode(item["imageBase64"]) for item in received["images"]] == images
+    # Includes the author's exact encoded image bytes, in order.
     assert received == post
     assert sum(p["id"] == post["id"] for p in feed) == 1
 
 
-def test_posts_sync_both_directions_after_approval(peer_apps, photo_bytes):
+def test_posts_sync_both_directions_after_approval(peer_apps, photo_bytes, gallery):
     alice, bob, relay = prepare(peer_apps)
     # Larger than one production sync packet: exercises opaque chunk forwarding.
-    image = [photo_bytes * 1000] + [photo_bytes + bytes([index]) for index in range(4)]
-    first = alice.create_post("From Alice", image)
+    first = alice.create_post("From Alice", gallery)
     second = bob.create_post("From Bob", photo_bytes)
     discover(alice, bob, relay)
     assert bob.get_feed() == [second]
     connect(alice, bob)
-    wait_post(bob, first, image)
-    wait_post(alice, second, photo_bytes)
+    wait_post(bob, first)
+    wait_post(alice, second)
     alice.sync()
     wait_synced(alice)
     wait_synced(bob)
@@ -99,5 +96,5 @@ def test_disconnected_posts_sync_after_reconnection(peer_apps, photo_bytes):
     # Existing connections catch up immediately without a manual request.
     wait_synced(alice)
     wait_synced(bob)
-    wait_post(bob, post, photo_bytes)
+    wait_post(bob, post)
     assert not bob.peers().get("incomingRequest")

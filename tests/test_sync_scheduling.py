@@ -41,7 +41,7 @@ def test_local_change_syncs_without_manual_request(peer_apps, photo_bytes):
     alice, bob, _ = connected(peer_apps)
     after = cursor(alice)
     post = alice.create_post("Automatic update", photo_bytes)
-    wait_post(bob, post, photo_bytes)
+    wait_post(bob, post)
     assert [event["reason"] for event in starts(alice, after)] == ["localDataChanged"]
 
 
@@ -55,8 +55,8 @@ def test_each_change_resets_debounce(peer_apps, photo_bytes):
     # Beyond the first deadline, but comfortably before the reset deadline.
     assert_quiet([alice, bob], marks, 2)
     assert bob.get_feed() == []
-    wait_post(bob, second, photo_bytes)
-    wait_post(bob, first, photo_bytes)
+    wait_post(bob, second)
+    wait_post(bob, first)
     assert len(starts(alice, marks[0])) == 1
 
 
@@ -71,7 +71,7 @@ def test_continuous_changes_reach_maximum_wait(peer_apps, photo_bytes):
         alice.create_post("Still editing", photo_bytes)
         time.sleep(0.5)
     assert starts(alice, after)[0]["reason"] == "localDataChanged"
-    wait_post(bob, first, photo_bytes)
+    wait_post(bob, first)
 
 
 @pytest.mark.parametrize("sync_timing", [dict(debounce=120, maximum_wait=120, fallback=3)], indirect=True)
@@ -79,7 +79,7 @@ def test_periodic_fallback_delivers_changes(peer_apps, photo_bytes):
     alice, bob, _ = connected(peer_apps)
     marks = [cursor(alice), cursor(bob)]
     post = alice.create_post("Fallback update", photo_bytes)
-    wait_post(bob, post, photo_bytes)
+    wait_post(bob, post)
     events = starts(alice, marks[0]) + starts(bob, marks[1])
     assert events and all(event["reason"] == "periodic" for event in events)
 
@@ -90,7 +90,7 @@ def test_manual_sync_bypasses_debounce(peer_apps, photo_bytes):
     after = cursor(alice)
     post = alice.create_post("Manual update", photo_bytes)
     alice.sync()
-    wait_post(bob, post, photo_bytes)
+    wait_post(bob, post)
     assert [event["reason"] for event in starts(alice, after)] == ["manual"]
 
 
@@ -103,7 +103,7 @@ def test_reconnect_syncs_without_waiting_for_timers(peer_apps, photo_bytes):
     post = alice.create_post("While apart", photo_bytes)
     marks = [cursor(alice), cursor(bob)]
     discover(alice, bob, relay)
-    wait_post(bob, post, photo_bytes)
+    wait_post(bob, post)
     events = starts(alice, marks[0]) + starts(bob, marks[1])
     assert events and all(event["reason"] == "peerConnected" for event in events)
     assert not bob.peers().get("incomingRequest")
@@ -129,7 +129,7 @@ def test_busy_sync_queues_one_follow_up(peer_apps, photo_bytes, trigger):
     finally:
         relay.hold_payloads("alice", "bob", False)
     wait_until(lambda: starts(alice, after), lambda events: len(events) == 2)
-    wait_post(bob, post, photo_bytes)
+    wait_post(bob, post)
     wait_synced(alice)
     wait_synced(bob)
     events = starts(alice, after)
@@ -204,7 +204,7 @@ def test_received_changes_forward_once_to_other_connected_peers(three_peer_apps,
         assert time.monotonic() < deadline, "Connection graph sync did not settle"
         previous = current
     post = alice.create_post("For friends of friends", photo_bytes)
-    wait_post(charlie, post, photo_bytes)
+    wait_post(charlie, post)
     for app in (alice, bob, charlie):
         wait_synced(app)
     assert any(e["endpointId"] == "charlie" and e["reason"] == "localDataChanged"

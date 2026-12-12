@@ -13,6 +13,7 @@ struct ProfileCreationView: View {
     @State private var visibility: PostVisibility = .friends
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var imageData: Data?
+    @State private var imageErrorMessage: String?
 
     private var canSave: Bool {
         !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -48,13 +49,17 @@ struct ProfileCreationView: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
+                        .disabled(selectedPhoto != nil)
                         .onChange(of: selectedPhoto) { item in
                             guard let item else { return }
                             Task {
-                                if let data = try? await item.loadTransferable(type: Data.self),
-                                   UIImage(data: data) != nil {
-                                    imageData = data
+                                do {
+                                    imageData = try await item.preparedImage(for: .profile)
+                                    imageErrorMessage = nil
+                                } catch {
+                                    imageErrorMessage = error.localizedDescription
                                 }
+                                selectedPhoto = nil
                             }
                         }
 
@@ -80,7 +85,7 @@ struct ProfileCreationView: View {
                             }
                         }
 
-                        if let errorMessage {
+                        if let errorMessage = imageErrorMessage ?? errorMessage {
                             Label(errorMessage, systemImage: "exclamationmark.circle.fill")
                                 .font(.footnote)
                                 .foregroundStyle(.red)
@@ -93,7 +98,7 @@ struct ProfileCreationView: View {
                             onSave(username, name, bio, imageData, visibility)
                         }
                         .buttonStyle(PeersPrimaryButtonStyle())
-                        .disabled(!canSave)
+                        .disabled(!canSave || selectedPhoto != nil)
                         .opacity(canSave ? 1 : 0.45)
                     }
                     .padding(24)

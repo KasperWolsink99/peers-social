@@ -1,55 +1,113 @@
 import Foundation
 import ImageIO
 import UIKit
+import UniformTypeIdentifiers
 
-/// Image bytes are normalized before signing; synced bytes are only validated.
 enum ImagePolicy {
     static let maximumBytes = 2 * 1024 * 1024
-    static let invalidMessage = "Choose a supported image within the size and dimension limits."
+    static let invalidMessage = "The selected image could not be processed."
+
+    enum Frame {
+        case post, profile
+
+        var aspectRatio: CGFloat { size.width / size.height }
+
+        var size: CGSize {
+            switch self {
+            case .post: return CGSize(width: 1200, height: 1500)
+            case .profile: return CGSize(width: 512, height: 512)
+            }
+        }
+    }
 
     struct InvalidImage: LocalizedError {
         var errorDescription: String? { ImagePolicy.invalidMessage }
     }
 
-    private static func source(_ data: Data, byteLimit: Int) throws -> (CGImageSource, Int, Int) {
-        guard !data.isEmpty, data.count <= byteLimit,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              width > 0, height > 0, width <= 20_000, height <= 20_000,
-              Int64(width) * Int64(height) <= 80_000_000 else { throw InvalidImage() }
-        return (source, width, height)
+    private struct Source {
+        let source: CGImageSource
+        let size: CGSize
+        let orientation: Int
+
+        init(_ data: Data) throws {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = properties[kCGImagePropertyPixelWidth] as? Int,
+                  let height = properties[kCGImagePropertyPixelHeight] as? Int,
+                  width > 0, height > 0 else { throw InvalidImage() }
+            self.source = source
+            orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+            size = (5...8).contains(orientation) ? CGSize(width: height, height: width)
+                                               : CGSize(width: width, height: height)
+        }
+
+        func matches(_ frame: Frame) -> Bool {
+            size == frame.size && orientation == 1 && CGImageSourceGetType(source) as String? == UTType.jpeg.identifier
+        }
+
+        func decode(for frame: Frame) throws -> CGImage {
+            let fill = max(frame.size.width / size.width, frame.size.height / size.height)
+            let budget = sqrt(8_000_000 / (size.width * size.height))
+            let edge = ceil(max(size.width, size.height) * min(1, fill, budget))
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(1, Int(edge)),
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            else { throw InvalidImage() }
+            return image
+        }
     }
 
-    private static func decode(_ source: CGImageSource, edge: Int) throws -> CGImage {
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: edge,
-            kCGImageSourceShouldCacheImmediately: true
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-        else { throw InvalidImage() }
-        return image
+    static func prepare(_ data: Data, frame: Frame) throws -> Data {
+        try autoreleasepool {
+            let source = try Source(data)
+            let image = UIImage(cgImage: try source.decode(for: frame))
+            // Picker previews are already encoded. Sign exactly the bytes the user saw.
+            if data.count <= maximumBytes && source.matches(frame) { return data }
+
+            let size = frame.size
+            let scale = max(size.width / image.size.width, size.height / image.size.height)
+            let width = image.size.width * scale
+            let height = image.size.height * scale
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            format.preferredRange = .standard
+            let target = UIGraphicsImageRenderer(size: size, format: format).image { context in
+                UIColor.white.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                image.draw(in: CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2,
+                                      width: width, height: height))
+            }
+            return try encode(target)
+        }
     }
 
-    static func prepare(_ data: Data, edge: Int) throws -> Data {
-        let (source, width, height) = try source(data, byteLimit: 12 * 1024 * 1024)
-        let decoded = try decode(source, edge: edge)
-        // Avoid increasing already small images or repeatedly encoding them.
-        if max(width, height) <= edge && data.count <= 256 * 1024 { return data }
-        guard let output = UIImage(cgImage: decoded).jpegData(compressionQuality: 0.8),
-              output.count <= maximumBytes else { throw InvalidImage() }
-        return output
+    private static func encode(_ image: UIImage) throws -> Data {
+        var best: Data?
+        var low = 0
+        var high = 95
+        var quality = high
+        while low <= high {
+            guard let output = image.jpegData(compressionQuality: CGFloat(quality) / 100)
+            else { throw InvalidImage() }
+            if output.count <= maximumBytes {
+                best = output
+                low = quality + 1
+            } else {
+                high = quality - 1
+            }
+            quality = (low + high) / 2
+        }
+        guard let best else { throw InvalidImage() }
+        return best
     }
 
-    static func accepts(_ data: Data, edge: Int) -> Bool {
-        do {
-            let (source, width, height) = try source(data, byteLimit: maximumBytes)
-            guard max(width, height) <= edge else { return false }
-            _ = try decode(source, edge: edge)
-            return true
-        } catch { return false }
+    static func accepts(_ data: Data, frame: Frame) -> Bool {
+        guard data.count <= maximumBytes, let source = try? Source(data), source.matches(frame) else { return false }
+        return (try? source.decode(for: frame)) != nil
     }
 }
