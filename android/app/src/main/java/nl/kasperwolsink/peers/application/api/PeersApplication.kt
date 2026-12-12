@@ -9,6 +9,7 @@ import nl.kasperwolsink.peers.application.domain.DeletionTombstone
 import nl.kasperwolsink.peers.application.domain.IdentityService
 import nl.kasperwolsink.peers.application.domain.Like
 import nl.kasperwolsink.peers.application.domain.Post
+import nl.kasperwolsink.peers.application.domain.PostImage
 import nl.kasperwolsink.peers.application.domain.PostVisibility
 import nl.kasperwolsink.peers.application.domain.Profile
 import nl.kasperwolsink.peers.application.domain.SigningIdentity
@@ -22,6 +23,7 @@ import java.util.UUID
 import nl.kasperwolsink.peers.application.domain.ConnectionGraph
 import nl.kasperwolsink.peers.application.domain.ContentVisibility
 import nl.kasperwolsink.peers.application.domain.ProfileConnection
+import nl.kasperwolsink.peers.application.domain.verifyPost
 import nl.kasperwolsink.peers.application.domain.verifyPhoto
 import nl.kasperwolsink.peers.application.sync.*
 
@@ -29,7 +31,7 @@ fun interface ApplicationClock { fun now(): Long }
 
 data class ContentState(
     val posts: List<Post> = emptyList(),
-    val postImages: Map<UUID, ByteArray> = emptyMap(),
+    val postImages: Map<PostImage, ByteArray> = emptyMap(),
     val commentsByPost: Map<UUID, List<Comment>> = emptyMap(),
     val likeCounts: Map<UUID, Int> = emptyMap(),
     val likedPostIds: Set<UUID> = emptySet(),
@@ -255,7 +257,7 @@ class PeersApplication(
         val preparedImages = images.map { ImagePolicy.prepare(it, ImagePolicy.Frame.POST) }
         val post = signer.post(description.trimProfileWhitespace(), preparedImages, clock.now())
         try {
-            post.images.zip(preparedImages).forEach { (image, data) -> storage().posts.saveImage(image.id, data) }
+            post.images.zip(preparedImages).forEach { (image, data) -> storage().posts.saveImage(image, data) }
             storage().posts.save(post)
         } catch (error: Exception) {
             runCatching { storage().posts.removeUnusedImages() }
@@ -339,10 +341,12 @@ class PeersApplication(
         mutableGraph.value = GraphState(profiles, photos, reachability.distances.filterValues { it == 1 }.keys,
             profiles.keys.associateWith { adjacency[it].orEmpty() }, reachability.distances, reachability.introducers)
         val posts = storage.posts.loadPosts().filter { post ->
-            profiles[post.posterId]?.let { ContentVisibility.canView(it, profile.id, reachability.distances) } == true
+            profiles[post.posterId]?.let { author ->
+                ContentVisibility.canView(author, profile.id, reachability.distances) && verifyPost(post, author)
+            } == true
         }
         val postIds = posts.map { it.id }.toSet()
-        val images = posts.flatMap { post -> post.images.mapNotNull { image -> storage.posts.loadImage(image.id)?.let { image.id to it } } }.toMap()
+        val images = posts.flatMap { post -> post.images.mapNotNull { image -> storage.posts.loadImage(image)?.let { image to it } } }.toMap()
         val likes = storage.interactions.loadLikes().filter { it.postId in postIds }
         mutableContent.value = ContentState(
             posts = posts, postImages = images,
@@ -366,9 +370,9 @@ class PeersApplication(
     }
 
     @Synchronized
-    fun imageExists(id: UUID): Boolean {
+    fun imageExists(image: PostImage): Boolean {
         checkNotNull(currentProfile) { "Create a profile first." }
-        return storage().posts.loadImage(id) != null
+        return storage().posts.loadImage(image) != null
     }
 
     @Synchronized

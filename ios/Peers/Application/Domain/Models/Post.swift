@@ -1,11 +1,15 @@
+import CryptoKit
 import Foundation
 
 struct PostImage: Codable {
-    let id: UUID
     let hash: Data
+
+    var fileName: String { hash.map { String(format: "%02x", $0) }.joined() }
+    func matches(_ data: Data) -> Bool { Data(SHA256.hash(data: data)) == hash }
 }
 
 struct Post: Codable {
+    static let currentFormatVersion = 3
     static let maximumImages = 5
     let id: UUID
     let posterId: ProfileID

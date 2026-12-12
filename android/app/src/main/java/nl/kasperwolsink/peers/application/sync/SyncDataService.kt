@@ -18,11 +18,10 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
             posts = posts.map { it.id }.toSet(),
             images = posts.flatMap { post ->
                 val author = profiles[post.posterId]
-                if (author == null || !verifyPost(post, author)) emptyList() else post.images.mapNotNull { image ->
-                    val data = repositories.posts.loadImage(image.id)
-                    if (data != null && image.hash.contentEquals(sha256(data))) image.id to image.hash else null
+                if (author == null || !verifyPost(post, author)) emptyList() else post.images.filter { image ->
+                    repositories.posts.loadImage(image) != null
                 }
-            }.toMap(),
+            }.toSet(),
             profilePhotos = photos.mapNotNull { photo ->
                 val author = profiles[photo.profileId]
                 val data = repositories.photos.loadImage(photo.profileId)
@@ -84,15 +83,14 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
         val comments = repositories.interactions.loadComments().filter { it.postId in postIds && it.id !in inventory.comments }
         val profileIds = (posts.map { it.posterId } + likes.map { it.profileId } + comments.map { it.authorId } +
             deletions.map { it.authorId } + distances.keys).toSet()
-        fun imageMissing(post: Post) = post.images.any { inventory.images[it.id]?.contentEquals(it.hash) != true }
+        fun imageMissing(post: Post) = post.images.any { it !in inventory.images }
         return SyncBundle(
             profiles = profiles.values.filter { it.id in profileIds &&
                 (inventory.profiles[it.id]?.let { revision -> revision < it.revision } ?: true) },
             posts = posts.filter { it.id !in inventory.posts || imageMissing(it) },
             images = posts.filter { verifyPost(it, profiles.getValue(it.posterId)) }.flatMap { post ->
-                post.images.filter { inventory.images[it.id]?.contentEquals(it.hash) != true }.mapNotNull { image ->
-                    repositories.posts.loadImage(image.id)?.takeIf { image.hash.contentEquals(sha256(it)) }
-                        ?.let { SyncImage(image.id, it) }
+                post.images.filter { it !in inventory.images }.mapNotNull { image ->
+                    repositories.posts.loadImage(image)?.let { SyncImage(image.hash, it) }
                 }
             },
             profilePhotos = repositories.photos.loadPhotos().mapNotNull { photo ->
@@ -132,7 +130,7 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
             repositories.interactions.applyDeletion(deletion)
             deletions[key] = deletion.sequence
         }
-        val images = bundle.images.associate { it.id to it.data }
+        val images = bundle.images.associate { PostImage(it.hash) to it.data }
         val storedPosts = repositories.posts.loadPosts()
         val savedPostIds = storedPosts.map { it.id }.toMutableSet()
         val acceptedPostIds = storedPosts.filter { post ->
@@ -144,10 +142,10 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
             if (!ContentVisibility.permits(author, distances[post.posterId])) continue
             if (!verifyPost(post, author)) continue
             val data = post.images.mapNotNull { image ->
-                (images[image.id] ?: repositories.posts.loadImage(image.id))?.let { image.id to it }
+                (images[image] ?: repositories.posts.loadImage(image))?.let { image to it }
             }.toMap()
             if (!verifyPost(post, author, data) || data.values.any { !ImagePolicy.accepts(it, ImagePolicy.Frame.POST) }) continue
-            post.images.filter { it.id in images }.forEach { repositories.posts.saveImage(it.id, data.getValue(it.id)) }
+            post.images.filter { it in images }.forEach { repositories.posts.saveImage(it, data.getValue(it)) }
             if (savedPostIds.add(post.id)) repositories.posts.save(post)
             acceptedPostIds.add(post.id)
         }

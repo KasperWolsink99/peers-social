@@ -91,9 +91,9 @@ return HTTP 400 (`invalid_json`). The author is taken from
 the current profile, not from the HTTP request. The response is `{"post":{...}}`.
 GET `/feed` returns `{"posts":[...]}`. Each post contains `id`, `posterId`,
 `description`, `createdAt`, and an ordered `images` array. Each picture contains
-`id` and `imageBase64` when its bytes are available. Signed storage and sync
-records use `images` entries containing `id` and `hash`; the signature binds the
-complete ordered list.
+a base64-encoded SHA-256 `hash` and, when available, verified `imageBase64` bytes.
+Signed post records contain the ordered list of `{"hash":"..."}` references.
+Sync inventories advertise available hashes and bundles pair each `hash` with its `data`.
 These operations require a profile; otherwise they return 409 `profile_required`.
 The feed's ordering is the application's ordering.
 
@@ -201,7 +201,7 @@ profile and use the production application actions and repositories:
 | POST | `/comments/delete` | `{"id":"comment UUID"}`; 200 `{"deleted":true}` |
 | POST | `/likes/toggle` | `{"id":"post UUID"}`; 200 `{"liked":true/false}` |
 | GET | `/test/storage` | Persisted `posts`, `comments`, `likes`, `deletions`, and `validDeletionSignatures` |
-| POST | `/test/images` | `{"id":"image UUID"}`; whether its file exists on disk |
+| POST | `/test/images` | `{"hash":"base64 SHA-256"}`; whether its file exists on disk |
 | GET | `/test/sync/inventory` | Production sync inventory |
 | POST | `/test/sync/export` | `{"recipientId":"profile ID","inventory":null}`; production bundle; optionally supply a recipient inventory |
 | POST | `/test/sync/import` | Production bundle; 200 `{"applied":true}` after production validation/application |

@@ -64,39 +64,46 @@ final class PostRepository: PostRepositoryProtocol {
 
     func removeUnusedImages() throws {
         guard FileManager.default.fileExists(atPath: imageDirectory.path) else { return }
-        let used = Set(try loadPosts().flatMap { $0.images.map { $0.id.uuidString } })
+        let used = Set(try loadPosts().flatMap { $0.images.map(\.fileName) })
         for file in try FileManager.default.contentsOfDirectory(at: imageDirectory,
                                                                includingPropertiesForKeys: nil) {
-            guard UUID(uuidString: file.lastPathComponent) != nil,
+            guard file.lastPathComponent.count == 64, file.lastPathComponent.allSatisfy(\.isHexDigit),
                   !used.contains(file.lastPathComponent) else { continue }
             try FileManager.default.removeItem(at: file)
         }
     }
 
-    func saveImage(_ data: Data, id: UUID) throws {
+    func saveImage(_ data: Data, for image: PostImage) throws {
+        guard image.matches(data) else { throw PostRepositoryError.invalidImageHash }
+        guard try loadImage(image) == nil else { return }
         let directory = imageDirectory
         try FileManager.default.createDirectory(
             at: directory,
             withIntermediateDirectories: true
         )
-        try data.write(to: directory.appendingPathComponent(id.uuidString), options: .atomic)
+        try data.write(to: directory.appendingPathComponent(image.fileName), options: .atomic)
     }
 
-    func loadImage(id: UUID) throws -> Data? {
-        let fileURL = imageDirectory.appendingPathComponent(id.uuidString)
+    func loadImage(_ image: PostImage) throws -> Data? {
+        let fileURL = imageDirectory.appendingPathComponent(image.fileName)
 
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             return nil
         }
 
-        return try Data(contentsOf: fileURL)
+        let data = try Data(contentsOf: fileURL)
+        return image.matches(data) ? data : nil
     }
 }
 
 enum PostRepositoryError: LocalizedError {
     case invalidIdentifier
+    case invalidImageHash
 
     var errorDescription: String? {
-        "A saved post has an invalid identifier."
+        switch self {
+        case .invalidIdentifier: return "A saved post has an invalid identifier."
+        case .invalidImageHash: return "The picture does not match the signed post."
+        }
     }
 }

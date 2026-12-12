@@ -119,13 +119,11 @@ object SyncCodec {
             it.field("revision").longValue().also { require(it >= 0) }, it.field("formatVersion").intValue(), it.field("signature").bytesValue())
     }
     private fun encodePost(value: Post, mode: SyncDateEncoding): JsonObject = with(value) { obj("id" to uuid(id),
-        "posterId" to text(posterId), "description" to text(description), "images" to array(images) { obj("id" to uuid(it.id), "hash" to bytes(it.hash)) },
+        "posterId" to text(posterId), "description" to text(description), "images" to array(images) { obj("hash" to bytes(it.hash)) },
         "createdAt" to date(createdAt, mode), "formatVersion" to number(formatVersion), "signature" to bytes(signature)) }
     private fun decodePost(value: JsonElement, mode: SyncDateEncoding): Post = value.objectValue().let {
         Post(it.field("id").uuidValue(), it.field("posterId").stringValue(), it.field("description").stringValue(),
-            it.field("images").arrayValue().map { image -> image.objectValue().let { fields ->
-                PostImage(fields.field("id").uuidValue(), fields.field("hash").bytesValue())
-            } }, it.field("createdAt").dateValue(mode),
+            it.list("images") { PostImage(it.objectValue().field("hash").bytesValue()) }, it.field("createdAt").dateValue(mode),
             it.field("formatVersion").intValue(), it.field("signature").bytesValue())
     }
     private fun encodeComment(value: Comment, mode: SyncDateEncoding): JsonObject = with(value) { obj("id" to uuid(id),
@@ -151,16 +149,13 @@ object SyncCodec {
             it.field("formatVersion").intValue(), it.field("signature").bytesValue())
     }
     fun encodeInventory(value: SyncInventory): JsonObject = with(value) {
-        val imageArray = JsonArray().apply { images.forEach { (key, value) -> add(uuid(key)); add(bytes(value)) } }
         obj("profiles" to versions(profiles), "connections" to versions(connections), "posts" to array(posts, ::uuid),
-            "images" to imageArray, "profilePhotos" to versions(profilePhotos), "likes" to versions(likes),
+            "images" to array(images) { bytes(it.hash) }, "profilePhotos" to versions(profilePhotos), "likes" to versions(likes),
             "comments" to array(comments, ::uuid), "deletions" to versions(deletions))
     }
     fun decodeInventory(value: JsonElement): SyncInventory = value.objectValue().let {
-        val images = it.field("images").arrayValue()
-        require(images.size() % 2 == 0)
         SyncInventory(it.versionMap("profiles"), it.versionMap("connections"), it.list("posts") { it.uuidValue() }.toSet(),
-            (0 until images.size() step 2).associate { index -> images[index].uuidValue() to images[index + 1].bytesValue() },
+            it.list("images") { PostImage(it.bytesValue()) }.toSet(),
             it.versionMap("profilePhotos"), it.versionMap("likes"), it.list("comments") { it.uuidValue() }.toSet(), it.versionMap("deletions"))
     }
     fun encodeGraph(value: SyncGraph): JsonObject = obj("profiles" to array(value.profiles, ::encodeProfile),
@@ -170,14 +165,14 @@ object SyncCodec {
     }
     fun encodeBundle(value: SyncBundle, mode: SyncDateEncoding = SyncDateEncoding.UNIX_MILLISECONDS): JsonObject = with(value) {
         obj("profiles" to array(profiles, ::encodeProfile), "posts" to array(posts) { encodePost(it, mode) },
-            "images" to array(images) { obj("id" to uuid(it.id), "data" to bytes(it.data)) },
+            "images" to array(images) { obj("hash" to bytes(it.hash), "data" to bytes(it.data)) },
             "profilePhotos" to array(profilePhotos) { obj("photo" to encodePhoto(it.photo), "data" to bytes(it.data)) },
             "likes" to array(likes, ::encodeLike), "comments" to array(comments) { encodeComment(it, mode) },
             "deletions" to array(deletions) { encodeDeletion(it, mode) })
     }
     fun decodeBundle(value: JsonElement, mode: SyncDateEncoding = SyncDateEncoding.UNIX_MILLISECONDS): SyncBundle = value.objectValue().let {
         SyncBundle(it.list("profiles", ::decodeProfile), it.list("posts") { decodePost(it, mode) },
-            it.list("images") { it.objectValue().let { SyncImage(it.field("id").uuidValue(), it.field("data").bytesValue()) } },
+            it.list("images") { it.objectValue().let { SyncImage(it.field("hash").bytesValue(), it.field("data").bytesValue()) } },
             it.list("profilePhotos") { it.objectValue().let { SyncProfilePhoto(decodePhoto(it.field("photo")), it.field("data").bytesValue()) } },
             it.list("likes", ::decodeLike), it.list("comments") { decodeComment(it, mode) }, it.list("deletions") { decodeDeletion(it, mode) })
     }

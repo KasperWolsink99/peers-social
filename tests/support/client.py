@@ -84,8 +84,8 @@ class AppClient:
     def storage(self) -> dict:
         return self.expect(self.request("GET", "/test/storage"), 200)
 
-    def image_exists(self, image_id: str) -> bool:
-        return self.expect(self.request("POST", "/test/images", json={"id": image_id}), 200)["exists"]
+    def image_exists(self, image_hash: str) -> bool:
+        return self.expect(self.request("POST", "/test/images", json={"hash": image_hash}), 200)["exists"]
 
     def inventory(self) -> dict:
         return self.expect(self.request("GET", "/test/sync/inventory"), 200)

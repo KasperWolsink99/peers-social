@@ -1,12 +1,12 @@
 """Content persistence for launchers supporting preserved-namespace restart."""
 
 
-def test_content_and_deletions_survive_process_restart(restart_app, app, photo_bytes):
+def test_content_and_deletions_survive_process_restart(restart_app, app, photo_bytes, gallery):
     profile = app.create_profile()
     deleted_post = app.create_post("Delete this post", [photo_bytes] * 5)
     app.add_comment(deleted_post["id"], "Remove with post")
     app.toggle_like(deleted_post["id"])
-    survivor = app.create_post("Keep this post", [photo_bytes + bytes([index]) for index in range(5)])
+    survivor = app.create_post("Keep this post", gallery)
     deleted_comment = app.add_comment(survivor["id"], "Delete this comment")
     app.add_comment(survivor["id"], "Keep this comment")
     app.toggle_like(survivor["id"])
@@ -21,8 +21,8 @@ def test_content_and_deletions_survive_process_restart(restart_app, app, photo_b
     assert app.get_profile() == profile
     assert app.get_feed() == [survivor]
     assert app.storage() == before
-    assert all(app.image_exists(image["id"]) for image in survivor["images"])
-    assert all(not app.image_exists(image["id"]) for image in deleted_post["images"])
+    assert all(app.image_exists(image["hash"]) for image in survivor["images"])
+    assert all(not app.image_exists(image["hash"]) for image in deleted_post["images"])
     response = app.request("POST", "/likes/toggle", json={"id": survivor["id"]})
     assert app.expect(response, 200) == {"liked": False}
     likes = app.storage()["likes"]
@@ -31,5 +31,5 @@ def test_content_and_deletions_survive_process_restart(restart_app, app, photo_b
     app.add_comment(survivor["id"], "Signing still works after restart")
     app.delete_post(survivor["id"])
     assert app.get_feed() == []
-    assert all(not app.image_exists(image["id"]) for image in survivor["images"])
+    assert all(not app.image_exists(image["hash"]) for image in survivor["images"])
     assert app.storage()["validDeletionSignatures"] is True

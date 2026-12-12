@@ -95,12 +95,12 @@ fun FeedScreen(posts: List<Post>, content: ContentState, graph: GraphState, curr
 @Composable
 private fun PostGallery(post: Post, content: ContentState) {
     if (post.images.size == 1) {
-        Photo(content.postImages[post.images[0].id], "Post picture", Modifier.fillMaxWidth().aspectRatio(ImagePolicy.Frame.POST.aspectRatio))
+        Photo(content.postImages[post.images[0]], "Post picture", Modifier.fillMaxWidth().aspectRatio(ImagePolicy.Frame.POST.aspectRatio))
     } else {
         val pager = rememberPagerState(pageCount = { post.images.size })
         Box(Modifier.fillMaxWidth()) {
-            HorizontalPager(state = pager, key = { post.images[it].id.toString() }) { index ->
-                Photo(content.postImages[post.images[index].id], "Picture ${index + 1} of ${post.images.size}",
+            HorizontalPager(state = pager) { index ->
+                Photo(content.postImages[post.images[index]], "Picture ${index + 1} of ${post.images.size}",
                     Modifier.fillMaxWidth().aspectRatio(ImagePolicy.Frame.POST.aspectRatio))
             }
             Text("${pager.currentPage + 1} / ${post.images.size}",

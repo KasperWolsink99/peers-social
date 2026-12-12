@@ -9,8 +9,8 @@ Android build/device validation remains pending.
 
 Post scenarios cover ordered galleries of one through five pictures, rejection of
 empty and oversized selections, persistence, deletion of all picture files, and
-bidirectional gallery sync. Incoming bundles with reordered metadata, duplicate
-picture IDs, excessive picture counts, missing bytes, or corrupt bytes must not
+bidirectional gallery sync. Incoming bundles with reordered metadata, mismatched
+hashes, excessive picture counts, missing bytes, or corrupt bytes must not
 create a partial post. These scenarios exercise application behavior through the
 HTTP adapter; picture selection and gallery gestures are not covered by UI tests.
 

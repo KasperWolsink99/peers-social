@@ -30,12 +30,12 @@ struct PostCard: View {
             }
 
             if post.images.count == 1 {
-                picture(post.images[0])
+                picture(post.images[0], index: 0)
                     .aspectRatio(ImagePolicy.Frame.post.aspectRatio, contentMode: .fit)
             } else {
                 TabView(selection: $pictureIndex) {
-                    ForEach(Array(post.images.enumerated()), id: \.element.id) { index, image in
-                        picture(image).tag(index)
+                    ForEach(Array(post.images.enumerated()), id: \.offset) { index, image in
+                        picture(image, index: index).tag(index)
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
@@ -151,10 +151,10 @@ struct PostCard: View {
         }
     }
 
-    private func picture(_ image: PostImage) -> some View {
+    private func picture(_ image: PostImage, index: Int) -> some View {
         Color.secondary.opacity(0.12)
             .overlay {
-                if let data = appState.postImages[image.id], let decoded = UIImage(data: data) {
+                if let data = appState.postImages[image.hash], let decoded = UIImage(data: data) {
                     Image(uiImage: decoded)
                         .resizable()
                         .scaledToFill()
@@ -165,7 +165,7 @@ struct PostCard: View {
                 }
             }
             .clipped()
-            .accessibilityLabel("Picture \((post.images.firstIndex { $0.id == image.id } ?? 0) + 1) of \(post.images.count)")
+            .accessibilityLabel("Picture \(index + 1) of \(post.images.count)")
     }
 
     private var postAuthor: some View {

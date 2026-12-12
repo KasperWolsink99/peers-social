@@ -82,16 +82,21 @@ internal class SQLitePostRepository(
         }
     }
 
-    override fun saveImage(id: UUID, image: ByteArray) = writeAtomic(File(directory, id.storageId()), image)
-    override fun loadImage(id: UUID): ByteArray? = readAtomic(File(directory, id.storageId()))
+    override fun saveImage(image: PostImage, data: ByteArray) {
+        require(image.matches(data))
+        if (loadImage(image) == null) writeAtomic(File(directory, image.fileName), data)
+    }
+
+    override fun loadImage(image: PostImage): ByteArray? =
+        readAtomic(File(directory, image.fileName))?.takeIf(image::matches)
+
     override fun removeUnusedImages() {
         if (!directory.exists()) return
-        val used = loadPosts().flatMap { it.images.map { image -> image.id } }.toSet()
+        val used = loadPosts().flatMap { it.images.map { image -> image.fileName } }.toSet()
         val files = checkNotNull(directory.listFiles()) { "Could not list post images." }
         for (file in files) {
             val name = file.name.removeSuffix(".bak").removeSuffix(".new")
-            val id = runCatching { UUID.fromString(name) }.getOrNull() ?: continue
-            if (id !in used) {
+            if (name.matches(Regex("[0-9a-f]{64}")) && name !in used) {
                 // Recovery files must not restore an image after its post was deleted.
                 AtomicFile(File(directory, name)).delete()
                 check(!file.exists()) { "Could not remove unused post image." }

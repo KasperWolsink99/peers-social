@@ -6,7 +6,7 @@ struct NearbySyncGraph: Codable {
 }
 
 struct NearbySyncImage: Codable {
-    let id: UUID
+    let hash: Data
     let data: Data
 }
 
@@ -31,7 +31,7 @@ struct NearbySyncInventory: Codable, Equatable {
     var profiles: [ProfileID: UInt64] = [:]
     var connections: [String: UInt64] = [:]
     var posts: Set<UUID> = []
-    var images: [UUID: Data] = [:]
+    var images: Set<Data> = []
     var profilePhotos: [ProfileID: UInt64] = [:]
     var likes: [String: UInt64] = [:]
     var comments: Set<UUID> = []

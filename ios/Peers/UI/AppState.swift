@@ -18,7 +18,7 @@ final class AppState: ObservableObject {
     var profileState: ProfileState { application.profileState }
     var posts: [Post] { application.posts }
     var profiles: [ProfileID: Profile] { application.profiles }
-    var postImages: [UUID: Data] { application.postImages }
+    var postImages: [Data: Data] { application.postImages }
     var profilePhotoData: [ProfileID: Data] { application.profilePhotoData }
     var likeCounts: [UUID: Int] { application.likeCounts }
     var likedPostIds: Set<UUID> { application.likedPostIds }

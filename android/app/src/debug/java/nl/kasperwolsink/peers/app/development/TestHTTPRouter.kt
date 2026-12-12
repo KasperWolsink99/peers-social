@@ -15,6 +15,7 @@ import nl.kasperwolsink.peers.application.api.ProfileState
 import nl.kasperwolsink.peers.application.domain.PostVisibility
 import nl.kasperwolsink.peers.application.domain.Profile
 import nl.kasperwolsink.peers.application.domain.Post
+import nl.kasperwolsink.peers.application.domain.PostImage
 import nl.kasperwolsink.peers.application.domain.MAX_POST_IMAGES
 import nl.kasperwolsink.peers.application.domain.Comment
 import nl.kasperwolsink.peers.application.domain.Like
@@ -223,8 +224,10 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
                     HTTPResponse(200, mapOf("liked" to application.toggleLike(id)))
                 }
                 "/test/images" -> {
-                    val id = decode(request) { it.uuid("id") }
-                    HTTPResponse(200, mapOf("exists" to application.imageExists(id)))
+                    val image = decode(request) {
+                        PostImage(Base64.getDecoder().decode(it.string("hash", true)!!)).also { require(it.hash.size == 32) }
+                    }
+                    HTTPResponse(200, mapOf("exists" to application.imageExists(image)))
                 }
                 "/test/storage" -> {
                     val state = application.storageSnapshot()
@@ -264,14 +267,13 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
 
     private fun UUID.dto() = toString().uppercase(Locale.ROOT)
     private fun ByteArray.base64() = Base64.getEncoder().encodeToString(this)
-    private fun dto(post: Post, data: Map<UUID, ByteArray>): Map<String, Any> = with(post) {
+    private fun dto(post: Post, data: Map<PostImage, ByteArray>): Map<String, Any> = with(post) {
         mapOf("id" to id.dto(), "posterId" to posterId, "description" to description,
-            "images" to images.map { image -> mutableMapOf<String, Any>("id" to image.id.dto()).apply {
-                data[image.id]?.let { put("imageBase64", it.base64()) }
+            "images" to images.map { image -> mutableMapOf<String, Any>("hash" to image.hash.base64()).apply {
+                data[image]?.let { put("imageBase64", it.base64()) }
             } }, "createdAt" to createdAt)
     }
     private fun signedDto(post: Post): Map<String, Any> = dto(post, emptyMap()) + mapOf(
-        "images" to post.images.map { mapOf("id" to it.id.dto(), "hash" to it.hash.base64()) },
         "formatVersion" to post.formatVersion, "signature" to post.signature.base64())
     private fun dto(comment: Comment) = with(comment) {
         mapOf("id" to id.dto(), "postId" to postId.dto(), "authorId" to authorId, "body" to body,

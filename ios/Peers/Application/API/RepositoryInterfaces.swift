@@ -33,8 +33,8 @@ protocol PostRepositoryProtocol {
     func loadPosts() throws -> [Post]
     func loadPosts(for profileIds: Set<ProfileID>) throws -> [Post]
     func save(_ post: Post) throws
-    func saveImage(_ data: Data, id: UUID) throws
-    func loadImage(id: UUID) throws -> Data?
+    func saveImage(_ data: Data, for image: PostImage) throws
+    func loadImage(_ image: PostImage) throws -> Data?
 }
 
 struct ApplicationRepositories {

@@ -27,14 +27,13 @@ enum SignedEntityVerifier {
         return key.isValidSignature(profile.signature, for: payload)
     }
 
-    static func verify(_ post: Post, author: Profile, imageData: [UUID: Data]? = nil) -> Bool {
+    static func verify(_ post: Post, author: Profile, imageData: [Data: Data]? = nil) -> Bool {
         guard (1...Post.maximumImages).contains(post.images.count),
-              Set(post.images.map(\.id)).count == post.images.count,
               post.images.allSatisfy({ $0.hash.count == 32 }),
-              post.formatVersion == EntityFormat.currentVersion,
+              post.formatVersion == Post.currentFormatVersion,
               post.posterId == author.id,
               imageData.map({ data in post.images.allSatisfy { image in
-                  data[image.id].map { Data(SHA256.hash(data: $0)) == image.hash } ?? false
+                  data[image.hash].map(image.matches) ?? false
               } }) ?? true
         else { return false }
         return verifies(post.signature, payload: SignedEntityPayload.post(

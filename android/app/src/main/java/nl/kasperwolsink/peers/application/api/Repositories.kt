@@ -3,11 +3,11 @@ package nl.kasperwolsink.peers.application.api
 import nl.kasperwolsink.peers.application.domain.Profile
 import nl.kasperwolsink.peers.application.domain.ProfilePhoto
 import nl.kasperwolsink.peers.application.domain.Post
+import nl.kasperwolsink.peers.application.domain.PostImage
 import nl.kasperwolsink.peers.application.domain.Comment
 import nl.kasperwolsink.peers.application.domain.Like
 import nl.kasperwolsink.peers.application.domain.DeletionTombstone
 import nl.kasperwolsink.peers.application.domain.ProfileConnection
-import java.util.UUID
 import nl.kasperwolsink.peers.application.sync.SyncMetadataStore
 
 interface ProfileRepository {
@@ -31,8 +31,8 @@ interface ConnectionRepository {
 interface PostRepository {
     fun loadPosts(): List<Post>
     fun save(post: Post)
-    fun saveImage(id: UUID, image: ByteArray)
-    fun loadImage(id: UUID): ByteArray?
+    fun saveImage(image: PostImage, data: ByteArray)
+    fun loadImage(image: PostImage): ByteArray?
     fun removeUnusedImages()
 }
 

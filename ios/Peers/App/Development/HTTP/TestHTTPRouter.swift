@@ -153,9 +153,10 @@ final class TestHTTPRouter {
                 return try .json(application.testStorageSnapshot())
             case ("POST", "/test/images"):
                 _ = try requireProfile()
-                let input: EntityID = try decode(request)
+                let input: PostImage = try decode(request)
+                guard input.hash.count == 32 else { throw failure(400, "invalid_json", "Invalid image hash.") }
                 let file = configuration.directory.appendingPathComponent("Images")
-                    .appendingPathComponent(input.id.uuidString)
+                    .appendingPathComponent(input.fileName)
                 return try .json(["exists": FileManager.default.fileExists(atPath: file.path)])
             case ("GET", "/test/sync/inventory"):
                 _ = try requireProfile()
@@ -309,17 +310,17 @@ private struct PostDTO: Encodable {
     let posterId: String
     let description: String
     struct ImageDTO: Encodable {
-        let id: UUID
+        let hash: Data
         let imageBase64: Data?
     }
     let images: [ImageDTO]
     let createdAt: Date
 
-    init(_ post: Post, imageData: [UUID: Data]) {
+    init(_ post: Post, imageData: [Data: Data]) {
         id = post.id
         posterId = post.posterId
         description = post.description
-        images = post.images.map { ImageDTO(id: $0.id, imageBase64: imageData[$0.id]) }
+        images = post.images.map { ImageDTO(hash: $0.hash, imageBase64: imageData[$0.hash]) }
         createdAt = post.createdAt
     }
 }

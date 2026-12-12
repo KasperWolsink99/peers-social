@@ -26,6 +26,10 @@ successfully and pass hash and signature checks. Received bytes are never
 recompressed. Invalid posts or photo updates are skipped while other records
 continue syncing. A rejected photo does not reject its profile.
 
+Posts sign the ordered SHA-256 hashes of their encoded pictures. Each file is
+named by its lowercase hexadecimal hash. Both apps verify the bytes on read
+and before saving, preserve valid files, and treat mismatches as missing.
+
 The Debug HTTP adapter uses the same application policy. Invalid images return
 HTTP 400 with `invalid_image` before content is saved. The adapter's separate
 24 MiB JSON request limit includes base64 overhead and applies only to debug

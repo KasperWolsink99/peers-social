@@ -39,8 +39,8 @@ final class SignedEntityFactory {
             throw PostValidationError.invalidImageCount
         }
         let createdAt = roundedToMilliseconds(createdAt)
-        let version = EntityFormat.currentVersion
-        let images = imageData.map { PostImage(id: UUID(), hash: Data(SHA256.hash(data: $0))) }
+        let version = Post.currentFormatVersion
+        let images = imageData.map { PostImage(hash: Data(SHA256.hash(data: $0))) }
         let signature = try identity.sign(SignedEntityPayload.post(
             id: id, posterId: identity.profileId, description: description,
             images: images, createdAt: createdAt, formatVersion: version

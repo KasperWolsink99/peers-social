@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import time
 from io import BytesIO
 
@@ -20,14 +21,15 @@ def test_created_post_round_trips_through_persisted_feed(app, gallery, count):
     after = time.time() * 1000
     assert isinstance(created["id"], str) and created["id"]
     assert len(created["images"]) == count
-    assert len({image["id"] for image in created["images"]}) == count
-    assert all(isinstance(image["id"], str) and image["id"] for image in created["images"])
+    assert len({image["hash"] for image in created["images"]}) == count
     assert created["posterId"] == profile["id"]
     assert created["description"] == "Hello 🌍"
     for image, original in zip(created["images"], images, strict=True):
         with Image.open(BytesIO(original)) as source:
             color = source.getpixel((0, 0))
-        with Image.open(BytesIO(base64.b64decode(image["imageBase64"], validate=True))) as decoded:
+        data = base64.b64decode(image["imageBase64"], validate=True)
+        assert base64.b64decode(image["hash"], validate=True) == hashlib.sha256(data).digest()
+        with Image.open(BytesIO(data)) as decoded:
             assert decoded.getpixel((600, 750)) == pytest.approx(color, abs=3)
     # Simulator and runner use the host clock. Allow small clock/encoding skew,
     # while catching accidental seconds or Swift-reference-epoch timestamps.
@@ -48,7 +50,6 @@ def test_multiple_posts_appear_exactly_once(app, photo_bytes):
     app.create_profile()
     created = [app.create_post(text, photo_bytes) for text in ["First", "Second", "Third"]]
     assert len({post["id"] for post in created}) == 3
-    assert len({post["images"][0]["id"] for post in created}) == 3
     feed = app.get_feed()
     assert len(feed) == 3
     assert {post["id"]: post for post in feed} == {post["id"]: post for post in created}
@@ -94,10 +95,9 @@ def test_invalid_picture_count_preserves_existing_content(app, photo_bytes, coun
     assert app.inventory() == inventory
 
 
-@pytest.mark.parametrize("change", ["reorder", "six-pictures", "duplicate-id", "missing-bytes", "corrupt-bytes"])
+@pytest.mark.parametrize("change", ["reorder", "six-pictures", "missing-bytes", "corrupt-bytes", "hash-mismatch"])
 def test_invalid_picture_bundle_is_rejected_without_partial_post(peer_apps, gallery, change):
     import copy
-    import uuid
     from test_deletions import connected, separate
 
     alice, bob, relay = connected(peer_apps)
@@ -109,11 +109,10 @@ def test_invalid_picture_bundle_is_rejected_without_partial_post(peer_apps, gall
     if change == "reorder":
         images.reverse()
     elif change == "six-pictures":
-        extra = copy.deepcopy(images[0])
-        extra["id"] = str(uuid.uuid4()).upper()
-        images.append(extra)
-    elif change == "duplicate-id":
-        images[1]["id"] = images[0]["id"]
+        images.append(images[0])
+    elif change == "hash-mismatch":
+        # Substitute another valid JPEG without changing the signed hash.
+        invalid["images"][-1]["data"] = invalid["images"][0]["data"]
     elif change == "missing-bytes":
         invalid["images"].pop()
     else:
@@ -121,6 +120,6 @@ def test_invalid_picture_bundle_is_rejected_without_partial_post(peer_apps, gall
     bob.import_bundle(invalid)
     assert bob.get_feed() == []
     assert bob.storage()["posts"] == []
-    assert all(not bob.image_exists(image["id"]) for image in post["images"])
+    assert all(not bob.image_exists(image["hash"]) for image in post["images"])
     bob.import_bundle(valid)
     assert bob.get_feed() == [post]

@@ -15,7 +15,7 @@ final class PeersApplication: ObservableObject {
     @Published private(set) var profileState: ProfileState = .loading
     @Published private(set) var posts: [Post] = []
     @Published private(set) var profiles: [ProfileID: Profile] = [:]
-    @Published private(set) var postImages: [UUID: Data] = [:]
+    @Published private(set) var postImages: [Data: Data] = [:]
     @Published private(set) var profilePhotoData: [ProfileID: Data] = [:]
     @Published private(set) var likeCounts: [UUID: Int] = [:]
     @Published private(set) var likedPostIds: Set<UUID> = []
@@ -250,14 +250,14 @@ final class PeersApplication: ObservableObject {
             guard post.posterId == posterId else { throw IdentityError.missingPrivateKey }
             do {
                 for (image, data) in zip(post.images, imageData) {
-                    try postRepository.saveImage(data, id: image.id)
+                    try postRepository.saveImage(data, for: image)
                 }
                 try postRepository.save(post)
             } catch {
                 try? postRepository.removeUnusedImages()
                 throw error
             }
-            for (image, data) in zip(post.images, imageData) { postImages[image.id] = data }
+            for (image, data) in zip(post.images, imageData) { postImages[image.hash] = data }
             posts.insert(post, at: 0)
             postErrorMessage = nil
             syncEngine.requestSync(.localDataChanged)
@@ -340,7 +340,8 @@ final class PeersApplication: ObservableObject {
                 try entityFactory.deletion(for: post, deletedAt: clock.now)
             )
             posts.removeAll { $0.id == post.id }
-            for image in post.images { postImages.removeValue(forKey: image.id) }
+            let used = Set(posts.flatMap { $0.images.map(\.hash) })
+            postImages = postImages.filter { used.contains($0.key) }
             commentsByPost.removeValue(forKey: post.id)
             likeCounts.removeValue(forKey: post.id)
             likedPostIds.remove(post.id)
@@ -541,15 +542,16 @@ final class PeersApplication: ObservableObject {
             profileIntroducers = reachability.introducers
             connectedProfileIds = Set(distances.filter { $0.value == 1 }.map(\.key))
             let loadedPosts = try postRepository.loadPosts().filter { post in
-                guard let author = profiles[post.posterId] else { return false }
+                guard let author = profiles[post.posterId],
+                      SignedEntityVerifier.verify(post, author: author) else { return false }
                 return ContentVisibility.canViewPosts(from: author, viewerId: currentProfile.id,
                                                       distances: distances)
             }
-            var loadedImages: [UUID: Data] = [:]
+            var loadedImages: [Data: Data] = [:]
 
             for post in loadedPosts {
                 for image in post.images {
-                    if let data = try postRepository.loadImage(id: image.id) { loadedImages[image.id] = data }
+                    if let data = try postRepository.loadImage(image) { loadedImages[image.hash] = data }
                 }
             }
 
