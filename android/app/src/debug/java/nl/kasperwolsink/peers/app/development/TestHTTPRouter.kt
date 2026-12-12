@@ -238,6 +238,8 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
             throw error
         } catch (error: ContentRejected) {
             throw error
+        } catch (error: nl.kasperwolsink.peers.application.domain.InvalidImage) {
+            throw error
         } catch (error: Exception) {
             Log.e("Peers", "Content operation failed", error)
             val code = if (request.path == "/posts") "post_creation_failed" else "application_error"
