@@ -47,28 +47,21 @@ object ConnectionGraph {
         return result.mapValues { it.value.toSet() }
     }
 
-    fun reachability(origin: String, profiles: Map<String, Profile>, connections: List<ProfileConnection>,
-                     limit: Int = 3): Reachability {
-        require(limit >= 0)
+    fun reachability(origin: String, profiles: Map<String, Profile>, connections: List<ProfileConnection>): Reachability {
         val adjacency = adjacency(profiles, connections)
+        val friends = adjacency[origin].orEmpty()
         val distances = mutableMapOf(origin to 0)
-        val queue = ArrayDeque<String>().apply { add(origin) }
-        while (queue.isNotEmpty()) {
-            val current = queue.removeFirst()
-            val distance = distances.getValue(current)
-            if (distance >= limit) continue
-            for (neighbor in adjacency[current].orEmpty()) if (neighbor !in distances) {
-                distances[neighbor] = distance + 1
-                queue.addLast(neighbor)
+        val introducers = mutableMapOf<String, MutableSet<String>>()
+        for (friend in friends) {
+            distances[friend] = 1
+            introducers[friend] = mutableSetOf(friend)
+            for (other in adjacency[friend].orEmpty()) {
+                if (other == origin || other in friends) continue
+                distances[other] = 2
+                introducers.getOrPut(other) { mutableSetOf() }.add(friend)
             }
         }
-        val introducers = mutableMapOf<String, Set<String>>()
-        for ((id, distance) in distances) if (distance == 1) introducers[id] = setOf(id)
-        for (distance in 2..limit) for ((id, depth) in distances) if (depth == distance) {
-            introducers[id] = adjacency[id].orEmpty().filter { distances[it] == distance - 1 }
-                .flatMap { introducers[it].orEmpty() }.toSet()
-        }
-        return Reachability(distances.toMap(), introducers.toMap())
+        return Reachability(distances.toMap(), introducers.mapValues { it.value.toSet() })
     }
 }
 

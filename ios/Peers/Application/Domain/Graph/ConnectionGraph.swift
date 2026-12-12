@@ -7,8 +7,8 @@ enum ConnectionGraph {
     }
 
     static func distances(from origin: ProfileID, profiles: [ProfileID: Profile],
-                          connections: [ProfileConnection], limit: Int = 3) -> [ProfileID: Int] {
-        reachability(from: origin, profiles: profiles, connections: connections, limit: limit).distances
+                          connections: [ProfileConnection]) -> [ProfileID: Int] {
+        reachability(from: origin, profiles: profiles, connections: connections).distances
     }
 
     static func connections(for profileId: ProfileID, profiles: [ProfileID: Profile],
@@ -17,37 +17,18 @@ enum ConnectionGraph {
     }
 
     static func reachability(from origin: ProfileID, profiles: [ProfileID: Profile],
-                             connections: [ProfileConnection], limit: Int = 3) -> Reachability {
+                             connections: [ProfileConnection]) -> Reachability {
         let adjacency = adjacency(profiles: profiles, connections: connections)
 
+        let friends = adjacency[origin, default: []]
         var distances = [origin: 0]
-        var queue = [origin]
-        var index = 0
-        while index < queue.count {
-            let current = queue[index]
-            index += 1
-            let distance = distances[current] ?? 0
-            guard distance < limit else { continue }
-            for neighbour in adjacency[current, default: []] where distances[neighbour] == nil {
-                distances[neighbour] = distance + 1
-                queue.append(neighbour)
-            }
-        }
-
         var introducers: [ProfileID: Set<ProfileID>] = [:]
-        for profileID in distances.keys where distances[profileID] == 1 {
-            introducers[profileID] = [profileID]
-        }
-        if limit >= 2 {
-            for distance in 2...limit {
-                for profileID in distances.keys where distances[profileID] == distance {
-                    let predecessors = adjacency[profileID, default: []].filter {
-                        distances[$0] == distance - 1
-                    }
-                    introducers[profileID] = predecessors.reduce(into: Set<ProfileID>()) {
-                        $0.formUnion(introducers[$1, default: []])
-                    }
-                }
+        for friend in friends {
+            distances[friend] = 1
+            introducers[friend] = [friend]
+            for other in adjacency[friend, default: []] where other != origin && !friends.contains(other) {
+                distances[other] = 2
+                introducers[other, default: []].insert(friend)
             }
         }
         return Reachability(distances: distances, introducers: introducers)

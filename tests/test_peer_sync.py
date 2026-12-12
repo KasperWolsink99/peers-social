@@ -1,5 +1,7 @@
 """Shared application scenarios: platform lifecycle lives entirely in peer_apps."""
 
+import base64
+
 from support.client import wait_until
 
 
@@ -57,6 +59,29 @@ def test_posts_sync_both_directions_after_approval(peer_apps, photo_bytes, galle
     wait_synced(alice)
     wait_synced(bob)
     assert len(alice.get_feed()) == len(bob.get_feed()) == 2
+
+
+def test_two_hop_profile_photo_and_friends_only_post(three_peer_apps, photo_bytes):
+    alice, bob, charlie, relay = three_peer_apps
+    author = alice.create_profile(postVisibility=1, imageBase64=base64.b64encode(photo_bytes).decode())
+    bob.create_profile(username="bob", name="Bob")
+    recipient = charlie.create_profile(username="charlie", name="Charlie")
+    wait_until(relay.registered, lambda endpoints: endpoints == {"alice", "bob", "charlie"})
+    post = alice.create_post("Direct friends only", photo_bytes)
+    discover(alice, bob, relay)
+    connect(alice, bob)
+    wait_post(bob, post)
+
+    relay.set_nearby("bob", "charlie")
+    wait_until(bob.peers, lambda s: any(p["endpointId"] == "charlie" for p in s["peers"]))
+    bob.connect("charlie")
+    wait_until(charlie.peers, lambda s: s.get("incomingRequest", {}).get("endpointId") == "bob")
+    charlie.respond("bob", True)
+    wait_synced(charlie)
+
+    assert author["id"] in charlie.inventory()["profilePhotos"]
+    assert bob.export_bundle(recipient["id"])["posts"] == []
+    assert charlie.storage()["posts"] == []
 
 
 def test_declined_connection_does_not_exchange_posts(peer_apps, photo_bytes):
