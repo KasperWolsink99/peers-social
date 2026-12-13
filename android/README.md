@@ -102,16 +102,16 @@ From the repository root:
 The script discovers the SDK from `android/local.properties`, `ANDROID_HOME`,
 `ANDROID_SDK_ROOT`, or standard Android Studio/Homebrew locations. It installs
 missing Android 35 SDK packages and the appropriate ARM64/x86_64 emulator image,
-prepares Python, and selects three distinct online emulators. Missing devices are
-created as `peers_api35_1`, `peers_api35_2`, or `peers_api35_3` and booted without
-windows. Explicit device options can select physical phones. The script builds
+prepares Python, and starts `peers_test_1`, `peers_test_2` and `peers_test_3`
+without windows or Quick Boot snapshots. Explicit device options can select physical phones. The script builds
 once, installs on all three devices and runs the full shared suite, including
 peer exchange, deletion propagation, replay/tampering, scheduling and restart
 scenarios. Additional arguments go to pytest.
 
 The selected Peers installation is replaced; production data is preserved. Do not
-interact with the app during the suite. Only emulators started by the script are
-stopped on completion, failure, or interruption. Existing devices remain running.
+interact with the app during the suite. The runner stops the automatic slots on
+completion, failure or interruption. Explicitly selected devices stay running.
+Use `./scripts/devices.sh clean --android` to delete the three reserved AVDs.
 Run serially. Stages and 15-second heartbeats report progress; failures show log
 tails, with full logs under `build/test-logs/android.*`.
 

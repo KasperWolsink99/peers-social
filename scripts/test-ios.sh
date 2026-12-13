@@ -7,9 +7,9 @@ usage() {
 Usage: ./scripts/test-ios.sh [--device SIMULATOR_UDID] [--peer-device SIMULATOR_UDID] [--third-device SIMULATOR_UDID]
                          [--skip-onward-propagation] [pytest options]
 
-Sets up Python, selects and boots three available iOS simulators, builds and installs
-Peers on all three, and runs the whole test suite. Shuts down only simulators it booted.
-Use --device, --peer-device, and --third-device to override automatic selection.
+Sets up Python, starts three dedicated iOS simulators, builds and installs
+Peers on all three, and runs the whole test suite. Stops the dedicated slots afterward.
+Use --device, --peer-device, and --third-device to specify already-booted simulators.
 Use --skip-onward-propagation to explicitly skip three-device scenarios and use two simulators.
 
 Examples:
@@ -56,12 +56,8 @@ project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$project_root"
 step="checking prerequisites"
 logs=""
-device=""
-booted_here=0
-peer_device=""
-peer_booted_here=0
-third_device=""
-third_booted_here=0
+test_platform=ios
+source scripts/lib/test-slots.sh
 active_pid=""
 started_at=$SECONDS
 
@@ -75,29 +71,7 @@ cleanup() {
         kill -TERM "$active_pid" 2>/dev/null
         wait "$active_pid" 2>/dev/null
     fi
-    if [[ "$third_booted_here" == 1 ]]; then
-        progress 'Shutting down the third simulator started by this script...'
-        if ! xcrun simctl shutdown "$third_device" >> "$logs/cleanup.log" 2>&1; then
-            printf 'WARNING: Third simulator shutdown failed; see %s/cleanup.log\n' "$logs" >&2
-            [[ "$result" != 0 ]] || result=1
-        fi
-    fi
-    if [[ "$peer_booted_here" == 1 ]]; then
-        progress 'Shutting down the peer simulator started by this script...'
-        if ! xcrun simctl shutdown "$peer_device" >> "$logs/cleanup.log" 2>&1; then
-            printf 'WARNING: Peer simulator shutdown failed; see %s/cleanup.log\n' "$logs" >&2
-            [[ "$result" != 0 ]] || result=1
-        fi
-    fi
-    if [[ "$booted_here" == 1 ]]; then
-        progress '[7/7] Shutting down the simulator started by this script...'
-        if ! xcrun simctl shutdown "$device" >> "$logs/cleanup.log" 2>&1; then
-            printf 'WARNING: Simulator shutdown failed; see %s/cleanup.log\n' "$logs" >&2
-            [[ "$result" != 0 ]] || result=1
-        fi
-    elif [[ -n "$device" ]]; then
-        progress '[7/7] Leaving the previously booted simulator running.'
-    fi
+    if ! stop_slots && [[ "$result" == 0 ]]; then result=1; fi
     if [[ "$result" == 0 ]]; then
         progress "Done. Tests passed. Total time: $((SECONDS - started_at)) seconds."
     else
@@ -161,74 +135,11 @@ step="simulator setup"
 simulator_count="${PEERS_TEST_DEVICE_COUNT:-3}"
 if [[ "$skip_onward_propagation" == 1 && "$simulator_count" == 3 ]]; then simulator_count=2; fi
 progress "[3/7] Selecting and booting $simulator_count simulators..."
-run_logged 'Simulator discovery' "$logs/devices.json" xcrun simctl list devices available --json
-selection="$("$python" - "$logs/devices.json" "$requested_device" "$requested_peer_device" "$requested_third_device" "$simulator_count" <<'PY'
-import json
-import sys
-with open(sys.argv[1]) as stream:
-    catalog = json.load(stream)
-devices = [device for runtime, group in catalog['devices'].items()
-           if '.iOS-' in runtime for device in group if device.get('isAvailable', True)]
-count = int(sys.argv[5])
-requested = sys.argv[2:2 + count]
-reserved = {udid for udid in requested if udid}
-if len(reserved) != len([udid for udid in requested if udid]):
-    sys.exit('--device, --peer-device, and --third-device must select different simulators.')
-devices.sort(key=lambda device: (
-    device['state'] != 'Booted',
-    device['name'] != 'iPhone 16 Pro',
-    not device['name'].startswith('iPhone'), device['name']))
-
-selected = set()
-for requested_id, option in zip(requested, ('--device', '--peer-device', '--third-device')):
-    candidates = [d for d in devices if d['udid'] not in selected
-                  and (d['udid'] == requested_id if requested_id else d['udid'] not in reserved)]
-    if not candidates:
-        if requested_id:
-            sys.exit(f'No matching available iOS simulator. Check {option}.')
-        sys.exit(f'This run requires {count} available iOS simulators. '
-                 'Create additional iOS simulators in Xcode and rerun ./scripts/test-ios.sh. '
-                 'To explicitly skip three-device scenarios, use --skip-onward-propagation.')
-    device = candidates[0]
-    selected.add(device['udid'])
-    print(device['udid'])
-    print(device['state'])
-    print(device['name'])
-PY
-)"
-device="$(printf '%s\n' "$selection" | sed -n '1p')"
-device_state="$(printf '%s\n' "$selection" | sed -n '2p')"
-device_name="$(printf '%s\n' "$selection" | sed -n '3p')"
-printf '  Using %s (%s).\n' "$device_name" "$device"
-if [[ "$device_state" != Booted ]]; then
-    run_logged 'Simulator boot' "$logs/boot.log" xcrun simctl boot "$device"
-    booted_here=1
-fi
-run_logged 'Simulator readiness' "$logs/bootstatus.log" xcrun simctl bootstatus "$device" -b
-if ((simulator_count >= 2)); then
-    peer_device="$(printf '%s\n' "$selection" | sed -n '4p')"
-    peer_state="$(printf '%s\n' "$selection" | sed -n '5p')"
-    peer_name="$(printf '%s\n' "$selection" | sed -n '6p')"
-    printf '  Using peer %s (%s).\n' "$peer_name" "$peer_device"
-    if [[ "$peer_state" != Booted ]]; then
-        run_logged 'Peer simulator boot' "$logs/peer-boot.log" xcrun simctl boot "$peer_device"
-        peer_booted_here=1
-    fi
-    run_logged 'Peer simulator readiness' "$logs/peer-bootstatus.log" xcrun simctl bootstatus "$peer_device" -b
-
-fi
-
-if ((simulator_count >= 3)); then
-    third_device="$(printf '%s\n' "$selection" | sed -n '7p')"
-    third_state="$(printf '%s\n' "$selection" | sed -n '8p')"
-    third_name="$(printf '%s\n' "$selection" | sed -n '9p')"
-    printf '  Using third peer %s (%s).\n' "$third_name" "$third_device"
-    if [[ "$third_state" != Booted ]]; then
-        run_logged 'Third simulator boot' "$logs/third-boot.log" xcrun simctl boot "$third_device"
-        third_booted_here=1
-    fi
-    run_logged 'Third simulator readiness' "$logs/third-bootstatus.log" xcrun simctl bootstatus "$third_device" -b
-fi
+requested=("$requested_device" "$requested_peer_device" "$requested_third_device")
+start_slots "${requested[@]:0:simulator_count}"
+device="${devices[0]}"
+peer_device="${devices[1]:-}"
+third_device="${devices[2]:-}"
 
 step="Debug app build"
 progress '[4/7] Building the Debug app (the first build can take several minutes)...'

@@ -39,6 +39,28 @@ Interoperability uses `tests/.venv-interoperability` and saves its pytest log un
 Additional arguments are forwarded to every selected suite script. Use the
 individual scripts for platform-specific options when running both platforms.
 
+## Test devices
+
+The suite reserves `peers_test_1`, `peers_test_2` and `peers_test_3` on each
+platform. Keep personal data off devices with these names. The runners start
+the slots they need and stop them on exit, even if they were already running.
+
+```sh
+./scripts/devices.sh start  # Create missing devices and boot them
+./scripts/devices.sh stop   # Shut down and retain devices for reuse
+./scripts/devices.sh clean  # Stop and delete all reserved devices and their data
+```
+
+Append `--android` or `--ios` for one platform. Run these commands between
+suites. Manual startup requires the Android 35 Google APIs image and emulator
+tools for Android, or an installed iOS simulator runtime for iOS. The Android
+test runner installs missing SDK packages during setup.
+
+Cleanup uses exact names. It leaves differently named devices, SDK images,
+runtimes and build caches alone. If several iOS simulators share a reserved
+name, rename the duplicates before retrying. Explicit device options use
+already-running devices instead of the corresponding automatic slots.
+
 ## iOS–Android interoperability
 
 ```sh
@@ -48,7 +70,7 @@ individual scripts for platform-specific options when running both platforms.
 ```
 
 This script reuses the platform launchers to prepare one iOS simulator and one
-Android device, build and install both Debug apps, and clean up devices it started.
+Android device, build and install both Debug apps, and stop the automatic slots.
 It requires the prerequisites of both platforms. Android SDK license acceptance
 can be requested with `--accept-sdk-licenses`.
 
@@ -72,11 +94,11 @@ with one command:
 
 Requires Python 3.11+, JDK 17 (registered with jenv when using jenv), and Android
 SDK command-line tools. Android Studio is optional. The script discovers the SDK,
-installs missing Android 35 packages, prepares Python, selects three distinct online emulators
-or creates and boots `peers_api35_1`/`_2`/`_3`, installs the APK on each, and runs
-the full suite, including peer sync, propagation and scheduling scenarios.
-It shuts down only emulators it started, including on failure or
-interruption. Automatic emulators run without a window.
+installs missing Android 35 packages, prepares Python, starts the three dedicated
+emulators, installs the APK on each, and runs the full suite. Emulators run
+without a window or Quick Boot snapshots. New AVDs request a 2 GiB data
+partition, which does not cap total disk use. The runner stops automatic slots
+on completion, failure or interruption.
 
 On first use, accept SDK licenses with `./scripts/test-android.sh --accept-sdk-licenses`
 or run `sdkmanager --licenses` yourself. To select an already-online emulator or
@@ -119,26 +141,26 @@ From the repository root:
 ./scripts/test-ios.sh
 ```
 
-Requires macOS, full Xcode with an installed iOS simulator runtime, three available iOS simulators, and Python
+Requires macOS, full Xcode with an installed iOS simulator runtime, and Python
 3.11 or newer. The script handles everything else:
 
 1. Checks prerequisites.
 2. Creates the Python environment if needed and installs dependencies.
-3. Selects three distinct available simulators and boots them if necessary.
+3. Selects three distinct simulators, creating and booting them as needed.
 4. Builds the current Debug app, reusing previous build results when possible.
 5. Installs the app on all three selected simulators.
 6. Runs the whole pytest suite, including peer synchronization, with live per-test results.
-7. Shuts down only simulators the script booted.
+7. Shuts down the automatic slots.
 
 Each stage is announced. Long setup/build commands print a heartbeat every
 15 seconds. Full logs are saved under `build/test-logs/run.*`, and a failed
 command prints its last 60 log lines before stopping. Failed runs return a
 nonzero exit code. Cleanup also runs on interruption.
 
-By default, the script prefers a booted iOS simulator, then an available iPhone
-16 Pro, then another available device. It chooses three distinct devices using this
-order; `--device`, `--peer-device`, and `--third-device` override each selection. It does not open the Simulator window;
-you may open it yourself to watch the app. Each selected simulator's existing
+By default, the script uses three dedicated simulators. Use `--device`,
+`--peer-device` and `--third-device` to specify already-booted simulator UDIDs.
+The runner leaves those simulators running. It does not open the Simulator window,
+but you may open it yourself to watch the app. Each selected simulator's existing
 Peers installation is replaced with the current Debug build, and its running
 Peers process is restarted. Do not interact with that app during the suite.
 
@@ -241,9 +263,8 @@ simulators. To select specific devices and run only peer scenarios:
 ./scripts/test-ios.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
 ```
 
-The script always requires two devices and reports an error if it cannot select
-both; create a second simulator in Xcode if needed. It boots and installs on both
-and shuts down only devices it booted. When invoking pytest directly without a
+The script requires at least two devices. It boots and installs on both
+and shuts down the automatic slots. When invoking pytest directly without a
 second device, `test_peer_sync.py` scenarios skip; local tests use disabled transport. `test_relay.py` exercises the relay protocol
 without any simulator. Each multi-app scenario owns a fresh relay, two application
 namespaces, separate HTTP ports and per-app logs. Run serially.
@@ -291,5 +312,5 @@ To explicitly skip onward-propagation scenarios and prepare only two simulators:
 ./scripts/test-ios.sh --skip-onward-propagation
 ```
 
-Missing required simulators cause an error rather than silently skipping tests.
+An unavailable explicitly requested simulator causes an error.
 Use pytest selection options such as `-k` or `--deselect` to opt out of other tests.

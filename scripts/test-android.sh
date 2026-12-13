@@ -7,11 +7,9 @@ usage() {
     cat <<'HELP'
 Usage: ./scripts/test-android.sh [--device ADB_SERIAL] [--peer-device ADB_SERIAL] [--third-device ADB_SERIAL] [--accept-sdk-licenses] [pytest options]
 
-Prepares Python and Android SDK packages, selects a running emulator or creates
-and boots three peers_api35 emulators as needed, installs the Debug APK on each,
-and runs the full shared suite.
-Shuts down only emulators it started. Device options select already-online
-emulators or phones instead. Run serially; do not interact with Peers during tests.
+Prepares Python and Android SDK packages, starts three dedicated emulators,
+installs the Debug APK, runs the suite and stops the dedicated slots.
+Device options select already-online emulators or phones instead.
 
 Requires Python 3.11+, JDK 17 (jenv supported), and Android SDK command-line tools.
 On macOS: brew install --cask android-commandlinetools
@@ -49,10 +47,9 @@ project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$project_root"
 step="prerequisite checks"
 logs=""
+test_platform=android
+source scripts/lib/test-slots.sh
 active_pid=""
-emulator_pids=()
-devices=()
-device=""
 started_at=$SECONDS
 progress() { printf '\n[%s] %s\n' "$(date '+%H:%M:%S')" "$*"; }
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -64,11 +61,7 @@ cleanup() {
         kill -TERM "$active_pid" 2>/dev/null
         wait "$active_pid" 2>/dev/null
     fi
-    for emulator_pid in ${emulator_pids[@]+"${emulator_pids[@]}"}; do
-        progress 'Stopping an emulator started by this script...'
-        kill -TERM "$emulator_pid" 2>/dev/null
-        wait "$emulator_pid" 2>/dev/null
-    done
+    if ! stop_slots && [[ "$result" == 0 ]]; then result=1; fi
     if [[ "$result" == 0 ]]; then
         progress "Done. Tests passed. Total time: $((SECONDS - started_at)) seconds."
     else
@@ -112,14 +105,6 @@ source scripts/lib/android-env.sh
 for tool in sdkmanager avdmanager; do
     command -v "$tool" >/dev/null || fail "Missing $tool. Install Android SDK command-line tools; see --help."
 done
-# New command-line tools may require a newer Java than Gradle. Resolve it via jenv.
-sdk_java_home="${JAVA_HOME:-}"
-if command -v jenv >/dev/null; then
-    sdk_java_version="$(jenv versions --bare | awk '/^21([.]|$)/ && !found {print; found=1}')"
-    if [[ -n "$sdk_java_version" ]]; then
-        sdk_java_home="$(JENV_VERSION="$sdk_java_version" jenv prefix)"
-    fi
-fi
 mkdir -p build/test-logs
 logs="$(mktemp -d "$project_root/build/test-logs/android.XXXXXX")"
 
@@ -154,85 +139,8 @@ command -v adb >/dev/null || fail 'SDK platform-tools installation is incomplete
 step="device setup"
 progress "[3/6] Selecting and preparing ${PEERS_TEST_DEVICE_COUNT:-3} Android devices..."
 run_logged 'ADB startup' "$logs/adb.log" adb start-server
-adb devices > "$logs/devices.txt"
-# The interoperability runner prepares only the primary device.
-requested_devices=("$requested_device")
-if [[ "${PEERS_TEST_DEVICE_COUNT:-3}" != 1 ]]; then
-    requested_devices+=("$requested_peer_device" "$requested_third_device")
-fi
-# Reserve all explicit choices before selecting automatic devices.
-for requested in "${requested_devices[@]}"; do
-    [[ -z "$requested" ]] && continue
-    [[ "$(adb -s "$requested" get-state 2>/dev/null || true)" == device ]] || fail "Device $requested is not online."
-    for selected in ${devices[@]+"${devices[@]}"}; do
-        [[ "$selected" != "$requested" ]] || fail 'Select three distinct devices.'
-    done
-    devices+=("$requested")
-done
-devices=()
-index=0
-for requested in "${requested_devices[@]}"; do
-    index=$((index + 1))
-    emulator_pid=""
-    device="$requested"
-    if [[ -z "$device" ]]; then
-        while read -r candidate state rest; do
-            [[ "$candidate" == emulator-* && "$state" == device ]] || continue
-            available=1
-            for reserved in "${requested_devices[@]}" ${devices[@]+"${devices[@]}"}; do
-                if [[ "$candidate" == "$reserved" ]]; then available=0; fi
-            done
-            if [[ "$available" == 1 ]]; then device="$candidate"; break; fi
-        done < "$logs/devices.txt"
-        if [[ -z "$device" ]]; then
-            [[ -x "$sdk/emulator/emulator" && -d "$sdk/system-images/android-35/google_apis/$abi" ]] || fail 'Emulator packages were not installed. Rerun with --accept-sdk-licenses.'
-            avd="peers_api35_$index"
-            "$sdk/emulator/emulator" -list-avds > "$logs/avds.txt"
-            if ! grep -Fxq "$avd" "$logs/avds.txt"; then
-                printf 'no\n' > "$logs/avd-answer.txt"
-                run_logged 'Virtual device creation' "$logs/avd-create-$index.log" env JAVA_HOME="$sdk_java_home" avdmanager create avd --name "$avd" --package "$image" < "$logs/avd-answer.txt"
-            fi
-        port="$(python3 - <<'PORTS'
-import socket
-for port in range(5554, 5683, 2):
-    sockets = [socket.socket(), socket.socket()]
-    try:
-        for sock, number in zip(sockets, (port, port + 1)):
-            sock.bind(('127.0.0.1', number))
-        print(port)
-        break
-    except OSError:
-        pass
-    finally:
-        for sock in sockets:
-            sock.close()
-else:
-    raise SystemExit('No available emulator port pair.')
-PORTS
-)"
-            device="emulator-$port"
-            "$sdk/emulator/emulator" -avd "$avd" -port "$port" -no-window -no-boot-anim > "$logs/emulator-$index.log" 2>&1 &
-            emulator_pid=$!
-            emulator_pids+=("$emulator_pid")
-        fi
-    fi
-    devices+=("$device")
-    printf '  Using %s.\n' "$device"
-    deadline=$((SECONDS + 300))
-    next_update=$((SECONDS + 15))
-    while [[ "$(adb -s "$device" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" != 1 ]]; do
-        if [[ -n "$emulator_pid" ]] && ! kill -0 "$emulator_pid" 2>/dev/null; then
-            tail -n 60 "$logs/emulator-$index.log" >&2
-            fail 'Emulator exited before Android finished booting.'
-        fi
-        ((SECONDS < deadline)) || fail "Timed out waiting for $device to boot."
-        if ((SECONDS >= next_update)); then
-            printf '  Waiting for %s to finish booting...\n' "$device"
-            next_update=$((SECONDS + 15))
-        fi
-        sleep 2
-    done
-done
+requested=("$requested_device" "$requested_peer_device" "$requested_third_device")
+start_slots "${requested[@]:0:${PEERS_TEST_DEVICE_COUNT:-3}}"
 
 step="Python setup"
 progress '[4/6] Preparing shared Python environment...'

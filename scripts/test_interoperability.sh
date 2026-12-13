@@ -68,7 +68,7 @@ Usage: ./scripts/test_interoperability.sh [--ios-device UDID] [--android-device 
 Builds and installs the Debug apps on one iOS simulator and one Android device,
 then runs only shared two-device communication tests. Devices are selected and
 booted automatically unless specified. Three-device and single-device tests are
-excluded. Shuts down only devices started by this run.
+excluded. Stops the automatic slots and leaves explicit devices running.
 
 Requires the prerequisites of test-ios.sh and test-android.sh. Run serially with
 other device suites. Additional arguments filter the communication tests.
