@@ -64,6 +64,7 @@ sync endpoints below intentionally expose signed bundle fields.
 | GET | `/health` | Readiness, API version, run ID, profile state and transport mode |
 | GET | `/profile` | Current profile, or 409 when not created |
 | POST | `/profile` | Create the local profile; 201 on success, 409 if one already exists |
+| POST | `/profile/visibility` | Update the current profile with `{"postVisibility":1}` or `{"postVisibility":2}` and return the updated profile (200) |
 | POST | `/posts` | Create a signed post using the current identity; 201 on success |
 | GET | `/feed` | Reload persisted application data and return the visible posts |
 | GET | `/peers` | Discovered peers, incoming approval, last successful sync dates and error |

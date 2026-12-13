@@ -12,14 +12,14 @@ import nl.kasperwolsink.peers.application.domain.*
 interface SyncCallbacks {
     fun isExistingConnection(profileId: String): Boolean
     fun establishConnection(profile: Profile, local: ProfileConnection, remote: ProfileConnection): Boolean
-    fun inventory(): SyncInventory?
+    fun inventory(scope: InventoryScope): SyncInventory?
     fun graph(inventory: SyncInventory): SyncGraph?
     fun applyGraph(graph: SyncGraph): Boolean
     fun bundle(recipientId: String, inventory: SyncInventory): SyncBundle?
     fun applyBundle(bundle: SyncBundle): Boolean
 }
 
-/** Protocol version 9. Application actions, callbacks and timers share one monitor.
+/** Application actions, callbacks and timers share one monitor.
  * Transport implementations may deliver on any thread, but must preserve per-link ordering.
  */
 class SyncEngine(
@@ -28,7 +28,7 @@ class SyncEngine(
     private val callbacks: SyncCallbacks, private val lock: Any,
     private val timing: SyncTiming = SyncTiming(),
 ) : PeerTransportDelegate, AutoCloseable {
-    companion object { const val PROTOCOL_VERSION = 10; private const val CHUNK_SIZE = 20_000 }
+    companion object { const val PROTOCOL_VERSION = 1; private const val CHUNK_SIZE = 20_000 }
     private val mutableState = MutableStateFlow(PeerState())
     val state: StateFlow<PeerState> = mutableState.asStateFlow()
     var didStartSync: ((String, SyncReason) -> Unit)? = null
@@ -48,19 +48,19 @@ class SyncEngine(
 
     init { transport.bindCallbackMonitor(lock); transport.delegate = this }
 
+    private enum class Awaiting { GRAPH_RESPONSE, GRAPH_COMPLETE, CONTENT_INVENTORY, INVENTORY_REPLY, CONTENT, BUNDLE, COMPLETION }
+
     private class Session(var expectedProfileId: String?) {
         var localChallenge: ByteArray? = null
         var remoteProfile: Profile? = null
         var localConnection: ProfileConnection? = null
         var remoteConnection: ProfileConnection? = null
         var authenticated = false
-        var pendingSyncId: UUID? = null
-        var awaitingGraph = false
-        val incomingGraphIds = mutableSetOf<UUID>()
-        val incomingInventories = mutableMapOf<UUID, SyncInventory>()
-        val incomingSyncIds = mutableSetOf<UUID>()
+        var syncId: UUID? = null
+        var awaiting: Awaiting? = null
+        var peerInventory: SyncInventory? = null
         var followUpReason: SyncReason? = null
-        fun busy() = pendingSyncId != null || incomingGraphIds.isNotEmpty() || incomingSyncIds.isNotEmpty()
+        fun busy() = syncId != null
     }
     private class IncomingTransfer(val count: Int) { val chunks = mutableMapOf<Int, ByteArray>() }
     private fun announcement(): ByteArray = checkNotNull(profile).let {
@@ -213,8 +213,8 @@ class SyncEngine(
         val signer = identity ?: return
         val session = sessions[endpoint] ?: return
         val mayChangeData = message is WireMessage.Proof || message is WireMessage.Connection ||
-            message is WireMessage.GraphResponse || message is WireMessage.Content || message is WireMessage.Bundle
-        val before = if (mayChangeData && sessions.keys.any { it != endpoint }) callbacks.inventory() else null
+            message is WireMessage.GraphResponse || message is WireMessage.GraphComplete || message is WireMessage.Content || message is WireMessage.Bundle
+        val before = if (mayChangeData && sessions.keys.any { it != endpoint }) callbacks.inventory(InventoryScope.Local) else null
         try {
             when (message) {
                 is WireMessage.Identity -> {
@@ -247,61 +247,90 @@ class SyncEngine(
                     finishAuthentication(endpoint)
                 }
                 is WireMessage.Inventory -> {
-                    if (!session.authenticated || session.incomingGraphIds.isNotEmpty() || session.incomingSyncIds.isNotEmpty()) return
-                    if (session.pendingSyncId != null) {
+                    if (!session.authenticated) return
+                    if (session.busy()) {
                         val remoteId = session.remoteProfile?.id ?: return
-                        if (!session.awaitingGraph || local.id <= remoteId) return
-                        session.pendingSyncId = null; session.awaitingGraph = false
+                        if (session.awaiting != Awaiting.GRAPH_RESPONSE || local.id <= remoteId) return
                     }
                     val graph = callbacks.graph(message.inventory)
-                    val inventory = callbacks.inventory()
+                    val inventory = callbacks.inventory(InventoryScope.Graph)
                     if (graph == null || inventory == null) { fail(endpoint, "The nearby connection graph could not be prepared."); return }
-                    session.incomingGraphIds.add(message.id)
-                    session.incomingInventories[message.id] = message.inventory.include(graph)
+                    session.syncId = message.id
+                    session.awaiting = Awaiting.GRAPH_COMPLETE
                     updatePeer(endpoint, PeerStatus.SYNCING)
                     send(endpoint, WireMessage.GraphResponse(message.id, graph, inventory))
                 }
                 is WireMessage.GraphResponse -> {
-                    if (!session.authenticated || session.pendingSyncId != message.id || !session.awaitingGraph) return
-                    val recipient = session.remoteProfile?.id ?: return
+                    if (session.syncId != message.id || session.awaiting != Awaiting.GRAPH_RESPONSE) return
                     if (!callbacks.applyGraph(message.graph)) { fail(endpoint, "The nearby connection graph could not be applied."); return }
                     val graph = callbacks.graph(message.inventory)
-                    val bundle = graph?.let { callbacks.bundle(recipient, message.inventory.include(it)) }
-                    if (graph == null || bundle == null) { fail(endpoint, "The nearby content could not be prepared."); return }
-                    session.awaitingGraph = false
-                    send(endpoint, WireMessage.Content(message.id, graph, bundle))
+                    if (graph == null) { fail(endpoint, "The nearby connection graph could not be prepared."); return }
+                    session.awaiting = Awaiting.CONTENT_INVENTORY
+                    send(endpoint, WireMessage.GraphComplete(message.id, graph))
+                }
+                is WireMessage.GraphComplete -> {
+                    if (session.syncId != message.id || session.awaiting != Awaiting.GRAPH_COMPLETE) return
+                    if (!callbacks.applyGraph(message.graph)) { fail(endpoint, "The nearby connection graph could not be applied."); return }
+                    val inventory = callbacks.inventory(InventoryScope.Content)
+                    if (inventory == null) { fail(endpoint, "The content inventory could not be prepared."); return }
+                    session.awaiting = Awaiting.INVENTORY_REPLY
+                    send(endpoint, WireMessage.ContentInventory(message.id, inventory))
+                }
+                is WireMessage.ContentInventory -> {
+                    if (session.syncId != message.id) return
+                    when (session.awaiting) {
+                        Awaiting.CONTENT_INVENTORY -> {
+                            val inventory = callbacks.inventory(InventoryScope.Content)
+                            if (inventory == null) { fail(endpoint, "The content inventory could not be prepared."); return }
+                            session.peerInventory = message.inventory
+                            session.awaiting = Awaiting.CONTENT
+                            send(endpoint, WireMessage.ContentInventory(message.id, inventory))
+                        }
+                        Awaiting.INVENTORY_REPLY -> {
+                            val recipient = session.remoteProfile?.id ?: return
+                            val bundle = callbacks.bundle(recipient, message.inventory)
+                            if (bundle == null) { fail(endpoint, "The nearby content could not be prepared."); return }
+                            session.awaiting = Awaiting.BUNDLE
+                            send(endpoint, WireMessage.Content(message.id, bundle))
+                        }
+                        else -> return
+                    }
                 }
                 is WireMessage.Content -> {
-                    if (!session.authenticated || !session.incomingGraphIds.remove(message.id)) return
+                    if (session.syncId != message.id || session.awaiting != Awaiting.CONTENT) return
                     val recipient = session.remoteProfile?.id ?: return
-                    val inventory = session.incomingInventories.remove(message.id) ?: return
-                    session.incomingSyncIds.add(message.id)
-                    val succeeded = callbacks.applyGraph(message.graph) && callbacks.applyBundle(message.bundle)
+                    val inventory = session.peerInventory ?: return
+                    session.peerInventory = null
+                    session.awaiting = Awaiting.COMPLETION
+                    val succeeded = callbacks.applyBundle(message.bundle)
                     send(endpoint, WireMessage.Bundle(message.id, callbacks.bundle(recipient, inventory), succeeded))
                 }
                 is WireMessage.Bundle -> {
-                    if (!session.authenticated || session.pendingSyncId != message.id || session.awaitingGraph) return
+                    if (session.syncId != message.id || session.awaiting != Awaiting.BUNDLE) return
                     val remote = session.remoteProfile ?: return
                     val succeeded = message.requestSucceeded && message.bundle?.let { callbacks.applyBundle(it) } == true
-                    session.pendingSyncId = null
+                    session.syncId = null
+                    session.awaiting = null
                     if (succeeded) { recordSync(remote.id); updatePeer(endpoint, PeerStatus.CONNECTED) }
                     else updatePeer(endpoint, PeerStatus.FAILED, "The sync data from the nearby device could not be applied.")
                     send(endpoint, WireMessage.Completed(message.id, succeeded))
                     finishSync(endpoint, succeeded)
                 }
                 is WireMessage.Completed -> {
-                    if (!session.authenticated || !session.incomingSyncIds.remove(message.id)) return
+                    if (session.syncId != message.id || session.awaiting != Awaiting.COMPLETION) return
+                    session.syncId = null
+                    session.awaiting = null
                     val remote = session.remoteProfile ?: return
                     if (message.succeeded) {
                         recordSync(remote.id)
-                        if (session.pendingSyncId == null) updatePeer(endpoint, PeerStatus.CONNECTED)
+                        updatePeer(endpoint, PeerStatus.CONNECTED)
                     } else updatePeer(endpoint, PeerStatus.FAILED, "The nearby device could not apply the sync.")
                     finishSync(endpoint, message.succeeded)
                 }
             }
         } finally {
             if (before != null) {
-                val after = callbacks.inventory()
+                val after = callbacks.inventory(InventoryScope.Local)
                 if (after != null && before != after) scheduleChanges(sessions.keys.filter { it != endpoint }.toSet())
             }
         }
@@ -326,10 +355,11 @@ class SyncEngine(
                 (reason == SyncReason.LOCAL_DATA_CHANGED && session.followUpReason != SyncReason.MANUAL)) session.followUpReason = reason
             return
         }
-        val inventory = callbacks.inventory()
+        val inventory = callbacks.inventory(InventoryScope.Graph)
         if (inventory == null) { scheduleFallback(endpoint); return }
         val id = UUID.randomUUID()
-        session.pendingSyncId = id; session.awaitingGraph = true
+        session.syncId = id
+        session.awaiting = Awaiting.GRAPH_RESPONSE
         updatePeer(endpoint, PeerStatus.SYNCING)
         didStartSync?.invoke(endpoint, reason)
         send(endpoint, WireMessage.Inventory(id, inventory))

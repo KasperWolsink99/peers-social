@@ -211,3 +211,39 @@ def test_received_changes_forward_once_to_other_connected_peers(three_peer_apps,
                for e in starts(bob, current[1]))
     marks = [cursor(app) for app in (alice, bob, charlie)]
     assert_quiet([alice, bob, charlie], marks, 2)
+
+
+@pytest.mark.parametrize("sync_timing", [dict(debounce=120, maximum_wait=120, fallback=120)], indirect=True)
+def test_simultaneous_sync_requests_converge(peer_apps, photo_bytes):
+    alice, bob, relay = connected(peer_apps)
+    peers = [(app, cursor(app)) for app in (alice, bob)]
+    # Neither initiator can see the other's request until both have started.
+    relay.hold_payloads("alice", "bob")
+    try:
+        first = alice.create_post("Alice's post", photo_bytes)
+        second = bob.create_post("Bob's post", photo_bytes)
+        for app, mark in peers:
+            app.sync()
+            wait_start(app, mark, "manual")
+        assert alice.get_feed() == [first]
+        assert bob.get_feed() == [second]
+    finally:
+        relay.hold_payloads("alice", "bob", False)
+
+    for app, mark in peers:
+        events = wait_until(app.sync_events, lambda events: any(
+            e["sequence"] > mark and e["kind"] == "completed" for e in events))
+        assert [e["succeeded"] for e in events
+                if e["sequence"] > mark and e["kind"] == "completed"] == [True]
+        wait_synced(app)
+        wait_post(app, first)
+        wait_post(app, second)
+        assert len(app.get_feed()) == 2
+
+    # A fresh mutation proves the collision left the session usable.
+    third = bob.create_post("After the collision", photo_bytes)
+    bob.sync()
+    wait_post(alice, third)
+    for app, _ in peers:
+        wait_synced(app)
+        assert len(app.get_feed()) == 3

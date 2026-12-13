@@ -45,6 +45,7 @@ class PeerRelay:
         self._visible: set[frozenset[str]] = set()
         self._links: dict[frozenset[str], Link] = {}
         self._held: dict[frozenset[str], list[tuple[str, dict]]] = {}
+        self._captures: dict[frozenset[str], list[tuple[str, str]]] = {}
         self._writers: set[asyncio.StreamWriter] = set()
         self._tasks: set[asyncio.Task] = set()
 
@@ -98,6 +99,17 @@ class PeerRelay:
         if first == second:
             raise ValueError("A peer cannot discover itself")
         return self._call(self._set_nearby(first, second, nearby))
+
+    def capture_payloads(self, first: str, second: str):
+        """Start recording opaque payloads for a single link."""
+        async def start():
+            self._captures[frozenset((first, second))] = []
+        self._call(start())
+
+    def collected_payloads(self, first: str, second: str):
+        async def finish():
+            return self._captures.pop(frozenset((first, second)))
+        return self._call(finish())
 
     def hold_payloads(self, first: str, second: str, hold: bool = True):
         """Pause opaque payload delivery without disconnecting either app."""
@@ -291,6 +303,8 @@ class PeerRelay:
                 return
             # Ack is relay submission only. No receiver/application acknowledgement.
             ack()
+            if pair in self._captures:
+                self._captures[pair].append((peer.endpoint, data))
             payload = dict(type="payload", endpoint=peer.endpoint, link=link.id, data=data)
             if pair in self._held:
                 queue = self._held[pair]

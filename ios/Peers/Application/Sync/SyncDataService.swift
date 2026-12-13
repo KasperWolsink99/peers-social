@@ -17,14 +17,17 @@ final class SyncDataService {
         connectionRepository = repositories.connections
     }
 
-    func makeInventory() throws -> NearbySyncInventory {
+    func makeInventory(_ scope: InventoryScope) throws -> NearbySyncInventory {
         var inventory = NearbySyncInventory()
         let profiles = try profileRepository.loadProfiles()
         let profileMap = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
         for profile in profiles { inventory.profiles[profile.id] = profile.revision }
-        for connection in try connectionRepository.loadConnections() {
-            inventory.connections[NearbySyncInventory.connectionKey(connection)] = connection.sequence
+        if scope != .content {
+            for connection in try connectionRepository.loadConnections() {
+                inventory.connections[NearbySyncInventory.connectionKey(connection)] = connection.sequence
+            }
         }
+        if scope == .graph { return inventory }
         for post in try postRepository.loadPosts() {
             inventory.posts.insert(post.id)
             if let author = profileMap[post.posterId], SignedEntityVerifier.verify(post, author: author) {

@@ -5,7 +5,7 @@ import time
 import pytest
 
 from support.client import wait_until
-from test_peer_sync import prepare, discover, connect, wait_post
+from test_peer_sync import prepare, discover, connect, wait_post, wait_synced
 
 
 def populated_post(app, image, description="Delete me"):
@@ -270,3 +270,51 @@ def test_peer_relays_deletion_without_the_author_present(three_peer_apps, photo_
     wait_until(charlie.storage, lambda s: expected in s["deletions"])
     assert assert_removed(charlie, kind, post, comment) == expected
     assert alice.peers()["peers"] == []
+
+
+@pytest.mark.parametrize("sync_timing", [dict(debounce=120, maximum_wait=120, fallback=120)], indirect=True)
+def test_comment_deletion_propagates_after_visibility_reduction(three_peer_apps, photo_bytes):
+    alice, bob, charlie, relay = three_peer_apps
+    alice.create_profile(postVisibility=2)
+    bob.create_profile(username="bob", name="Bob")
+    recipient = charlie.create_profile(username="charlie", name="Charlie")
+    wait_until(relay.registered, lambda endpoints: endpoints == {"alice", "bob", "charlie"})
+    post = alice.create_post("Initially visible to friends of friends", photo_bytes)
+    discover(alice, bob, relay)
+    connect(alice, bob)
+    relay.set_nearby("bob", "charlie")
+    wait_until(bob.peers, lambda s: any(p["endpointId"] == "charlie" for p in s["peers"]))
+    bob.connect("charlie")
+    wait_until(charlie.peers, lambda s: s.get("incomingRequest", {}).get("endpointId") == "bob")
+    charlie.respond("bob", True)
+    wait_post(charlie, post)
+    wait_synced(charlie)
+    comment = charlie.add_comment(post["id"], "Nice photo!")
+    charlie.sync()
+    wait_until(bob.storage, lambda s: any(c["id"] == comment["id"] for c in s["comments"]))
+    wait_synced(charlie)
+
+    relay.set_nearby("bob", "charlie", False)
+    wait_until(charlie.peers, lambda s: not s["peers"])
+    wait_until(bob.peers, lambda s: [p["endpointId"] for p in s["peers"]] == ["alice"])
+    charlie.delete_comment(comment["id"])
+    expected = assert_comment_removed(charlie, post, comment)
+    assert alice.update_post_visibility(1)["postVisibility"] == 1
+    sync_again(alice, bob)
+    # Bob now withholds the post from Charlie, but still has the stale comment.
+    assert bob.export_bundle(recipient["id"])["posts"] == []
+    assert any(c["id"] == comment["id"] for c in bob.storage()["comments"])
+    separate(alice, bob, relay)
+
+    relay.set_nearby("bob", "charlie")
+    wait_until(bob.storage, lambda s: expected in s["deletions"])
+    wait_until(charlie.get_feed, lambda feed: feed == [])
+    wait_synced(bob)
+    wait_synced(charlie)
+    assert assert_comment_removed(bob, post, comment) == expected
+    wait_post(bob, post)
+
+    sync_again(bob, charlie)
+    assert assert_comment_removed(bob, post, comment) == expected
+    assert charlie.get_feed() == []
+    wait_post(bob, post)

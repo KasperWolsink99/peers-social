@@ -16,7 +16,7 @@ final class TestHTTPRouter {
     func handle(_ request: TestHTTPRequest) -> TestHTTPResponse {
         do {
             let allowed: [String: [String]] = [
-                "/health": ["GET"], "/profile": ["GET", "POST"],
+                "/health": ["GET"], "/profile": ["GET", "POST"], "/profile/visibility": ["POST"],
                 "/posts": ["POST"], "/feed": ["GET"], "/peers": ["GET"],
                 "/peers/connect": ["POST"], "/peers/respond": ["POST"], "/sync": ["POST"],
                 "/posts/delete": ["POST"], "/comments": ["POST"],
@@ -68,6 +68,13 @@ final class TestHTTPRouter {
                 application.requestSync()
                 return try .json(ActionAccepted(), status: 202)
             case ("GET", "/profile"):
+                return try .json(ProfileEnvelope(profile: ProfileDTO(try requireProfile())))
+            case ("POST", "/profile/visibility"):
+                _ = try requireProfile()
+                let input: UpdateVisibility = try decode(request)
+                application.clearPostError()
+                application.updatePostVisibility(input.postVisibility)
+                try checkOperationError()
                 return try .json(ProfileEnvelope(profile: ProfileDTO(try requireProfile())))
             case ("POST", "/profile"):
                 try requireAvailable()
@@ -266,6 +273,8 @@ private struct ExportBundle: Decodable {
     let recipientId: ProfileID
     let inventory: NearbySyncInventory?
 }
+
+private struct UpdateVisibility: Decodable { let postVisibility: PostVisibility }
 
 private struct CreateProfile: Decodable {
     let username: String

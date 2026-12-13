@@ -7,14 +7,18 @@ import nl.kasperwolsink.peers.application.domain.*
 class SyncDataService(private val repositories: ApplicationRepositories) {
     private fun profiles() = repositories.profiles.loadProfiles().associateBy { it.id }
 
-    fun makeInventory(): SyncInventory {
+    fun makeInventory(scope: InventoryScope): SyncInventory {
         val profiles = profiles()
+        val revisions = profiles.mapValues { it.value.revision }
+        val connections = if (scope == InventoryScope.Content) emptyMap() else
+            repositories.connections.loadConnections().associate { SyncInventory.connectionKey(it) to it.sequence }
+        if (scope == InventoryScope.Graph) return SyncInventory(profiles = revisions, connections = connections)
         val posts = repositories.posts.loadPosts()
         val photos = repositories.photos.loadPhotos()
         val deletions = repositories.interactions.loadDeletions()
         return SyncInventory(
-            profiles = profiles.mapValues { it.value.revision },
-            connections = repositories.connections.loadConnections().associate { SyncInventory.connectionKey(it) to it.sequence },
+            profiles = revisions,
+            connections = connections,
             posts = posts.map { it.id }.toSet(),
             images = posts.flatMap { post ->
                 val author = profiles[post.posterId]

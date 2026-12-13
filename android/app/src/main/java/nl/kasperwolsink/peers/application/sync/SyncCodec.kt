@@ -16,7 +16,9 @@ sealed interface WireMessage {
     data class Connection(val connection: ProfileConnection) : WireMessage
     data class Inventory(val id: UUID, val inventory: SyncInventory) : WireMessage
     data class GraphResponse(val id: UUID, val graph: SyncGraph, val inventory: SyncInventory) : WireMessage
-    data class Content(val id: UUID, val graph: SyncGraph, val bundle: SyncBundle) : WireMessage
+    data class GraphComplete(val id: UUID, val graph: SyncGraph) : WireMessage
+    data class ContentInventory(val id: UUID, val inventory: SyncInventory) : WireMessage
+    data class Content(val id: UUID, val bundle: SyncBundle) : WireMessage
     data class Bundle(val id: UUID, val bundle: SyncBundle?, val requestSucceeded: Boolean) : WireMessage
     data class Completed(val id: UUID, val succeeded: Boolean) : WireMessage
 }
@@ -185,7 +187,9 @@ object SyncCodec {
             is WireMessage.Connection -> "connection" to obj("_0" to encodeConnection(value.connection))
             is WireMessage.Inventory -> "syncInventory" to obj("id" to uuid(value.id), "inventory" to encodeInventory(value.inventory))
             is WireMessage.GraphResponse -> "syncGraphResponse" to obj("id" to uuid(value.id), "graph" to encodeGraph(value.graph), "inventory" to encodeInventory(value.inventory))
-            is WireMessage.Content -> "syncContent" to obj("id" to uuid(value.id), "graph" to encodeGraph(value.graph), "bundle" to encodeBundle(value.bundle, mode))
+            is WireMessage.GraphComplete -> "syncGraphComplete" to obj("id" to uuid(value.id), "graph" to encodeGraph(value.graph))
+            is WireMessage.ContentInventory -> "syncContentInventory" to obj("id" to uuid(value.id), "inventory" to encodeInventory(value.inventory))
+            is WireMessage.Content -> "syncContent" to obj("id" to uuid(value.id), "bundle" to encodeBundle(value.bundle, mode))
             is WireMessage.Bundle -> "syncBundle" to obj("id" to uuid(value.id), "requestSucceeded" to bool(value.requestSucceeded)).apply {
                 value.bundle?.let { add("bundle", encodeBundle(it, mode)) }
             }
@@ -206,7 +210,9 @@ object SyncCodec {
             "connection" -> WireMessage.Connection(decodeConnection(fields.field("_0")))
             "syncInventory" -> WireMessage.Inventory(id(), decodeInventory(fields.field("inventory")))
             "syncGraphResponse" -> WireMessage.GraphResponse(id(), decodeGraph(fields.field("graph")), decodeInventory(fields.field("inventory")))
-            "syncContent" -> WireMessage.Content(id(), decodeGraph(fields.field("graph")), decodeBundle(fields.field("bundle"), mode))
+            "syncGraphComplete" -> WireMessage.GraphComplete(id(), decodeGraph(fields.field("graph")))
+            "syncContentInventory" -> WireMessage.ContentInventory(id(), decodeInventory(fields.field("inventory")))
+            "syncContent" -> WireMessage.Content(id(), decodeBundle(fields.field("bundle"), mode))
             "syncBundle" -> WireMessage.Bundle(id(), fields.get("bundle")?.takeUnless { it.isJsonNull }?.let { decodeBundle(it, mode) }, fields.field("requestSucceeded").booleanValue())
             "syncCompleted" -> WireMessage.Completed(id(), fields.field("succeeded").booleanValue())
             else -> error("Unknown sync message.")

@@ -104,18 +104,23 @@ Nearby peers must use the same service ID. If you replace `com.example.peers`, u
 
 ## Sync exchange
 
-After authentication, sync exchanges inventories of entity IDs, versions and available image hashes before selecting content.
+After authentication, both peers synchronize the social graph before advertising content.
 
-1. The initiator sends `syncInventory` describing its local data.
-2. The recipient returns its inventory and only missing or newer profiles and connections in `syncGraphResponse`.
-3. The initiator merges that graph, then sends its graph changes and eligible content missing from the recipient's inventory in `syncContent`.
-4. The recipient merges the graph before applying content, then returns only missing or newer content in `syncBundle`, using the initiator's inventory to avoid echoing received data.
-5. The initiator applies the response and sends `syncCompleted` with the result.
+1. The initiator sends profile revisions and connection sequences in `syncInventory`.
+2. The responder returns its graph inventory and missing or newer profiles and connections in `syncGraphResponse`.
+3. The initiator merges those changes and sends the remaining graph updates in `syncGraphComplete`.
+4. The responder merges the graph and sends its full content metadata in `syncContentInventory`.
+5. The initiator replies with its own metadata in `syncContentInventory`. Both peers now know what the other holds.
+6. The responder sends the permitted content the initiator lacks in `syncContent`.
+7. The initiator applies the content and returns the permitted content the responder lacks in `syncBundle`.
+8. The responder applies the response and sends `syncCompleted` with the result.
 
-Both devices merge the other's graph before preparing content. Visibility and signature checks apply. Posts and comments are compared by ID. Mutable profiles, connections, photos, likes and deletion records are compared by revision or sequence. Likes and comments can arrive without resending an existing post. Missing or corrupt image files are omitted from the inventory so peers can repair them. Constructing an inventory therefore still reads and verifies local images.
+Authenticated peers share profiles, connections and content metadata regardless of hop distance. Inventories can reveal post and comment IDs, image hashes, profile photo revisions, like records and deletion history even when the recipient cannot view the post. Content inventories include profile revisions to avoid sending profiles twice.
+
+The sender checks the recipient's distance from each author before sending posts, images, comments or likes. Profile photos follow the two-hop reachability rule. Missing or corrupt images are omitted from inventories so peers can repair them. Signed deletions propagate independently of current visibility so devices can remove stale copies after access changes.
 
 Graph records already sent in an exchange are excluded from its content bundle. Inventories are rebuilt for each exchange, so reconnects and interrupted transfers do not rely on a timestamp as proof of delivery. An unchanged sync transfers inventory metadata and empty changes without post or image payloads.
 
 The lower profile ID schedules periodic syncs. Either user can request a sync. If both initiate together, the lower profile ID's exchange wins. Each exchange has its own sync ID.
 
-Peers uses sync protocol version 10. Devices using other protocol versions are excluded from discovery and connection requests. Both devices must run the updated app.
+Peers keeps the sync protocol at version 1 until the first release. Development builds can have incompatible message formats even when their protocol versions match. Use matching builds on both devices. After release, increment the protocol version for breaking changes. Devices with different protocol versions ignore each other during discovery and connection requests.

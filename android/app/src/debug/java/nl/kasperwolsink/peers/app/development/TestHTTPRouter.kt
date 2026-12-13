@@ -39,6 +39,7 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
         val methods = when (request.path) {
             "/health" -> listOf("GET")
             "/profile" -> listOf("GET", "POST")
+            "/profile/visibility" -> listOf("POST")
             "/feed", "/test/storage", "/peers", "/test/sync/inventory", "/test/sync/events" -> listOf("GET")
             "/peers/connect", "/peers/respond", "/sync", "/test/sync/export", "/test/sync/import", "/posts", "/posts/delete", "/comments", "/comments/delete", "/likes/toggle", "/test/images" -> listOf("POST")
             else -> throw HTTPFailure(404, "not_found", "No endpoint exists at this path.")
@@ -109,10 +110,7 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
             val username = fields.string("username", required = true)!!
             val name = fields.string("name", required = true)!!
             val bio = fields.string("bio") ?: ""
-            val visibility = fields.get("postVisibility")?.takeUnless { it.isJsonNull }?.let {
-                require(it.isJsonPrimitive && it.asJsonPrimitive.isNumber)
-                PostVisibility.fromValue(it.asBigDecimal.intValueExact())
-            } ?: PostVisibility.FRIENDS
+            val visibility = fields.postVisibility() ?: PostVisibility.FRIENDS
             val image = fields.image(required = false)
             ProfileInput(username, name, bio, visibility, image)
         }
@@ -170,6 +168,11 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
                         application.respondToNearbyRequest(accept)
                     }
                     HTTPResponse(202, mapOf("accepted" to true))
+                }
+                "/profile/visibility" -> {
+                    val visibility = decode(request) { requireNotNull(it.postVisibility()) }
+                    application.updatePostVisibility(visibility)
+                    HTTPResponse(200, mapOf("profile" to dto(checkNotNull(application.currentProfile))))
                 }
                 "/sync" -> {
                     decode(request) { Unit }; application.requestSync()
@@ -248,6 +251,11 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
             val code = if (request.path == "/posts") "post_creation_failed" else "application_error"
             throw HTTPFailure(500, code, error.message ?: "Could not complete the application operation.")
         }
+    }
+
+    private fun JsonObject.postVisibility() = get("postVisibility")?.takeUnless { it.isJsonNull }?.let {
+        require(it.isJsonPrimitive && it.asJsonPrimitive.isNumber)
+        PostVisibility.fromValue(it.asBigDecimal.intValueExact())
     }
 
     private fun <T> decode(request: HTTPRequest, fields: (JsonObject) -> T): T {

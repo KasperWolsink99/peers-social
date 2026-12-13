@@ -86,7 +86,7 @@ class PeersApplication(
             syncData().applyGraph(SyncGraph(listOf(profile), listOf(local, remote)))
             refreshConnectionCount()
         }
-        override fun inventory() = syncRead { syncData().makeInventory() }
+        override fun inventory(scope: InventoryScope) = syncRead { syncData().makeInventory(scope) }
         override fun graph(inventory: SyncInventory) = syncRead { syncData().makeGraph(inventory) }
         override fun applyGraph(graph: SyncGraph) = syncApply { syncData().applyGraph(graph); refreshConnectionCount() }
         override fun bundle(recipientId: String, inventory: SyncInventory) = syncRead { syncData().makeBundle(recipientId, inventory) }
@@ -403,7 +403,7 @@ class PeersApplication(
 
     // Thin Debug adapters will use these same production reconciliation operations.
     @Synchronized
-    fun syncInventory(): SyncInventory = syncData().makeInventory()
+    fun syncInventory(): SyncInventory = syncData().makeInventory(InventoryScope.Local)
     @Synchronized
     fun exportSyncBundle(recipientId: String, inventory: SyncInventory = SyncInventory()): SyncBundle =
         syncData().makeBundle(recipientId, inventory)

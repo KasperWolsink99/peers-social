@@ -25,6 +25,10 @@ struct NearbySyncBundle: Codable {
     let deletions: [DeletionTombstone]
 }
 
+enum InventoryScope: Equatable {
+    case local, graph, content
+}
+
 /// A snapshot of locally stored entities. Versions describe mutable records;
 /// image hashes are advertised separately so missing files can be repaired.
 struct NearbySyncInventory: Codable, Equatable {
@@ -36,16 +40,6 @@ struct NearbySyncInventory: Codable, Equatable {
     var likes: [String: UInt64] = [:]
     var comments: Set<UUID> = []
     var deletions: [String: UInt64] = [:]
-
-    mutating func include(_ graph: NearbySyncGraph) {
-        for profile in graph.profiles {
-            profiles[profile.id] = max(profiles[profile.id] ?? 0, profile.revision)
-        }
-        for connection in graph.connections {
-            let key = Self.connectionKey(connection)
-            connections[key] = max(connections[key] ?? 0, connection.sequence)
-        }
-    }
 
     static func connectionKey(_ connection: ProfileConnection) -> String {
         "\(connection.profileId):\(connection.connectedProfileId)"

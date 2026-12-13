@@ -251,8 +251,9 @@ namespaces, separate HTTP ports and per-app logs. Run serially.
 See [the socket transport contract](../docs/test-socket-transport.md) for manual
 invocation, framing, lifecycle semantics and Android integration requirements, and
 [the HTTP API contract](../docs/test-http-api.md) for peer controls and observable
-sync state. Interaction endpoints and broader cross-user visibility scenarios are
-still future work.
+sync state. The simultaneous sync scenario holds relay traffic until both peers
+have started a manual sync. It checks convergence and a subsequent exchange on
+the same connection, including in the interoperability suite.
 
 ## Deletion business scenarios
 
@@ -261,7 +262,9 @@ its comments, likes, image file, tombstone, timestamp/signature, and preservatio
 of unrelated content. Comment deletion likewise checks that the surrounding post
 and interactions remain intact. It also covers ownership rejection, ordinary
 socket sync, repeated sync, offline/stale content, deletion arriving first,
-tampered tombstones before and after content.
+and tampered tombstones before and after content. A three-device scenario checks
+that an offline comment deletion reaches a friend after the post author reduces
+visibility from two hops to one.
 
 Single-app deletion cases use the normal launcher. Two-app cases
 use `peer_apps` and `PeerRelay`, with real independent app databases/identities.

@@ -64,7 +64,7 @@ final class PeersApplication: ObservableObject {
         syncEngine.isExistingConnection = { [weak self] profileId in
             self?.isConnected(to: profileId) == true
         }
-        syncEngine.makeSyncInventory = { [weak self] in self?.makeNearbySyncInventory() }
+        syncEngine.makeSyncInventory = { [weak self] scope in self?.makeNearbySyncInventory(scope) }
         syncEngine.makeSyncGraph = { [weak self] inventory in
             self?.makeNearbySyncGraph(missingFrom: inventory)
         }
@@ -382,7 +382,7 @@ final class PeersApplication: ObservableObject {
 
     func testInventory() throws -> NearbySyncInventory {
         guard let syncDataService else { throw IdentityError.missingPrivateKey }
-        return try syncDataService.makeInventory()
+        return try syncDataService.makeInventory(.local)
     }
 
     struct TestStorageSnapshot: Encodable {
@@ -639,9 +639,9 @@ final class PeersApplication: ObservableObject {
         syncEngine.updateCurrentProfile(updated)
     }
 
-    private func makeNearbySyncInventory() -> NearbySyncInventory? {
+    private func makeNearbySyncInventory(_ scope: InventoryScope) -> NearbySyncInventory? {
         do {
-            return try syncDataService?.makeInventory()
+            return try syncDataService?.makeInventory(scope)
         } catch {
             postErrorMessage = error.localizedDescription
             return nil

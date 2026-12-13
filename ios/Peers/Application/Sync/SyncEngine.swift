@@ -9,7 +9,7 @@ final class SyncEngine: ObservableObject {
 
     var didEstablishConnection: ((Profile, ProfileConnection, ProfileConnection) -> Void)?
     var isExistingConnection: ((ProfileID) -> Bool)?
-    var makeSyncInventory: (() -> NearbySyncInventory?)?
+    var makeSyncInventory: ((InventoryScope) -> NearbySyncInventory?)?
     var makeSyncGraph: ((NearbySyncInventory) -> NearbySyncGraph?)?
     var didReceiveSyncGraph: ((NearbySyncGraph) -> Bool)?
     var makeSyncBundle: ((ProfileID, NearbySyncInventory) -> NearbySyncBundle?)?
@@ -17,7 +17,7 @@ final class SyncEngine: ObservableObject {
 
     var didStartSync: ((PeerEndpointID, SyncReason) -> Void)?
     var didCompleteSync: ((PeerEndpointID, Bool) -> Void)?
-    private static let protocolVersion = 10
+    private static let protocolVersion = 1
     private let timing: SyncTiming
 
     private var currentProfile: Profile?
@@ -218,14 +218,14 @@ final class SyncEngine: ObservableObject {
 
         let inventoryBefore: NearbySyncInventory?
         switch message {
-        case .proof, .connection, .syncGraphResponse, .syncContent, .syncBundle:
+        case .proof, .connection, .syncGraphResponse, .syncGraphComplete, .syncContent, .syncBundle:
             inventoryBefore = sessions.keys.contains(where: { $0 != endpointId })
-                ? makeSyncInventory?() : nil
+                ? makeSyncInventory?(.local) : nil
         default:
             inventoryBefore = nil
         }
         defer {
-            if let inventoryBefore, let inventoryAfter = makeSyncInventory?(),
+            if let inventoryBefore, let inventoryAfter = makeSyncInventory?(.local),
                inventoryBefore != inventoryAfter {
                 scheduleChanges(for: Set(sessions.keys).subtracting([endpointId]))
             }
@@ -295,78 +295,90 @@ final class SyncEngine: ObservableObject {
             finishIfReady(endpointId: endpointId)
 
         case let .syncInventory(syncId, inventory):
-            guard session.didFinish,
-                  !session.incomingGraphSyncIds.contains(syncId),
-                  session.incomingGraphSyncIds.isEmpty,
-                  session.incomingSyncIds.isEmpty else { return }
+            guard session.didFinish else { return }
             // If both peers start together, keep the lower profile ID's exchange.
-            if session.pendingSyncId != nil {
-                guard session.isAwaitingSyncGraph,
+            if session.syncId != nil {
+                guard session.awaiting == .graphResponse,
                       let remoteId = session.remoteProfile?.id,
                       currentProfile.id > remoteId else { return }
-                session.pendingSyncId = nil
-                session.isAwaitingSyncGraph = false
             }
             guard let responseGraph = makeSyncGraph?(inventory),
-                  let responseInventory = makeSyncInventory?() else {
-                fail(endpointId: endpointId, message: "The nearby connection graph could not be applied or prepared.")
+                  let responseInventory = makeSyncInventory?(.graph) else {
+                fail(endpointId: endpointId, message: "The nearby connection graph could not be prepared.")
                 return
             }
-            session.incomingGraphSyncIds.insert(syncId)
-            var recipientInventory = inventory
-            recipientInventory.include(responseGraph)
-            session.incomingInventories[syncId] = recipientInventory
+            session.syncId = syncId
+            session.awaiting = .graphComplete
             sessions[endpointId] = session
             updatePeer(endpointId: endpointId, status: .syncing)
             send(.syncGraphResponse(id: syncId, graph: responseGraph, inventory: responseInventory), to: endpointId)
 
         case let .syncGraphResponse(syncId, graph, inventory):
-            guard session.didFinish,
-                  session.pendingSyncId == syncId,
-                  session.isAwaitingSyncGraph,
-                  let profileId = session.remoteProfile?.id else { return }
-            var recipientInventory = inventory
+            guard session.syncId == syncId, session.awaiting == .graphResponse else { return }
             guard didReceiveSyncGraph?(graph) == true,
                   let responseGraph = makeSyncGraph?(inventory) else {
                 fail(endpointId: endpointId, message: "The nearby connection graph could not be applied or prepared.")
                 return
             }
-            recipientInventory.include(responseGraph)
-            guard let bundle = makeSyncBundle?(profileId, recipientInventory) else {
-                fail(endpointId: endpointId, message: "The nearby connection graph could not be applied or content prepared.")
+            session.awaiting = .contentInventory
+            sessions[endpointId] = session
+            send(.syncGraphComplete(id: syncId, graph: responseGraph), to: endpointId)
+
+        case let .syncGraphComplete(syncId, graph):
+            guard session.syncId == syncId, session.awaiting == .graphComplete else { return }
+            guard didReceiveSyncGraph?(graph) == true,
+                  let inventory = makeSyncInventory?(.content) else {
+                fail(endpointId: endpointId, message: "The nearby graph could not be applied or inventory prepared.")
                 return
             }
-            session.isAwaitingSyncGraph = false
+            session.awaiting = .inventoryReply
             sessions[endpointId] = session
-            send(.syncContent(id: syncId, graph: responseGraph, bundle: bundle), to: endpointId)
+            send(.syncContentInventory(id: syncId, inventory: inventory), to: endpointId)
 
-        case let .syncContent(syncId, graph, bundle):
-            guard session.didFinish, let remoteProfile = session.remoteProfile else { return }
-            guard session.incomingGraphSyncIds.remove(syncId) != nil,
-                  let inventory = session.incomingInventories.removeValue(forKey: syncId) else { return }
-            session.incomingSyncIds.insert(syncId)
+        case let .syncContentInventory(syncId, inventory):
+            guard session.syncId == syncId else { return }
+            switch session.awaiting {
+            case .contentInventory:
+                guard let responseInventory = makeSyncInventory?(.content) else {
+                    fail(endpointId: endpointId, message: "The content inventory could not be prepared.")
+                    return
+                }
+                session.peerInventory = inventory
+                session.awaiting = .content
+                sessions[endpointId] = session
+                send(.syncContentInventory(id: syncId, inventory: responseInventory), to: endpointId)
+            case .inventoryReply:
+                guard let profileId = session.remoteProfile?.id,
+                      let bundle = makeSyncBundle?(profileId, inventory) else {
+                    fail(endpointId: endpointId, message: "The nearby content could not be prepared.")
+                    return
+                }
+                session.awaiting = .bundle
+                sessions[endpointId] = session
+                send(.syncContent(id: syncId, bundle: bundle), to: endpointId)
+            default:
+                return
+            }
+
+        case let .syncContent(syncId, bundle):
+            guard session.syncId == syncId, session.awaiting == .content,
+                  let inventory = session.peerInventory,
+                  let profileId = session.remoteProfile?.id else { return }
+            session.peerInventory = nil
+            session.awaiting = .completion
             sessions[endpointId] = session
-            let requestSucceeded = didReceiveSyncGraph?(graph) == true &&
-                didReceiveSyncBundle?(bundle) == true
-            let responseBundle = makeSyncBundle?(remoteProfile.id, inventory)
-            send(
-                .syncBundle(
-                    id: syncId,
-                    bundle: responseBundle,
-                    requestSucceeded: requestSucceeded
-                ),
-                to: endpointId
-            )
+            let requestSucceeded = didReceiveSyncBundle?(bundle) == true
+            let responseBundle = makeSyncBundle?(profileId, inventory)
+            send(.syncBundle(id: syncId, bundle: responseBundle, requestSucceeded: requestSucceeded), to: endpointId)
 
         case let .syncBundle(syncId, bundle, requestSucceeded):
-            guard session.didFinish,
-                  session.pendingSyncId == syncId,
-                  !session.isAwaitingSyncGraph,
+            guard session.syncId == syncId, session.awaiting == .bundle,
                   let profileId = session.remoteProfile?.id else { return }
             let succeeded = requestSucceeded && bundle.map {
                 didReceiveSyncBundle?($0) == true
             } == true
-            session.pendingSyncId = nil
+            session.syncId = nil
+            session.awaiting = nil
             sessions[endpointId] = session
             if succeeded {
                 recordSuccessfulSync(with: profileId)
@@ -381,15 +393,14 @@ final class SyncEngine: ObservableObject {
             finishSync(endpointId: endpointId, succeeded: succeeded)
 
         case let .syncCompleted(syncId, succeeded):
-            guard session.didFinish,
-                  session.incomingSyncIds.remove(syncId) != nil,
+            guard session.syncId == syncId, session.awaiting == .completion,
                   let profileId = session.remoteProfile?.id else { return }
+            session.syncId = nil
+            session.awaiting = nil
             sessions[endpointId] = session
             if succeeded {
                 recordSuccessfulSync(with: profileId)
-                if session.pendingSyncId == nil {
-                    updatePeer(endpointId: endpointId, status: .connected)
-                }
+                updatePeer(endpointId: endpointId, status: .connected)
             } else {
                 updatePeer(
                     endpointId: endpointId,
@@ -420,21 +431,20 @@ final class SyncEngine: ObservableObject {
 
     private func beginSync(endpointId: PeerEndpointID, reason: SyncReason) {
         guard var session = sessions[endpointId], session.didFinish else { return }
-        guard session.pendingSyncId == nil, session.incomingGraphSyncIds.isEmpty,
-              session.incomingSyncIds.isEmpty else {
+        guard session.syncId == nil else {
             if reason == .manual || reason == .localDataChanged {
                 session.followUpReason = reason
                 sessions[endpointId] = session
             }
             return
         }
-        guard let inventory = makeSyncInventory?() else {
+        guard let inventory = makeSyncInventory?(.graph) else {
             scheduleNextSync(endpointId: endpointId)
             return
         }
         let syncId = UUID()
-        session.pendingSyncId = syncId
-        session.isAwaitingSyncGraph = true
+        session.syncId = syncId
+        session.awaiting = .graphResponse
         sessions[endpointId] = session
         updatePeer(endpointId: endpointId, status: .syncing)
         didStartSync?(endpointId, reason)
@@ -666,6 +676,10 @@ private extension SyncEngine {
         let protocolVersion: Int
     }
 
+    enum Awaiting {
+        case graphResponse, graphComplete, contentInventory, inventoryReply, content, bundle, completion
+    }
+
     struct Session {
         var expectedProfileId: ProfileID?
         var followUpReason: SyncReason?
@@ -674,11 +688,9 @@ private extension SyncEngine {
         var localConnection: ProfileConnection? = nil
         var remoteConnection: ProfileConnection? = nil
         var didFinish = false
-        var pendingSyncId: UUID? = nil
-        var isAwaitingSyncGraph = false
-        var incomingGraphSyncIds: Set<UUID> = []
-        var incomingInventories: [UUID: NearbySyncInventory] = [:]
-        var incomingSyncIds: Set<UUID> = []
+        var syncId: UUID?
+        var awaiting: Awaiting?
+        var peerInventory: NearbySyncInventory?
     }
 
     struct TransportPacket: Codable {
@@ -699,7 +711,9 @@ private extension SyncEngine {
         case connection(ConnectionWire)
         case syncInventory(id: UUID, inventory: NearbySyncInventory)
         case syncGraphResponse(id: UUID, graph: NearbySyncGraph, inventory: NearbySyncInventory)
-        case syncContent(id: UUID, graph: NearbySyncGraph, bundle: NearbySyncBundle)
+        case syncGraphComplete(id: UUID, graph: NearbySyncGraph)
+        case syncContentInventory(id: UUID, inventory: NearbySyncInventory)
+        case syncContent(id: UUID, bundle: NearbySyncBundle)
         case syncBundle(id: UUID, bundle: NearbySyncBundle?, requestSucceeded: Bool)
         case syncCompleted(id: UUID, succeeded: Bool)
     }

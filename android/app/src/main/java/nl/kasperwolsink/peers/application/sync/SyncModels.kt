@@ -16,24 +16,14 @@ data class SyncBundle(
     val deletions: List<DeletionTombstone> = emptyList(),
 )
 
+enum class InventoryScope { Local, Graph, Content }
+
 data class SyncInventory(
     val profiles: Map<String, Long> = emptyMap(), val connections: Map<String, Long> = emptyMap(),
     val posts: Set<UUID> = emptySet(), val images: Set<PostImage> = emptySet(),
     val profilePhotos: Map<String, Long> = emptyMap(), val likes: Map<String, Long> = emptyMap(),
     val comments: Set<UUID> = emptySet(), val deletions: Map<String, Long> = emptyMap(),
 ) {
-    fun include(graph: SyncGraph): SyncInventory = copy(
-        profiles = profiles.toMutableMap().apply {
-            for (profile in graph.profiles) this[profile.id] = maxOf(this[profile.id] ?: 0L, profile.revision)
-        },
-        connections = connections.toMutableMap().apply {
-            for (connection in graph.connections) {
-                val key = connectionKey(connection)
-                this[key] = maxOf(this[key] ?: 0L, connection.sequence)
-            }
-        },
-    )
-
     companion object {
         fun connectionKey(value: ProfileConnection) = "${value.profileId}:${value.connectedProfileId}"
         fun likeKey(value: Like) = "${value.postId.wireId()}:${value.profileId}"

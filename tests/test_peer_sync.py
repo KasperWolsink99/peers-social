@@ -1,6 +1,7 @@
 """Shared application scenarios: platform lifecycle lives entirely in peer_apps."""
 
 import base64
+import json
 
 from support.client import wait_until
 
@@ -45,16 +46,51 @@ def wait_post(app, post):
     assert sum(p["id"] == post["id"] for p in feed) == 1
 
 
+def sync_messages(payloads):
+    """Reassemble captured production packets outside the opaque relay."""
+    transfers = {}
+    for sender, data in payloads:
+        packet = json.loads(base64.b64decode(data))
+        key = sender, packet["transferId"]
+        chunks = transfers.setdefault(key, {})
+        chunks[packet["index"]] = base64.b64decode(packet["data"])
+        if len(chunks) == packet["count"]:
+            message = json.loads(b"".join(chunks[i] for i in range(len(chunks))))
+            del transfers[key]
+            name, fields = next(iter(message.items()))
+            if name.startswith("sync"):
+                yield sender, name, fields
+
+
 def test_posts_sync_both_directions_after_approval(peer_apps, photo_bytes, gallery):
     alice, bob, relay = prepare(peer_apps)
     # Larger than one production sync packet: exercises opaque chunk forwarding.
     first = alice.create_post("From Alice", gallery)
     second = bob.create_post("From Bob", photo_bytes)
+    relay.capture_payloads("alice", "bob")
     discover(alice, bob, relay)
     assert bob.get_feed() == [second]
     connect(alice, bob)
     wait_post(bob, first)
     wait_post(alice, second)
+    messages = list(sync_messages(relay.collected_payloads("alice", "bob")))
+    assert [name for _, name, _ in messages[:8]] == [
+        "syncInventory", "syncGraphResponse", "syncGraphComplete", "syncContentInventory",
+        "syncContentInventory", "syncContent", "syncBundle", "syncCompleted",
+    ]
+    for sender, name, fields in messages[:2]:
+        inventory = fields["inventory"]
+        assert inventory["profiles"] and inventory["connections"]
+        for field in ("posts", "images", "likes", "comments", "profilePhotos", "deletions"):
+            assert not inventory[field]
+    assert {sender for sender, _, _ in messages[3:5]} == {"alice", "bob"}
+    for sender, _, fields in messages[3:5]:
+        assert "bundle" not in fields
+        post = first if sender == "alice" else second
+        assert fields["inventory"]["posts"] == [post["id"]]
+        assert set(fields["inventory"]["images"]) == {image["hash"] for image in post["images"]}
+    for _, _, fields in messages[5:7]:
+        assert "inventory" not in fields
     alice.sync()
     wait_synced(alice)
     wait_synced(bob)
@@ -71,7 +107,14 @@ def test_two_hop_profile_photo_and_friends_only_post(three_peer_apps, photo_byte
     discover(alice, bob, relay)
     connect(alice, bob)
     wait_post(bob, post)
+    bob.toggle_like(post["id"])
+    bob.add_comment(post["id"], "Private reply")
+    removed = bob.add_comment(post["id"], "Removed reply")
+    bob.delete_comment(removed["id"])
+    local = bob.inventory()
+    assert all(local[field] for field in ("posts", "images", "likes", "comments", "deletions"))
 
+    relay.capture_payloads("bob", "charlie")
     relay.set_nearby("bob", "charlie")
     wait_until(bob.peers, lambda s: any(p["endpointId"] == "charlie" for p in s["peers"]))
     bob.connect("charlie")
@@ -79,6 +122,19 @@ def test_two_hop_profile_photo_and_friends_only_post(three_peer_apps, photo_byte
     charlie.respond("bob", True)
     wait_synced(charlie)
 
+    messages = list(sync_messages(relay.collected_payloads("bob", "charlie")))
+    outgoing = [(name, fields) for sender, name, fields in messages if sender == "bob"]
+    inventory = next(fields["inventory"] for name, fields in outgoing
+                     if name == "syncContentInventory")
+    assert author["id"] in inventory["profilePhotos"]
+    for field in ("posts", "images", "comments"):
+        assert set(inventory[field]) == set(local[field])
+    for field in ("likes", "deletions"):
+        assert inventory[field] == local[field]
+    bundle = next(fields["bundle"] for name, fields in outgoing if name in ("syncContent", "syncBundle"))
+    for field in ("posts", "images", "likes", "comments"):
+        assert not bundle[field]
+    assert any(d["entityId"] == removed["id"] for d in charlie.storage()["deletions"])
     assert author["id"] in charlie.inventory()["profilePhotos"]
     assert bob.export_bundle(recipient["id"])["posts"] == []
     assert charlie.storage()["posts"] == []

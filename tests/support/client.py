@@ -39,6 +39,10 @@ class AppClient:
         response = self.request("POST", "/profile", json={"username": username, "name": name, **fields})
         return self.expect(response, 201)["profile"]
 
+    def update_post_visibility(self, visibility: int) -> dict:
+        response = self.request("POST", "/profile/visibility", json={"postVisibility": visibility})
+        return self.expect(response, 200)["profile"]
+
     def get_profile(self) -> dict:
         return self.expect(self.request("GET", "/profile"), 200)["profile"]
 
