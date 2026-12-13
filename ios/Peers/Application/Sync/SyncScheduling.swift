@@ -21,6 +21,7 @@ struct SyncTiming {
     var debounce: TimeInterval = 5
     var maximumWait: TimeInterval = 30
     var fallbackInterval: TimeInterval = 15 * 60
+    var inactivity: TimeInterval = 30
 }
 
 enum SyncTrigger {

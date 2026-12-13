@@ -146,16 +146,17 @@ tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests/test_peer_sync.py
   --ios-device FIRST_UDID --ios-peer-device SECOND_UDID
 ```
 
-Scenarios cover bilateral post/image sync, rejection, departure during approval,
+Scenarios cover bilateral post/image sync, retention of signed post limits after
+profile default changes, rejection, departure during approval,
 and disconnect/reconnect with posts created while apart. Tests poll observable
 application state with deadlines and do not retry HTTP mutations. Production sync uses a resettable 5-second debounce, a 30-second maximum wait,
 and a 15-minute fallback measured from the last completed exchange. Existing
 connections catch up immediately on discovery. Manual requests bypass the debounce.
 
 `test_sync_scheduling.py` overrides real scheduler timings per launch using the
-indirect `sync_timing` fixture (`debounce`, `maximum_wait`, `fallback`, in seconds).
-These map to `PEERS_TEST_SYNC_DEBOUNCE`, `PEERS_TEST_SYNC_MAXIMUM_WAIT`, and
-`PEERS_TEST_SYNC_FALLBACK`; overrides must be finite and positive and are read only
+indirect `sync_timing` fixture (`debounce`, `maximum_wait`, `fallback`, `inactivity`, in seconds).
+These map to `PEERS_TEST_SYNC_DEBOUNCE`, `PEERS_TEST_SYNC_MAXIMUM_WAIT`,
+`PEERS_TEST_SYNC_FALLBACK`, and `PEERS_TEST_SYNC_INACTIVITY`. Overrides must be finite and positive and are read only
 in explicit Debug test mode. No override changes the exchange protocol.
 
 `GET /test/sync/events` returns the latest 1,000 events with monotonically increasing
@@ -167,7 +168,9 @@ initial connection traffic.
 
 `relay.hold_payloads("alice", "bob", True/False)` holds and releases opaque payloads
 in order without disconnecting. Held buffers are bounded and discarded on disconnect.
-This allows overlap scenarios to keep a sync in progress while another trigger fires.
+`relay.step_payloads("alice", "bob")` forwards only the currently held packets and
+returns their opaque payloads to the scenario. Responses remain queued, allowing
+a scenario to disconnect at a specific point in a gallery transfer.
 
 Relay protocol scenarios (`tests/test_relay.py`) require no simulator. They cover
 framing, proximity, bilateral verification, unchanged ordered payloads, stale

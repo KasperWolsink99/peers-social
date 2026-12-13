@@ -48,10 +48,6 @@ final class AppState: ObservableObject {
         application.connections(for: profileId)
     }
 
-    func canViewPosts(from profile: Profile) -> Bool {
-        application.canViewPosts(from: profile)
-    }
-
     func introducers(for profileId: ProfileID) -> [Profile] {
         application.introducers(for: profileId)
     }

@@ -273,13 +273,13 @@ def test_peer_relays_deletion_without_the_author_present(three_peer_apps, photo_
 
 
 @pytest.mark.parametrize("sync_timing", [dict(debounce=120, maximum_wait=120, fallback=120)], indirect=True)
-def test_comment_deletion_propagates_after_visibility_reduction(three_peer_apps, photo_bytes):
+def test_comment_deletion_propagates_after_default_reduction(three_peer_apps, gallery):
     alice, bob, charlie, relay = three_peer_apps
     alice.create_profile(postVisibility=2)
     bob.create_profile(username="bob", name="Bob")
     recipient = charlie.create_profile(username="charlie", name="Charlie")
     wait_until(relay.registered, lambda endpoints: endpoints == {"alice", "bob", "charlie"})
-    post = alice.create_post("Initially visible to friends of friends", photo_bytes)
+    post = alice.create_post("Visible to friends of friends", gallery[0])
     discover(alice, bob, relay)
     connect(alice, bob)
     relay.set_nearby("bob", "charlie")
@@ -300,15 +300,18 @@ def test_comment_deletion_propagates_after_visibility_reduction(three_peer_apps,
     charlie.delete_comment(comment["id"])
     expected = assert_comment_removed(charlie, post, comment)
     assert alice.update_post_visibility(1)["postVisibility"] == 1
+    private, _ = populated_post(alice, gallery[1], "New friends-only post")
     sync_again(alice, bob)
-    # Bob now withholds the post from Charlie, but still has the stale comment.
-    assert bob.export_bundle(recipient["id"])["posts"] == []
+    wait_post(bob, private)
+    wait_post(bob, post)
+    # Bob still offers the original post and stale comment at two hops.
+    assert [p["id"] for p in bob.export_bundle(recipient["id"])["posts"]] == [post["id"]]
     assert any(c["id"] == comment["id"] for c in bob.storage()["comments"])
     separate(alice, bob, relay)
 
     relay.set_nearby("bob", "charlie")
     wait_until(bob.storage, lambda s: expected in s["deletions"])
-    wait_until(charlie.get_feed, lambda feed: feed == [])
+    assert charlie.get_feed() == [post]
     wait_synced(bob)
     wait_synced(charlie)
     assert assert_comment_removed(bob, post, comment) == expected
@@ -316,5 +319,9 @@ def test_comment_deletion_propagates_after_visibility_reduction(three_peer_apps,
 
     sync_again(bob, charlie)
     assert assert_comment_removed(bob, post, comment) == expected
-    assert charlie.get_feed() == []
+    assert charlie.get_feed() == [post]
+    state = charlie.storage()
+    assert [p["id"] for p in state["posts"]] == [post["id"]]
+    assert state["comments"] == state["likes"] == []
+    assert not charlie.image_exists(private["images"][0]["hash"])
     wait_post(bob, post)

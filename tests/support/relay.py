@@ -122,6 +122,17 @@ class PeerRelay:
                     self._emit(target, **frame)
         return self._call(update())
 
+    def step_payloads(self, first: str, second: str):
+        """Forward currently held packets while leaving subsequent responses paused."""
+        async def step():
+            queue = self._held[frozenset((first, second))]
+            packets = [(frame["endpoint"], frame["data"]) for _, frame in queue]
+            for target, frame in queue:
+                self._emit(target, **frame)
+            queue.clear()
+            return packets
+        return self._call(step())
+
     def registered(self) -> set[str]:
         async def snapshot():
             return set(self._peers)

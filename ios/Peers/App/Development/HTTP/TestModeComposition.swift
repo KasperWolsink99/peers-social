@@ -29,7 +29,8 @@ struct TestModeConfiguration {
         syncTiming = try SyncTiming(
             debounce: seconds("PEERS_TEST_SYNC_DEBOUNCE", default: 5),
             maximumWait: seconds("PEERS_TEST_SYNC_MAXIMUM_WAIT", default: 30),
-            fallbackInterval: seconds("PEERS_TEST_SYNC_FALLBACK", default: 15 * 60))
+            fallbackInterval: seconds("PEERS_TEST_SYNC_FALLBACK", default: 15 * 60),
+            inactivity: seconds("PEERS_TEST_SYNC_INACTIVITY", default: 30))
         let relayKeys = ["PEERS_TEST_RELAY_HOST", "PEERS_TEST_RELAY_PORT",
                          "PEERS_TEST_RELAY_TOKEN", "PEERS_TEST_ENDPOINT"]
         if relayKeys.contains(where: { environment[$0] != nil }) {

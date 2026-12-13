@@ -66,7 +66,5 @@ object ConnectionGraph {
 }
 
 object ContentVisibility {
-    fun permits(author: Profile, distance: Int?): Boolean = distance != null && distance <= author.postVisibility.value
-    fun canView(author: Profile, viewerId: String?, distances: Map<String, Int>): Boolean =
-        author.id == viewerId || permits(author, distances[author.id])
+    fun permits(post: Post, distance: Int?): Boolean = distance != null && distance <= post.postVisibility.value
 }

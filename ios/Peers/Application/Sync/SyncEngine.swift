@@ -1,6 +1,11 @@
 import Combine
 import Foundation
 
+enum SyncError: LocalizedError {
+    case invalidTransfer
+    var errorDescription: String? { "The nearby transfer was invalid or incomplete." }
+}
+
 final class SyncEngine: ObservableObject {
     @Published private(set) var peers: [NearbyPeer] = []
     @Published private(set) var incomingRequest: IncomingNearbyRequest?
@@ -10,14 +15,16 @@ final class SyncEngine: ObservableObject {
     var didEstablishConnection: ((Profile, ProfileConnection, ProfileConnection) -> Void)?
     var isExistingConnection: ((ProfileID) -> Bool)?
     var makeSyncInventory: ((InventoryScope) -> NearbySyncInventory?)?
-    var makeSyncGraph: ((NearbySyncInventory) -> NearbySyncGraph?)?
-    var didReceiveSyncGraph: ((NearbySyncGraph) -> Bool)?
-    var makeSyncBundle: ((ProfileID, NearbySyncInventory) -> NearbySyncBundle?)?
-    var didReceiveSyncBundle: ((NearbySyncBundle) -> Bool)?
+    var dataService: (() -> SyncDataService?)?
+    var applyRecords: (([SyncRecord], Data?) throws -> Void)?
 
     var didStartSync: ((PeerEndpointID, SyncReason) -> Void)?
     var didCompleteSync: ((PeerEndpointID, Bool) -> Void)?
     private static let protocolVersion = 1
+    private static let maxChunks = 16
+    private static let pageSize = 32
+    private static let pageBytes = 240_000
+    private static let window = 96 * 1024
     private let timing: SyncTiming
 
     private var currentProfile: Profile?
@@ -39,7 +46,6 @@ final class SyncEngine: ObservableObject {
 
     private var pendingIncomingHandlers: [PeerEndpointID: (Bool) -> Void] = [:]
     private var sessions: [PeerEndpointID: Session] = [:]
-    private var incomingTransfers: [PeerEndpointID: [UUID: IncomingTransfer]] = [:]
     private var syncTimers: [PeerEndpointID: ScheduledTask] = [:]
     private var debounceTimer: ScheduledTask?
     private var maximumWaitTimer: ScheduledTask?
@@ -81,8 +87,8 @@ final class SyncEngine: ObservableObject {
         syncTimers.values.forEach { $0.invalidate() }
         syncTimers.removeAll()
         cancelDebounce()
+        sessions.values.forEach { $0.deadline?.invalidate() }
         sessions.removeAll()
-        incomingTransfers.removeAll()
     }
 
     func requestConnection(to peer: NearbyPeer) {
@@ -184,7 +190,10 @@ final class SyncEngine: ObservableObject {
             let transferId = UUID()
             let chunkSize = 20_000
             let chunkCount = max(1, Int(ceil(Double(data.count) / Double(chunkSize))))
+            guard chunkCount <= Self.maxChunks, let session = sessions[endpointId] else { throw SyncError.invalidTransfer }
+            if !session.didFinish || session.exchange != nil { progress(endpointId, session) }
             for index in 0..<chunkCount {
+                guard sessions[endpointId] === session else { return }
                 let start = index * chunkSize
                 let end = min(start + chunkSize, data.count)
                 let packet = TransportPacket(
@@ -192,8 +201,8 @@ final class SyncEngine: ObservableObject {
                     data: data.subdata(in: start..<end)
                 )
                 let encodedPacket = try JSONEncoder().encode(packet)
-                transport.send(encodedPacket, to: endpointId) { [weak self] error in
-                    guard let error else { return }
+                transport.send(encodedPacket, to: endpointId) { [weak self, weak session] error in
+                    guard let error, let session, self?.sessions[endpointId] === session else { return }
                     self?.fail(endpointId: endpointId, message: error.localizedDescription)
                 }
             }
@@ -204,7 +213,7 @@ final class SyncEngine: ObservableObject {
 
     private func beginAuthentication(endpointId: PeerEndpointID) {
         guard let profile = currentProfile else { return }
-        var session = sessions[endpointId] ?? Session(expectedProfileId: nil)
+        let session = sessions[endpointId] ?? Session(expectedProfileId: nil)
         session.localChallenge = randomChallenge()
         sessions[endpointId] = session
         updatePeer(endpointId: endpointId, status: .authenticating)
@@ -214,11 +223,17 @@ final class SyncEngine: ObservableObject {
 
     private func receive(_ message: WireMessage, from endpointId: PeerEndpointID) {
         guard let currentProfile, let entityFactory else { return }
-        var session = sessions[endpointId] ?? Session(expectedProfileId: peer(endpointId)?.profileId)
+        guard let session = sessions[endpointId] else { return }
 
+        if session.didFinish {
+            switch message {
+            case .identity, .proof, .connection: return
+            default: break
+            }
+        }
         let inventoryBefore: NearbySyncInventory?
         switch message {
-        case .proof, .connection, .syncGraphResponse, .syncGraphComplete, .syncContent, .syncBundle:
+        case .proof, .connection, .syncRecords, .syncImage(_, _, _, _, _, _, true):
             inventoryBefore = sessions.keys.contains(where: { $0 != endpointId })
                 ? makeSyncInventory?(.local) : nil
         default:
@@ -244,7 +259,6 @@ final class SyncEngine: ObservableObject {
 
             session.remoteProfile = profile
             session.expectedProfileId = profile.id
-            sessions[endpointId] = session
             do {
                 let proof = try entityFactory.nearbyProof(
                     for: challenge,
@@ -272,7 +286,6 @@ final class SyncEngine: ObservableObject {
             do {
                 let connection = try entityFactory.connection(to: profile.id)
                 session.localConnection = connection
-                sessions[endpointId] = session
                 send(.connection(ConnectionWire(connection)), to: endpointId)
                 finishIfReady(endpointId: endpointId)
             } catch {
@@ -291,128 +304,225 @@ final class SyncEngine: ObservableObject {
                 return
             }
             session.remoteConnection = connection
-            sessions[endpointId] = session
             finishIfReady(endpointId: endpointId)
 
-        case let .syncInventory(syncId, inventory):
-            guard session.didFinish else { return }
-            // If both peers start together, keep the lower profile ID's exchange.
-            if session.syncId != nil {
-                guard session.awaiting == .graphResponse,
-                      let remoteId = session.remoteProfile?.id,
-                      currentProfile.id > remoteId else { return }
+        case let .syncStart(id):
+            guard session.didFinish, let remote = session.remoteProfile else { return }
+            if let active = session.exchange {
+                guard active.phase == 0, active.page == 0, active.awaiting == .offer,
+                      currentProfile.id > remote.id else { return }
             }
-            guard let responseGraph = makeSyncGraph?(inventory),
-                  let responseInventory = makeSyncInventory?(.graph) else {
-                fail(endpointId: endpointId, message: "The nearby connection graph could not be prepared.")
-                return
-            }
-            session.syncId = syncId
-            session.awaiting = .graphComplete
-            sessions[endpointId] = session
+            let exchange = Exchange(id)
+            session.exchange = exchange
             updatePeer(endpointId: endpointId, status: .syncing)
-            send(.syncGraphResponse(id: syncId, graph: responseGraph, inventory: responseInventory), to: endpointId)
+            do { try offer(endpointId, exchange, remote.id) }
+            catch { fail(endpointId: endpointId, message: error.localizedDescription) }
 
-        case let .syncGraphResponse(syncId, graph, inventory):
-            guard session.syncId == syncId, session.awaiting == .graphResponse else { return }
-            guard didReceiveSyncGraph?(graph) == true,
-                  let responseGraph = makeSyncGraph?(inventory) else {
-                fail(endpointId: endpointId, message: "The nearby connection graph could not be applied or prepared.")
-                return
+        default:
+            guard let exchange = session.exchange else { return }
+            do { try handleExchange(endpointId, session, exchange, message) }
+            catch { fail(endpointId: endpointId, message: error.localizedDescription) }
+        }
+    }
+
+    private func progress(_ endpoint: PeerEndpointID, _ session: Session) {
+        session.deadline?.invalidate()
+        session.deadline = scheduler.schedule(after: timing.inactivity) { [weak self, weak session] in
+            guard let self, let session, self.sessions[endpoint] === session else { return }
+            if session.exchange != nil { self.didCompleteSync?(endpoint, false) }
+            self.fail(endpointId: endpoint, message: "Nearby transfer timed out.")
+        }
+    }
+
+    private func offer(_ endpoint: PeerEndpointID, _ x: Exchange, _ recipient: ProfileID) throws {
+        if x.cursor == 0 {
+            guard let service = dataService?() else { throw SyncError.invalidTransfer }
+            x.source = try service.records(for: recipient, graph: x.phase < 2)
+        }
+        x.records = []
+        var size = 0
+        while x.cursor < x.source.count && x.records.count < Self.pageSize {
+            let item = WireMessage.syncRecords(id: x.id, page: x.page, records: [x.source[x.cursor]])
+            let bytes = try JSONEncoder().encode(item).count
+            if bytes > Self.pageBytes {
+                x.cursor += 1
+                continue
             }
-            session.awaiting = .contentInventory
-            sessions[endpointId] = session
-            send(.syncGraphComplete(id: syncId, graph: responseGraph), to: endpointId)
+            if size + bytes > Self.pageBytes { break }
+            x.records.append(x.source[x.cursor])
+            size += bytes
+            x.cursor += 1
+        }
+        x.last = x.cursor == x.source.count
+        x.awaiting = .request
+        send(.syncOffer(id: x.id, phase: x.phase, page: x.page, last: x.last, items: x.records.map(\.info)), to: endpoint)
+    }
 
-        case let .syncGraphComplete(syncId, graph):
-            guard session.syncId == syncId, session.awaiting == .graphComplete else { return }
-            guard didReceiveSyncGraph?(graph) == true,
-                  let inventory = makeSyncInventory?(.content) else {
-                fail(endpointId: endpointId, message: "The nearby graph could not be applied or inventory prepared.")
-                return
+    private func handleExchange(_ endpoint: PeerEndpointID, _ session: Session, _ x: Exchange,
+                                _ message: WireMessage) throws {
+        guard let service = dataService?(), let applyRecords else { throw SyncError.invalidTransfer }
+        switch message {
+        case let .syncOffer(id, phase, page, last, items):
+            guard x.awaiting == .offer, id == x.id, page == x.page, phase == x.phase,
+                  items.count <= Self.pageSize, last || !items.isEmpty,
+                  items.allSatisfy({ ($0.kind == "profile" || $0.kind == "connection") == (phase < 2) })
+            else { throw SyncError.invalidTransfer }
+            if x.inventory == nil { x.inventory = makeSyncInventory?(phase < 2 ? .graph : .content) }
+            guard let local = x.inventory else { throw SyncError.invalidTransfer }
+            let indices = items.indices.filter { items[$0].missing(from: local) }
+            x.last = last
+            x.expected = indices.map { items[$0] }
+            x.awaiting = .records
+            send(.syncRequest(id: id, page: page, indices: indices), to: endpoint)
+
+        case let .syncRequest(id, page, indices):
+            guard x.awaiting == .request, id == x.id, page == x.page, indices.count <= x.records.count,
+                  indices.allSatisfy({ x.records.indices.contains($0) }),
+                  zip(indices, indices.dropFirst()).allSatisfy({ $0.0 < $0.1 }) else { throw SyncError.invalidTransfer }
+            x.records = indices.map { x.records[$0] }
+            x.awaiting = .fetchOrAck
+            send(.syncRecords(id: id, page: page, records: x.records), to: endpoint)
+
+        case let .syncRecords(id, page, records):
+            guard x.awaiting == .records, id == x.id, page == x.page,
+                  records.map(\.info) == x.expected else { throw SyncError.invalidTransfer }
+            x.records = records
+            try consume(endpoint, session, x)
+
+        case let .syncFetch(id, page, record, image, offset):
+            guard x.awaiting == .fetchOrAck, id == x.id, page == x.page, x.records.indices.contains(record),
+                  x.records[record].info.hashes.indices.contains(image), offset == x.offset
+            else { throw SyncError.invalidTransfer }
+            if x.outgoing == nil {
+                guard record > x.record || (record == x.record && image >= x.image) else { throw SyncError.invalidTransfer }
+                x.record = record
+                x.image = image
+                x.outgoing = try service.media(x.records[record], index: image) ?? Data()
             }
-            session.awaiting = .inventoryReply
-            sessions[endpointId] = session
-            send(.syncContentInventory(id: syncId, inventory: inventory), to: endpointId)
+            guard record == x.record, image == x.image, let data = x.outgoing,
+                  data.count <= ImagePolicy.maximumBytes else { throw SyncError.invalidTransfer }
+            if data.isEmpty { x.missingMedia = true }
+            let end = min(offset + Self.window, data.count)
+            let response = WireMessage.syncImage(id: id, page: page, record: record, image: image, offset: offset,
+                                                  data: data.subdata(in: offset..<end), last: end == data.count)
+            if end == data.count {
+                x.outgoing = nil
+                x.image += 1
+                x.offset = 0
+            } else { x.offset = end }
+            send(response, to: endpoint)
 
-        case let .syncContentInventory(syncId, inventory):
-            guard session.syncId == syncId else { return }
-            switch session.awaiting {
-            case .contentInventory:
-                guard let responseInventory = makeSyncInventory?(.content) else {
-                    fail(endpointId: endpointId, message: "The content inventory could not be prepared.")
-                    return
-                }
-                session.peerInventory = inventory
-                session.awaiting = .content
-                sessions[endpointId] = session
-                send(.syncContentInventory(id: syncId, inventory: responseInventory), to: endpointId)
-            case .inventoryReply:
-                guard let profileId = session.remoteProfile?.id,
-                      let bundle = makeSyncBundle?(profileId, inventory) else {
-                    fail(endpointId: endpointId, message: "The nearby content could not be prepared.")
-                    return
-                }
-                session.awaiting = .bundle
-                sessions[endpointId] = session
-                send(.syncContent(id: syncId, bundle: bundle), to: endpointId)
-            default:
-                return
-            }
-
-        case let .syncContent(syncId, bundle):
-            guard session.syncId == syncId, session.awaiting == .content,
-                  let inventory = session.peerInventory,
-                  let profileId = session.remoteProfile?.id else { return }
-            session.peerInventory = nil
-            session.awaiting = .completion
-            sessions[endpointId] = session
-            let requestSucceeded = didReceiveSyncBundle?(bundle) == true
-            let responseBundle = makeSyncBundle?(profileId, inventory)
-            send(.syncBundle(id: syncId, bundle: responseBundle, requestSucceeded: requestSucceeded), to: endpointId)
-
-        case let .syncBundle(syncId, bundle, requestSucceeded):
-            guard session.syncId == syncId, session.awaiting == .bundle,
-                  let profileId = session.remoteProfile?.id else { return }
-            let succeeded = requestSucceeded && bundle.map {
-                didReceiveSyncBundle?($0) == true
-            } == true
-            session.syncId = nil
-            session.awaiting = nil
-            sessions[endpointId] = session
-            if succeeded {
-                recordSuccessfulSync(with: profileId)
-                updatePeer(endpointId: endpointId, status: .connected)
+        case let .syncImage(id, page, record, image, offset, data, last):
+            guard x.awaiting == .image, id == x.id, page == x.page, record == x.record, image == x.image,
+                  offset == x.incoming.count, data.count <= Self.window, last || data.count == Self.window,
+                  offset + data.count <= ImagePolicy.maximumBytes else { throw SyncError.invalidTransfer }
+            x.incoming.append(data)
+            guard last else { fetch(endpoint, x); return }
+            let bytes = x.incoming
+            x.incoming = Data()
+            let item = x.records[record]
+            if bytes.isEmpty {
+                x.missingMedia = true
+                // The source lost this file. Allow the reverse phase to repair it.
+                x.record += 1
+                x.image = 0
+            } else if case let .post(post) = item {
+                try service.stage(post, index: image, bytes: bytes)
+                x.image += 1
             } else {
-                updatePeer(
-                    endpointId: endpointId,
-                    status: .failed("The sync data from the nearby device could not be applied.")
-                )
+                guard case let .photo(photo) = item, PostImage(hash: photo.imageHash).matches(bytes)
+                else { throw SyncError.invalidTransfer }
+                try applyRecords([item], bytes)
+                x.record += 1
+                x.image = 0
             }
-            send(.syncCompleted(id: syncId, succeeded: succeeded), to: endpointId)
-            finishSync(endpointId: endpointId, succeeded: succeeded)
+            try consume(endpoint, session, x)
 
-        case let .syncCompleted(syncId, succeeded):
-            guard session.syncId == syncId, session.awaiting == .completion,
-                  let profileId = session.remoteProfile?.id else { return }
-            session.syncId = nil
-            session.awaiting = nil
-            sessions[endpointId] = session
-            if succeeded {
-                recordSuccessfulSync(with: profileId)
-                updatePeer(endpointId: endpointId, status: .connected)
-            } else {
-                updatePeer(
-                    endpointId: endpointId,
-                    status: .failed("The nearby device could not apply the sync.")
-                )
+        case let .syncAck(id, page):
+            guard x.awaiting == .fetchOrAck, id == x.id, page == x.page, x.outgoing == nil
+            else { throw SyncError.invalidTransfer }
+            try advance(endpoint, session, x, sentPage: true)
+
+        default: throw SyncError.invalidTransfer
+        }
+    }
+
+    private func fetch(_ endpoint: PeerEndpointID, _ x: Exchange) {
+        x.awaiting = .image
+        send(.syncFetch(id: x.id, page: x.page, record: x.record, image: x.image, offset: x.incoming.count), to: endpoint)
+    }
+
+    private func consume(_ endpoint: PeerEndpointID, _ session: Session, _ x: Exchange) throws {
+        guard let service = dataService?(), let applyRecords else { throw SyncError.invalidTransfer }
+        while x.record < x.records.count {
+            let record = x.records[x.record]
+            // The graph phase may have rejected an author's profile. Keep wire indices intact.
+            if case let .photo(photo) = record, x.inventory?.profiles[photo.profileId] == nil {
+                x.record += 1
+                continue
             }
-            finishSync(endpointId: endpointId, succeeded: succeeded)
+            if case let .post(post) = record {
+                guard x.inventory?.profiles[post.posterId] != nil,
+                      TextLimit.description.acceptsSigned(post.description) else {
+                    x.record += 1
+                    continue
+                }
+                // Verify the signed hash list before consulting the local image store.
+                guard let currentProfile else { throw SyncError.invalidTransfer }
+                if x.image == 0 { try service.validatePost(post, viewer: currentProfile.id) }
+                while x.image < post.images.count {
+                    guard try service.hasImage(post.images[x.image]) else { break }
+                    x.image += 1
+                }
+            }
+            if x.image < record.info.hashes.count {
+                fetch(endpoint, x)
+                return
+            }
+            let start = x.record
+            x.record += 1
+            while x.record < x.records.count && x.records[x.record].info.hashes.isEmpty { x.record += 1 }
+            try applyRecords(Array(x.records[start..<x.record]), nil)
+            x.image = 0
+        }
+        send(.syncAck(id: x.id, page: x.page), to: endpoint)
+        if sessions[endpoint] === session { try advance(endpoint, session, x, sentPage: false) }
+    }
+
+    private func advance(_ endpoint: PeerEndpointID, _ session: Session, _ x: Exchange, sentPage: Bool) throws {
+        x.page += 1
+        x.record = 0
+        x.image = 0
+        x.records = []
+        x.expected = []
+        if x.last {
+            x.phase += 1
+            x.cursor = 0
+            x.source = []
+            x.inventory = nil
+        }
+        guard let remote = session.remoteProfile else { throw SyncError.invalidTransfer }
+        if x.phase == 4 {
+            session.exchange = nil
+            session.deadline?.invalidate()
+            if x.missingMedia {
+                updatePeer(endpointId: endpoint, status: .failed("Some nearby images were unavailable."))
+            } else {
+                recordSuccessfulSync(with: remote.id)
+                updatePeer(endpointId: endpoint, status: .connected)
+            }
+            finishSync(endpointId: endpoint, succeeded: !x.missingMedia)
+        } else if sentPage != x.last {
+            // The sender keeps its turn between pages and hands it over at the phase boundary.
+            try offer(endpoint, x, remote.id)
+        } else {
+            x.awaiting = .offer
+            progress(endpoint, session)
         }
     }
 
     private func finishIfReady(endpointId: PeerEndpointID) {
-        guard var session = sessions[endpointId],
+        guard let session = sessions[endpointId],
               !session.didFinish,
               let currentProfile,
               let profile = session.remoteProfile,
@@ -420,8 +530,8 @@ final class SyncEngine: ObservableObject {
               let remoteConnection = session.remoteConnection
         else { return }
 
+        session.deadline?.invalidate()
         session.didFinish = true
-        sessions[endpointId] = session
         updatePeer(endpointId: endpointId, status: .connected)
         didEstablishConnection?(profile, localConnection, remoteConnection)
         if currentProfile.id < profile.id {
@@ -430,34 +540,26 @@ final class SyncEngine: ObservableObject {
     }
 
     private func beginSync(endpointId: PeerEndpointID, reason: SyncReason) {
-        guard var session = sessions[endpointId], session.didFinish else { return }
-        guard session.syncId == nil else {
+        guard let session = sessions[endpointId], session.didFinish else { return }
+        guard session.exchange == nil else {
             if reason == .manual || reason == .localDataChanged {
                 session.followUpReason = reason
-                sessions[endpointId] = session
             }
             return
         }
-        guard let inventory = makeSyncInventory?(.graph) else {
-            scheduleNextSync(endpointId: endpointId)
-            return
-        }
         let syncId = UUID()
-        session.syncId = syncId
-        session.awaiting = .graphResponse
-        sessions[endpointId] = session
+        session.exchange = Exchange(syncId)
         updatePeer(endpointId: endpointId, status: .syncing)
         didStartSync?(endpointId, reason)
-        send(.syncInventory(id: syncId, inventory: inventory), to: endpointId)
+        send(.syncStart(id: syncId), to: endpointId)
     }
 
     private func finishSync(endpointId: PeerEndpointID, succeeded: Bool) {
         didCompleteSync?(endpointId, succeeded)
         // Also retry failed exchanges at the fallback interval, avoiding a hot loop.
         scheduleNextSync(endpointId: endpointId)
-        guard var session = sessions[endpointId], let reason = session.followUpReason else { return }
+        guard let session = sessions[endpointId], let reason = session.followUpReason else { return }
         session.followUpReason = nil
-        sessions[endpointId] = session
         beginSync(endpointId: endpointId, reason: reason)
     }
 
@@ -525,7 +627,7 @@ final class SyncEngine: ObservableObject {
     private func fail(endpointId: PeerEndpointID, message: String) {
         updatePeer(endpointId: endpointId, status: .failed(message))
         errorMessage = message
-        sessions.removeValue(forKey: endpointId)
+        sessions.removeValue(forKey: endpointId)?.deadline?.invalidate()
         if !discoveredEndpoints.contains(endpointId) { removePeer(endpointId) }
         else { publishPeers() }
         syncTimers.removeValue(forKey: endpointId)?.invalidate()
@@ -538,6 +640,7 @@ extension SyncEngine: PeerTransportDelegate {
 
     func transportDidFind(_ endpointID: PeerEndpointID, context: Data) {
         guard let announcement = try? JSONDecoder().decode(Announcement.self, from: context),
+              TextLimit.username.acceptsSigned(announcement.username),
               announcement.protocolVersion == Self.protocolVersion,
               announcement.profileId != currentProfile?.id else { return }
         discoveredEndpoints.insert(endpointID)
@@ -577,6 +680,7 @@ extension SyncEngine: PeerTransportDelegate {
                     connectionRequestHandler: @escaping (Bool) -> Void) {
         guard incomingRequest == nil,
               let announcement = try? JSONDecoder().decode(Announcement.self, from: context),
+              TextLimit.username.acceptsSigned(announcement.username),
               announcement.protocolVersion == Self.protocolVersion,
               announcement.profileId != currentProfile?.id
         else {
@@ -613,31 +717,31 @@ extension SyncEngine: PeerTransportDelegate {
     }
 
     func transportDidReceive(_ data: Data, from endpointID: PeerEndpointID) {
-        guard let packet = try? JSONDecoder().decode(TransportPacket.self, from: data),
-              packet.index >= 0, packet.index < packet.count,
-              packet.count > 0, packet.count <= 10_000, packet.data.count <= 20_000 else {
+        guard let session = sessions[endpointID] else { return }
+        guard data.count <= 32_768, let packet = try? JSONDecoder().decode(TransportPacket.self, from: data),
+              (1...Self.maxChunks).contains(packet.count), (1...20_000).contains(packet.data.count) else {
             fail(endpointId: endpointID, message: "A nearby device sent an invalid message.")
             return
         }
-        var transfer = incomingTransfers[endpointID]?[packet.transferId]
-            ?? IncomingTransfer(count: packet.count)
-        guard transfer.count == packet.count else {
+        let transfer = session.transfer ?? IncomingTransfer(packet)
+        guard transfer.id == packet.transferId, transfer.count == packet.count, packet.index == transfer.next else {
             fail(endpointId: endpointID, message: "A nearby transfer was inconsistent.")
             return
         }
-        transfer.chunks[packet.index] = packet.data
-        incomingTransfers[endpointID, default: [:]][packet.transferId] = transfer
-        guard transfer.chunks.count == transfer.count else { return }
-
-        incomingTransfers[endpointID]?[packet.transferId] = nil
-        let complete = (0..<transfer.count).reduce(into: Data()) { result, index in
-            if let chunk = transfer.chunks[index] { result.append(chunk) }
+        transfer.data.append(packet.data)
+        transfer.next += 1
+        if transfer.next < transfer.count {
+            session.transfer = transfer
+            progress(endpointID, session)
+            return
         }
-        guard let message = try? JSONDecoder().decode(WireMessage.self, from: complete) else {
+        session.transfer = nil
+        guard let message = try? JSONDecoder().decode(WireMessage.self, from: transfer.data) else {
             fail(endpointId: endpointID, message: "A nearby device sent an invalid message.")
             return
         }
         receive(message, from: endpointID)
+        if session.didFinish && session.exchange == nil { session.deadline?.invalidate() }
     }
 
     func transportDidChange(to state: PeerConnectionState, for endpointID: PeerEndpointID) {
@@ -650,8 +754,7 @@ extension SyncEngine: PeerTransportDelegate {
         case .disconnected:
             let departedProfileId = peer(endpointID)?.profileId
             clearIncomingRequest(from: endpointID)
-            sessions.removeValue(forKey: endpointID)
-            incomingTransfers.removeValue(forKey: endpointID)
+            sessions.removeValue(forKey: endpointID)?.deadline?.invalidate()
             syncTimers.removeValue(forKey: endpointID)?.invalidate()
             if !discoveredEndpoints.contains(endpointID) {
                 removePeer(endpointID)
@@ -676,21 +779,41 @@ private extension SyncEngine {
         let protocolVersion: Int
     }
 
-    enum Awaiting {
-        case graphResponse, graphComplete, contentInventory, inventoryReply, content, bundle, completion
+    enum Awaiting { case offer, request, records, fetchOrAck, image }
+
+    // Responder graph, initiator graph, responder content, initiator content.
+    final class Exchange {
+        let id: UUID
+        var missingMedia = false
+        var phase = 0
+        var page = 0
+        var awaiting = Awaiting.offer
+        var inventory: NearbySyncInventory?
+        var source: [SyncRecord] = []
+        var cursor = 0
+        var last = false
+        var expected: [RecordInfo] = []
+        var records: [SyncRecord] = []
+        var record = 0
+        var image = 0
+        var outgoing: Data?
+        var offset = 0
+        var incoming = Data()
+        init(_ id: UUID) { self.id = id }
     }
 
-    struct Session {
+    final class Session {
         var expectedProfileId: ProfileID?
+        init(expectedProfileId: ProfileID?) { self.expectedProfileId = expectedProfileId }
         var followUpReason: SyncReason?
         var localChallenge: Data? = nil
         var remoteProfile: Profile? = nil
         var localConnection: ProfileConnection? = nil
         var remoteConnection: ProfileConnection? = nil
         var didFinish = false
-        var syncId: UUID?
-        var awaiting: Awaiting?
-        var peerInventory: NearbySyncInventory?
+        var exchange: Exchange?
+        var deadline: ScheduledTask?
+        var transfer: IncomingTransfer?
     }
 
     struct TransportPacket: Codable {
@@ -700,22 +823,25 @@ private extension SyncEngine {
         let data: Data
     }
 
-    struct IncomingTransfer {
+    final class IncomingTransfer {
+        let id: UUID
         let count: Int
-        var chunks: [Int: Data] = [:]
+        var next = 0
+        var data = Data()
+        init(_ packet: TransportPacket) { id = packet.transferId; count = packet.count }
     }
 
     enum WireMessage: Codable {
         case identity(profile: ProfileWire, challenge: Data)
         case proof(signature: Data)
         case connection(ConnectionWire)
-        case syncInventory(id: UUID, inventory: NearbySyncInventory)
-        case syncGraphResponse(id: UUID, graph: NearbySyncGraph, inventory: NearbySyncInventory)
-        case syncGraphComplete(id: UUID, graph: NearbySyncGraph)
-        case syncContentInventory(id: UUID, inventory: NearbySyncInventory)
-        case syncContent(id: UUID, bundle: NearbySyncBundle)
-        case syncBundle(id: UUID, bundle: NearbySyncBundle?, requestSucceeded: Bool)
-        case syncCompleted(id: UUID, succeeded: Bool)
+        case syncStart(id: UUID)
+        case syncOffer(id: UUID, phase: Int, page: Int, last: Bool, items: [RecordInfo])
+        case syncRequest(id: UUID, page: Int, indices: [Int])
+        case syncRecords(id: UUID, page: Int, records: [SyncRecord])
+        case syncFetch(id: UUID, page: Int, record: Int, image: Int, offset: Int)
+        case syncImage(id: UUID, page: Int, record: Int, image: Int, offset: Int, data: Data, last: Bool)
+        case syncAck(id: UUID, page: Int)
     }
 
     struct ProfileWire: Codable {

@@ -31,3 +31,46 @@ data class SyncInventory(
         fun deletionKey(kind: DeletedEntityKind, id: UUID, author: String) = "${kind.value}:${id.wireId()}:$author"
     }
 }
+
+// Offers contain no bodies or image bytes. Indices always refer to the current page.
+data class RecordInfo(
+    val kind: String, val key: String, val version: Long, val author: String = "",
+    val hashes: List<PostImage> = emptyList(),
+) {
+    fun missingFrom(local: SyncInventory): Boolean = when (kind) {
+        "profile" -> (local.profiles[key] ?: -1) < version
+        "connection" -> (local.connections[key] ?: -1) < version
+        "deletion" -> (local.deletions[key] ?: -1) < version
+        "post" -> "post:$key:$author" !in local.deletions &&
+            (UUID.fromString(key) !in local.posts || hashes.any { it !in local.images })
+        "photo" -> (local.profilePhotos[key] ?: -1) < version
+        "like" -> (local.likes[key] ?: -1) < version
+        "comment" -> UUID.fromString(key) !in local.comments
+        else -> error("Unknown record kind.")
+    }
+}
+
+sealed interface SyncRecord {
+    val info: RecordInfo
+    data class Person(val value: Profile) : SyncRecord {
+        override val info get() = RecordInfo("profile", value.id, value.revision)
+    }
+    data class Edge(val value: ProfileConnection) : SyncRecord {
+        override val info get() = RecordInfo("connection", SyncInventory.connectionKey(value), value.sequence)
+    }
+    data class Removal(val value: DeletionTombstone) : SyncRecord {
+        override val info get() = RecordInfo("deletion", SyncInventory.deletionKey(value), value.sequence)
+    }
+    data class Publication(val value: Post) : SyncRecord {
+        override val info get() = RecordInfo("post", value.id.wireId(), 0, value.posterId, value.images)
+    }
+    data class Photo(val value: ProfilePhoto) : SyncRecord {
+        override val info get() = RecordInfo("photo", value.profileId, value.revision, hashes = listOf(PostImage(value.imageHash)))
+    }
+    data class Reaction(val value: Like) : SyncRecord {
+        override val info get() = RecordInfo("like", SyncInventory.likeKey(value), value.sequence)
+    }
+    data class Reply(val value: Comment) : SyncRecord {
+        override val info get() = RecordInfo("comment", value.id.wireId(), 0)
+    }
+}

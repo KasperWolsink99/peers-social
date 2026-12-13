@@ -14,13 +14,13 @@ sealed interface WireMessage {
     data class Identity(val profile: Profile, val challenge: ByteArray) : WireMessage
     data class Proof(val signature: ByteArray) : WireMessage
     data class Connection(val connection: ProfileConnection) : WireMessage
-    data class Inventory(val id: UUID, val inventory: SyncInventory) : WireMessage
-    data class GraphResponse(val id: UUID, val graph: SyncGraph, val inventory: SyncInventory) : WireMessage
-    data class GraphComplete(val id: UUID, val graph: SyncGraph) : WireMessage
-    data class ContentInventory(val id: UUID, val inventory: SyncInventory) : WireMessage
-    data class Content(val id: UUID, val bundle: SyncBundle) : WireMessage
-    data class Bundle(val id: UUID, val bundle: SyncBundle?, val requestSucceeded: Boolean) : WireMessage
-    data class Completed(val id: UUID, val succeeded: Boolean) : WireMessage
+    data class Start(val id: UUID) : WireMessage
+    data class Offer(val id: UUID, val phase: Int, val page: Int, val last: Boolean, val items: List<RecordInfo>) : WireMessage
+    data class Request(val id: UUID, val page: Int, val indices: List<Int>) : WireMessage
+    data class Records(val id: UUID, val page: Int, val records: List<SyncRecord>) : WireMessage
+    data class Fetch(val id: UUID, val page: Int, val record: Int, val image: Int, val offset: Int) : WireMessage
+    data class Image(val id: UUID, val page: Int, val record: Int, val image: Int, val offset: Int, val data: ByteArray, val last: Boolean) : WireMessage
+    data class Ack(val id: UUID, val page: Int) : WireMessage
 }
 
 enum class SyncDateEncoding { FOUNDATION_REFERENCE_SECONDS, UNIX_MILLISECONDS }
@@ -121,10 +121,12 @@ object SyncCodec {
             it.field("revision").longValue().also { require(it >= 0) }, it.field("formatVersion").intValue(), it.field("signature").bytesValue())
     }
     private fun encodePost(value: Post, mode: SyncDateEncoding): JsonObject = with(value) { obj("id" to uuid(id),
-        "posterId" to text(posterId), "description" to text(description), "images" to array(images) { obj("hash" to bytes(it.hash)) },
+        "posterId" to text(posterId), "description" to text(description),
+        "postVisibility" to number(postVisibility.value), "images" to array(images) { obj("hash" to bytes(it.hash)) },
         "createdAt" to date(createdAt, mode), "formatVersion" to number(formatVersion), "signature" to bytes(signature)) }
     private fun decodePost(value: JsonElement, mode: SyncDateEncoding): Post = value.objectValue().let {
         Post(it.field("id").uuidValue(), it.field("posterId").stringValue(), it.field("description").stringValue(),
+            PostVisibility.fromValue(it.field("postVisibility").intValue()),
             it.list("images") { PostImage(it.objectValue().field("hash").bytesValue()) }, it.field("createdAt").dateValue(mode),
             it.field("formatVersion").intValue(), it.field("signature").bytesValue())
     }
@@ -160,11 +162,6 @@ object SyncCodec {
             it.list("images") { PostImage(it.bytesValue()) }.toSet(),
             it.versionMap("profilePhotos"), it.versionMap("likes"), it.list("comments") { it.uuidValue() }.toSet(), it.versionMap("deletions"))
     }
-    fun encodeGraph(value: SyncGraph): JsonObject = obj("profiles" to array(value.profiles, ::encodeProfile),
-        "connections" to array(value.connections, ::encodeConnection))
-    fun decodeGraph(value: JsonElement): SyncGraph = value.objectValue().let {
-        SyncGraph(it.list("profiles", ::decodeProfile), it.list("connections", ::decodeConnection))
-    }
     fun encodeBundle(value: SyncBundle, mode: SyncDateEncoding = SyncDateEncoding.UNIX_MILLISECONDS): JsonObject = with(value) {
         obj("profiles" to array(profiles, ::encodeProfile), "posts" to array(posts) { encodePost(it, mode) },
             "images" to array(images) { obj("hash" to bytes(it.hash), "data" to bytes(it.data)) },
@@ -179,21 +176,66 @@ object SyncCodec {
             it.list("likes", ::decodeLike), it.list("comments") { decodeComment(it, mode) }, it.list("deletions") { decodeDeletion(it, mode) })
     }
 
-    fun encodeMessage(value: WireMessage): ByteArray {
+    private fun encodeInfo(info: RecordInfo) = with(info) {
+        obj("kind" to text(kind), "key" to text(key), "version" to number(version),
+            "author" to text(author), "hashes" to array(hashes) { bytes(it.hash) })
+    }
+    private fun decodeInfo(value: JsonElement) = value.objectValue().let {
+        RecordInfo(it.field("kind").stringValue(), it.field("key").stringValue(), it.field("version").longValue(),
+            it.field("author").stringValue(), it.list("hashes") { hash -> PostImage(hash.bytesValue()) })
+    }
+    private fun encodeRecord(record: SyncRecord): JsonObject {
         val mode = SyncDateEncoding.FOUNDATION_REFERENCE_SECONDS
+        val body = when (record) {
+            is SyncRecord.Person -> encodeProfile(record.value)
+            is SyncRecord.Edge -> encodeConnection(record.value)
+            is SyncRecord.Removal -> encodeDeletion(record.value, mode)
+            is SyncRecord.Publication -> encodePost(record.value, mode)
+            is SyncRecord.Photo -> encodePhoto(record.value)
+            is SyncRecord.Reaction -> encodeLike(record.value)
+            is SyncRecord.Reply -> encodeComment(record.value, mode)
+        }
+        return obj(record.info.kind to obj("_0" to body))
+    }
+    private fun decodeRecord(value: JsonElement): SyncRecord {
+        val entry = value.objectValue().entrySet().single()
+        val body = entry.value.objectValue().field("_0")
+        val mode = SyncDateEncoding.FOUNDATION_REFERENCE_SECONDS
+        return when (entry.key) {
+            "profile" -> SyncRecord.Person(decodeProfile(body))
+            "connection" -> SyncRecord.Edge(decodeConnection(body))
+            "deletion" -> SyncRecord.Removal(decodeDeletion(body, mode))
+            "post" -> SyncRecord.Publication(decodePost(body, mode))
+            "photo" -> SyncRecord.Photo(decodePhoto(body))
+            "like" -> SyncRecord.Reaction(decodeLike(body))
+            "comment" -> SyncRecord.Reply(decodeComment(body, mode))
+            else -> error("Unknown sync record.")
+        }
+    }
+
+    fun encodeMessage(value: WireMessage): ByteArray {
         val (name, fields) = when (value) {
             is WireMessage.Identity -> "identity" to obj("profile" to encodeProfile(value.profile), "challenge" to bytes(value.challenge))
             is WireMessage.Proof -> "proof" to obj("signature" to bytes(value.signature))
             is WireMessage.Connection -> "connection" to obj("_0" to encodeConnection(value.connection))
-            is WireMessage.Inventory -> "syncInventory" to obj("id" to uuid(value.id), "inventory" to encodeInventory(value.inventory))
-            is WireMessage.GraphResponse -> "syncGraphResponse" to obj("id" to uuid(value.id), "graph" to encodeGraph(value.graph), "inventory" to encodeInventory(value.inventory))
-            is WireMessage.GraphComplete -> "syncGraphComplete" to obj("id" to uuid(value.id), "graph" to encodeGraph(value.graph))
-            is WireMessage.ContentInventory -> "syncContentInventory" to obj("id" to uuid(value.id), "inventory" to encodeInventory(value.inventory))
-            is WireMessage.Content -> "syncContent" to obj("id" to uuid(value.id), "bundle" to encodeBundle(value.bundle, mode))
-            is WireMessage.Bundle -> "syncBundle" to obj("id" to uuid(value.id), "requestSucceeded" to bool(value.requestSucceeded)).apply {
-                value.bundle?.let { add("bundle", encodeBundle(it, mode)) }
-            }
-            is WireMessage.Completed -> "syncCompleted" to obj("id" to uuid(value.id), "succeeded" to bool(value.succeeded))
+            is WireMessage.Start -> "syncStart" to obj(
+                "id" to uuid(value.id))
+            is WireMessage.Offer -> "syncOffer" to obj(
+                "id" to uuid(value.id), "phase" to number(value.phase), "page" to number(value.page),
+                "last" to bool(value.last), "items" to array(value.items, ::encodeInfo))
+            is WireMessage.Request -> "syncRequest" to obj(
+                "id" to uuid(value.id), "page" to number(value.page), "indices" to array(value.indices, ::number))
+            is WireMessage.Records -> "syncRecords" to obj(
+                "id" to uuid(value.id), "page" to number(value.page), "records" to array(value.records, ::encodeRecord))
+            is WireMessage.Fetch -> "syncFetch" to obj(
+                "id" to uuid(value.id), "page" to number(value.page), "record" to number(value.record),
+                "image" to number(value.image), "offset" to number(value.offset))
+            is WireMessage.Image -> "syncImage" to obj(
+                "id" to uuid(value.id), "page" to number(value.page), "record" to number(value.record),
+                "image" to number(value.image), "offset" to number(value.offset), "data" to bytes(value.data),
+                "last" to bool(value.last))
+            is WireMessage.Ack -> "syncAck" to obj(
+                "id" to uuid(value.id), "page" to number(value.page))
         }
         return encode(obj(name to fields))
     }
@@ -202,19 +244,28 @@ object SyncCodec {
         require(root.size() == 1)
         val entry = root.entrySet().single()
         val fields = entry.value.objectValue()
-        val mode = SyncDateEncoding.FOUNDATION_REFERENCE_SECONDS
-        fun id() = fields.field("id").uuidValue()
         return when (entry.key) {
             "identity" -> WireMessage.Identity(decodeProfile(fields.field("profile")), fields.field("challenge").bytesValue())
             "proof" -> WireMessage.Proof(fields.field("signature").bytesValue())
             "connection" -> WireMessage.Connection(decodeConnection(fields.field("_0")))
-            "syncInventory" -> WireMessage.Inventory(id(), decodeInventory(fields.field("inventory")))
-            "syncGraphResponse" -> WireMessage.GraphResponse(id(), decodeGraph(fields.field("graph")), decodeInventory(fields.field("inventory")))
-            "syncGraphComplete" -> WireMessage.GraphComplete(id(), decodeGraph(fields.field("graph")))
-            "syncContentInventory" -> WireMessage.ContentInventory(id(), decodeInventory(fields.field("inventory")))
-            "syncContent" -> WireMessage.Content(id(), decodeBundle(fields.field("bundle"), mode))
-            "syncBundle" -> WireMessage.Bundle(id(), fields.get("bundle")?.takeUnless { it.isJsonNull }?.let { decodeBundle(it, mode) }, fields.field("requestSucceeded").booleanValue())
-            "syncCompleted" -> WireMessage.Completed(id(), fields.field("succeeded").booleanValue())
+            "syncStart" -> WireMessage.Start(
+                fields.field("id").uuidValue())
+            "syncOffer" -> WireMessage.Offer(
+                fields.field("id").uuidValue(), fields.field("phase").intValue(),
+                fields.field("page").intValue(), fields.field("last").booleanValue(), fields.list("items", ::decodeInfo))
+            "syncRequest" -> WireMessage.Request(
+                fields.field("id").uuidValue(), fields.field("page").intValue(), fields.list("indices", { it.intValue() }))
+            "syncRecords" -> WireMessage.Records(
+                fields.field("id").uuidValue(), fields.field("page").intValue(), fields.list("records", ::decodeRecord))
+            "syncFetch" -> WireMessage.Fetch(
+                fields.field("id").uuidValue(), fields.field("page").intValue(), fields.field("record").intValue(),
+                fields.field("image").intValue(), fields.field("offset").intValue())
+            "syncImage" -> WireMessage.Image(
+                fields.field("id").uuidValue(), fields.field("page").intValue(), fields.field("record").intValue(),
+                fields.field("image").intValue(), fields.field("offset").intValue(),
+                fields.field("data").bytesValue(), fields.field("last").booleanValue())
+            "syncAck" -> WireMessage.Ack(
+                fields.field("id").uuidValue(), fields.field("page").intValue())
             else -> error("Unknown sync message.")
         }
     }

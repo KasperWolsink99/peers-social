@@ -93,6 +93,7 @@ struct CommentsView: View {
             TextField("Add a comment…", text: $commentBody, axis: .vertical)
                 .lineLimit(1...4)
                 .textFieldStyle(.roundedBorder)
+                .textCounter(commentBody, .comment)
 
             Button {
                 if appState.addComment(
@@ -108,7 +109,7 @@ struct CommentsView: View {
                     .font(.title)
                     .foregroundStyle(PeersTheme.accent)
             }
-            .disabled(commentBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(!TextLimit.comment.accepts(commentBody))
             .accessibilityLabel("Send comment")
         }
         .padding()

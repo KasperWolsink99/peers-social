@@ -33,7 +33,7 @@ final class SignedEntityFactory {
                        signature: signature)
     }
 
-    func post(description: String, imageData: [Data], id: UUID = UUID(),
+    func post(description: String, imageData: [Data], postVisibility: PostVisibility, id: UUID = UUID(),
               createdAt: Date = Date()) throws -> Post {
         guard (1...Post.maximumImages).contains(imageData.count) else {
             throw PostValidationError.invalidImageCount
@@ -43,10 +43,10 @@ final class SignedEntityFactory {
         let images = imageData.map { PostImage(hash: Data(SHA256.hash(data: $0))) }
         let signature = try identity.sign(SignedEntityPayload.post(
             id: id, posterId: identity.profileId, description: description,
-            images: images, createdAt: createdAt, formatVersion: version
+            postVisibility: postVisibility, images: images, createdAt: createdAt, formatVersion: version
         ))
         return Post(id: id, posterId: identity.profileId, description: description,
-                    images: images, createdAt: createdAt, formatVersion: version,
+                    postVisibility: postVisibility, images: images, createdAt: createdAt, formatVersion: version,
                     signature: signature)
     }
 

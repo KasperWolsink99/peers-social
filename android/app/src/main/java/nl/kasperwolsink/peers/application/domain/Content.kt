@@ -12,10 +12,11 @@ class PostImage(val hash: ByteArray) {
 }
 
 const val MAX_POST_IMAGES = 5
-private const val POST_FORMAT_VERSION = 3
+private const val POST_FORMAT_VERSION = 4
 
 data class Post(
-    val id: UUID, val posterId: String, val description: String, val images: List<PostImage>,
+    val id: UUID, val posterId: String, val description: String,
+    val postVisibility: PostVisibility, val images: List<PostImage>,
     val createdAt: Long, val formatVersion: Int = POST_FORMAT_VERSION,
     val signature: ByteArray,
 )
@@ -40,7 +41,8 @@ data class DeletionTombstone(
 
 private fun Post.payload(): ByteArray {
     val encoder = CanonicalEncoder("peers:post:v$formatVersion")
-        .uuid(id).string(posterId).string(description).integer(images.size.toLong())
+        .uuid(id).string(posterId).string(description)
+        .integer(postVisibility.value.toLong()).integer(images.size.toLong())
     images.forEach { encoder.bytes(it.hash) }
     return encoder.timestamp(createdAt).finish()
 }
@@ -52,9 +54,9 @@ private fun DeletionTombstone.payload() = CanonicalEncoder("peers:deletion:v$for
     .string(entityKind.value).uuid(entityId).string(authorId).integer(sequence)
     .timestamp(deletedAt).finish()
 
-fun SigningIdentity.post(description: String, images: List<ByteArray>, createdAt: Long): Post {
+fun SigningIdentity.post(description: String, images: List<ByteArray>, postVisibility: PostVisibility, createdAt: Long): Post {
     require(images.size in 1..MAX_POST_IMAGES) { "Choose between one and five pictures." }
-    val unsigned = Post(UUID.randomUUID(), profileId, description,
+    val unsigned = Post(UUID.randomUUID(), profileId, description, postVisibility,
         images.map { PostImage(sha256(it)) }, createdAt, signature = byteArrayOf())
     return unsigned.copy(signature = sign(unsigned.payload()))
 }
@@ -91,12 +93,12 @@ internal fun verifyEntity(author: Profile, signature: ByteArray, payload: () -> 
 } catch (_: Exception) { false }
 
 fun verifyPost(post: Post, author: Profile, images: Map<PostImage, ByteArray>? = null): Boolean =
-    post.images.size in 1..MAX_POST_IMAGES &&
+    TextLimit.DESCRIPTION.acceptsSigned(post.description) && post.images.size in 1..MAX_POST_IMAGES &&
         post.images.all { it.hash.size == 32 } && post.formatVersion == POST_FORMAT_VERSION && post.posterId == author.id &&
         (images == null || post.images.all { image -> images[image]?.let(image::matches) == true }) &&
         verifyEntity(author, post.signature) { post.payload() }
 fun verifyComment(comment: Comment, author: Profile): Boolean =
-    comment.formatVersion == 2 && comment.authorId == author.id &&
+    TextLimit.COMMENT.acceptsSigned(comment.body) && comment.formatVersion == 2 && comment.authorId == author.id &&
         verifyEntity(author, comment.signature) { comment.payload() }
 fun verifyLike(like: Like, author: Profile): Boolean =
     like.formatVersion == 2 && like.profileId == author.id &&

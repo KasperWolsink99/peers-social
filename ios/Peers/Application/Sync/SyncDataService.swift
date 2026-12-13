@@ -59,17 +59,92 @@ final class SyncDataService {
         return inventory
     }
 
-    func makeGraph(missingFrom inventory: NearbySyncInventory) throws -> NearbySyncGraph {
-        return NearbySyncGraph(
-            profiles: try profileRepository.loadProfiles().filter { profile in
-                SignedEntityVerifier.verify(profile) &&
-                (inventory.profiles[profile.id].map { $0 < profile.revision } ?? true)
-            },
-            connections: try connectionRepository.loadConnections().filter { connection in
-                inventory.connections[NearbySyncInventory.connectionKey(connection)]
-                    .map { $0 < connection.sequence } ?? true
+    func records(for recipient: ProfileID, graph: Bool) throws -> [SyncRecord] {
+        let profiles = try profileRepository.loadProfiles()
+        let connections = try connectionRepository.loadConnections()
+        if graph {
+            return profiles.filter { SignedEntityVerifier.verify($0) }.map(SyncRecord.profile)
+                + connections.map(SyncRecord.connection)
+        }
+        let authors = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        let distances = ConnectionGraph.distances(from: recipient, profiles: authors, connections: connections)
+        var records = try interactionRepository.loadDeletions().map(SyncRecord.deletion)
+        var ids = Set<UUID>()
+        for post in try postRepository.loadPosts() {
+            guard let author = authors[post.posterId],
+                  ContentVisibility.permits(post: post, distance: distances[author.id]),
+                  SignedEntityVerifier.verify(post, author: author) else { continue }
+            ids.insert(post.id)
+            records.append(.post(post))
+        }
+        for photo in try profilePhotoRepository.loadPhotos() where distances[photo.profileId] != nil {
+            records.append(.photo(photo))
+        }
+        for like in try interactionRepository.loadLikes() where ids.contains(like.postId) { records.append(.like(like)) }
+        for comment in try interactionRepository.loadComments() where ids.contains(comment.postId) && TextLimit.comment.acceptsSigned(comment.body) {
+            records.append(.comment(comment))
+        }
+        return records
+    }
+
+    // Only resolve media through a previously selected, eligible record.
+    func media(_ record: SyncRecord, index: Int) throws -> Data? {
+        switch record {
+        case let .post(post): return try postRepository.loadImage(post.images[index])
+        case let .photo(photo):
+            guard let data = try profilePhotoRepository.loadImage(profileId: photo.profileId),
+                  PostImage(hash: photo.imageHash).matches(data) else { return nil }
+            return data
+        default: throw SyncError.invalidTransfer
+        }
+    }
+
+    func hasImage(_ image: PostImage) throws -> Bool {
+        guard image.hash.count == 32 else { throw SyncError.invalidTransfer }
+        return try postRepository.loadImage(image) != nil || postRepository.stagedImage(image) != nil
+    }
+
+    func validatePost(_ post: Post, viewer: ProfileID) throws {
+        let authors = Dictionary(uniqueKeysWithValues: try profileRepository.loadProfiles().map { ($0.id, $0) })
+        let distances = ConnectionGraph.distances(from: viewer, profiles: authors,
+                                                   connections: try connectionRepository.loadConnections())
+        guard let author = authors[post.posterId], SignedEntityVerifier.verify(post, author: author),
+              ContentVisibility.permits(post: post, distance: distances[author.id])
+        else { throw SyncError.invalidTransfer }
+    }
+
+    func stage(_ post: Post, index: Int, bytes: Data) throws {
+        guard ImagePolicy.accepts(bytes, frame: .post) else { throw SyncError.invalidTransfer }
+        try postRepository.stageImage(bytes, for: post.images[index])
+    }
+
+    func applyRecords(_ records: [SyncRecord], photoData: Data?, profiles: [ProfileID: Profile],
+                      current: Profile) throws {
+        var people: [Profile] = [], edges: [ProfileConnection] = [], posts: [Post] = []
+        var photos: [NearbySyncProfilePhoto] = [], likes: [Like] = [], comments: [Comment] = []
+        var deletions: [DeletionTombstone] = []
+        for record in records {
+            switch record {
+            case let .profile(p): people.append(p)
+            case let .connection(c): edges.append(c)
+            case let .deletion(d): deletions.append(d)
+            case let .post(p): posts.append(p)
+            case let .photo(p):
+                guard let photoData, let author = profiles[p.profileId],
+                      SignedEntityVerifier.verify(p, author: author, imageData: photoData),
+                      ImagePolicy.accepts(photoData, frame: .profile) else { throw SyncError.invalidTransfer }
+                photos.append(NearbySyncProfilePhoto(photo: p, data: photoData))
+            case let .like(l): likes.append(l)
+            case let .comment(c): comments.append(c)
             }
-        )
+        }
+        if !people.isEmpty || !edges.isEmpty {
+            try applyGraph(NearbySyncGraph(profiles: people, connections: edges), profiles: profiles)
+            return
+        }
+        let bundle = NearbySyncBundle(profiles: [], posts: posts, images: [], profilePhotos: photos,
+                                      likes: likes, comments: comments, deletions: deletions)
+        try applyBundle(bundle, profiles: profiles, currentProfile: current, useStaging: true)
     }
 
     func applyGraph(_ graph: NearbySyncGraph, profiles: [ProfileID: Profile]) throws {
@@ -112,7 +187,7 @@ final class SyncDataService {
             else { return false }
             guard let author = profileMap[post.posterId], let distance = distances[post.posterId]
             else { return false }
-            return ContentVisibility.permits(author: author, distance: distance)
+            return ContentVisibility.permits(post: post, distance: distance) && SignedEntityVerifier.verify(post, author: author)
         }
         let postIds = Set(eligiblePosts.map(\.id))
         let likes = try interactionRepository.loadLikes().filter { like in
@@ -120,13 +195,13 @@ final class SyncDataService {
             (inventory.likes[NearbySyncInventory.likeKey(like)].map { $0 < like.sequence } ?? true)
         }
         let comments = try interactionRepository.loadComments().filter {
-            postIds.contains($0.postId) && !inventory.comments.contains($0.id)
+            postIds.contains($0.postId) && !inventory.comments.contains($0.id) && TextLimit.comment.acceptsSigned($0.body)
         }
         let profileIds = Set(eligiblePosts.map(\.posterId) + likes.map(\.profileId) +
                              comments.map(\.authorId) + deletions.map(\.authorId))
         let bundledProfileIds = profileIds.union(distances.keys)
         var images: [NearbySyncImage] = []
-        for post in eligiblePosts where SignedEntityVerifier.verify(post, author: profileMap[post.posterId]!) {
+        for post in eligiblePosts {
             for image in post.images where !inventory.images.contains(image.hash) {
                 if let data = try postRepository.loadImage(image) {
                     images.append(NearbySyncImage(hash: image.hash, data: data))
@@ -145,7 +220,7 @@ final class SyncDataService {
         }
         return NearbySyncBundle(
             profiles: allProfiles.filter { profile in
-                bundledProfileIds.contains(profile.id) &&
+                bundledProfileIds.contains(profile.id) && SignedEntityVerifier.verify(profile) &&
                 (inventory.profiles[profile.id].map { $0 < profile.revision } ?? true)
             },
             posts: eligiblePosts.filter {
@@ -157,7 +232,7 @@ final class SyncDataService {
     }
 
     func applyBundle(_ bundle: NearbySyncBundle, profiles: [ProfileID: Profile],
-                     currentProfile: Profile) throws {
+                     currentProfile: Profile, useStaging: Bool = false) throws {
         var profileMap = profiles
         for profile in bundle.profiles where SignedEntityVerifier.verify(profile) {
             if profileMap[profile.id].map({ $0.revision < profile.revision }) ?? true {
@@ -207,28 +282,37 @@ final class SyncDataService {
             result[image.hash] = image.data
         }
         let storedPosts = try postRepository.loadPosts()
-        var savedPostIds = Set(storedPosts.map(\.id))
+        var savedSignatures = Dictionary(uniqueKeysWithValues: storedPosts.map { ($0.id, $0.signature) })
+        let interactionIds = Set(bundle.likes.map(\.postId) + bundle.comments.map(\.postId))
         var acceptedPostIds = Set(storedPosts.filter { post in
-            guard let author = profileMap[post.posterId] else { return false }
-            return ContentVisibility.permits(author: author, distance: distances[post.posterId])
+            guard interactionIds.contains(post.id), let author = profileMap[post.posterId] else { return false }
+            return ContentVisibility.permits(post: post, distance: distances[post.posterId]) &&
+                SignedEntityVerifier.verify(post, author: author)
         }.map(\.id))
         for post in bundle.posts {
+            // A repeated record may repair missing media, but cannot redefine a saved post.
+            if let signature = savedSignatures[post.id], signature != post.signature { continue }
             guard savedDeletions["post:\(post.id.uuidString):\(post.posterId)"] == nil,
                   let author = profileMap[post.posterId],
                   let distance = distances[post.posterId],
-                  ContentVisibility.permits(author: author, distance: distance),
+                  ContentVisibility.permits(post: post, distance: distance),
                   SignedEntityVerifier.verify(post, author: author)
             else { continue }
-            var data: [Data: Data] = [:]
+            // Validate one file at a time, keeping incomplete galleries out of the feed.
+            guard try post.images.allSatisfy({ image in
+                guard let bytes = try imageMap[image.hash] ?? postRepository.loadImage(image)
+                    ?? (useStaging ? postRepository.stagedImage(image) : nil) else { return false }
+                return image.matches(bytes) && ImagePolicy.accepts(bytes, frame: .post)
+            }) else { continue }
             for image in post.images {
-                data[image.hash] = try imageMap[image.hash] ?? postRepository.loadImage(image)
+                if let bytes = try imageMap[image.hash] ?? (useStaging ? postRepository.stagedImage(image) : nil) {
+                    try postRepository.saveImage(bytes, for: image)
+                }
             }
-            guard SignedEntityVerifier.verify(post, author: author, imageData: data),
-                  data.values.allSatisfy({ ImagePolicy.accepts($0, frame: .post) }) else { continue }
-            for image in post.images where imageMap[image.hash] != nil {
-                try postRepository.saveImage(data[image.hash]!, for: image)
+            if savedSignatures[post.id] == nil {
+                try postRepository.save(post)
+                savedSignatures[post.id] = post.signature
             }
-            if savedPostIds.insert(post.id).inserted { try postRepository.save(post) }
             acceptedPostIds.insert(post.id)
         }
         var savedLikes = Dictionary(

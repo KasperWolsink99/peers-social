@@ -33,6 +33,8 @@ interface PostRepository {
     fun save(post: Post)
     fun saveImage(image: PostImage, data: ByteArray)
     fun loadImage(image: PostImage): ByteArray?
+    fun stageImage(image: PostImage, data: ByteArray)
+    fun stagedImage(image: PostImage): ByteArray?
     fun removeUnusedImages()
 }
 

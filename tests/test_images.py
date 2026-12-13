@@ -114,3 +114,30 @@ def test_profile_photo_upload_is_resized_and_signed_after_encoding(app):
     for point in [(10, 256), (501, 256)]:
         assert image.getpixel(point) == pytest.approx((0, 0, 255), abs=5)
     assert base64.b64decode(photo['photo']['imageHash']) == hashlib.sha256(encoded).digest()
+
+
+def test_large_image_advances_only_on_receiver_requests(peer_apps):
+    from test_peer_sync import sync_messages
+
+    alice, bob, relay = prepare(peer_apps)
+    source = Image.frombytes("RGB", (480, 600), Random(245).randbytes(480 * 600 * 3))
+    post = alice.create_post("Multiple windows", png(source))
+    encoded = base64.b64decode(post["images"][0]["imageBase64"])
+    assert len(encoded) > 96 * 1024
+    relay.capture_payloads("alice", "bob")
+    discover(alice, bob, relay)
+    connect(alice, bob)
+    wait_post(bob, post)
+    messages = list(sync_messages(relay.collected_payloads("alice", "bob")))
+    windows = [(sender, name, fields) for sender, name, fields in messages if name in ("syncFetch", "syncImage")]
+    received = bytearray()
+    assert len(windows) >= 4 and len(windows) % 2 == 0
+    for request, response in zip(windows[::2], windows[1::2]):
+        assert request[:2] == ("bob", "syncFetch")
+        assert response[:2] == ("alice", "syncImage")
+        assert request[2]["offset"] == response[2]["offset"] == len(received)
+        chunk = base64.b64decode(response[2]["data"])
+        assert 0 < len(chunk) <= 96 * 1024
+        received.extend(chunk)
+        assert response[2]["last"] == (len(received) == len(encoded))
+    assert received == encoded

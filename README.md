@@ -33,9 +33,15 @@ Local actions and incoming sync data use the same repositories.
 
 Each app calculates reachability up to two hops. If Alice is connected to Bob
 and Bob is connected to Charlie, Alice and Charlie are friends of friends.
-They can see each other's profile photos. Alice's posts reach Charlie only if
-she selects **Friends of friends**. With **Friends only**, Bob can see her posts
-and Charlie cannot.
+They can see each other's profile photos. Alice's profile setting determines
+the audience for new posts. Each post automatically records and signs the
+setting in effect when she creates it. Changing the default leaves older posts
+and their signatures intact.
+
+Bob can see Alice's **Friends only** and **Friends of friends** posts. Charlie
+can see only her **Friends of friends** posts. Each device checks the current
+graph against each post's signed limit for the feed, forwarding, images,
+comments and likes. A change in connections can change who qualifies.
 
 The two-hop limit applies to reachability, introductions and profile photos.
 Peers can still exchange signed graph records beyond that range to establish
@@ -164,24 +170,24 @@ production storage. Other devices retain their data and may sync it back later.
 
 Nearby peers must use the same service ID. If you replace `com.example.peers`, update both apps and regenerate the Bonjour service type by taking the first 12 hexadecimal characters of the SHA-256 hash, uppercasing them, and formatting the result as `_<HASH>._tcp`. Then update `NSBonjourServices` in `ios/Peers/Info.plist`.
 
+## Text limits
+
+Usernames allow 30 Unicode scalar values, display names 50, bios 150, post descriptions 1,000 and comments 500. Both apps trim leading and trailing Unicode whitespace before counting and signing. A single 🌍 counts as one scalar. Combining marks and emoji joined by a zero-width joiner count as separate scalars. Usernames, names and comments must contain non-whitespace text. Bios and descriptions may be empty.
+
+Peers verify incoming signed fields exactly as received. They skip oversized records without trimming or shortening them. Sync pages also have a 240,000-byte budget based on the sum of individually encoded record messages. A record too large for a page on its own is skipped so other records can still sync.
+
 ## Sync exchange
 
-After authentication, both peers synchronize the social graph before advertising content.
+After authentication, the initiator sends `syncStart` with a fresh exchange ID. The responder offers graph changes first, then the initiator offers graph changes. Both peers apply profiles before connections. The same two turns follow for content, using the updated graph.
 
-1. The initiator sends profile revisions and connection sequences in `syncInventory`.
-2. The responder returns its graph inventory and missing or newer profiles and connections in `syncGraphResponse`.
-3. The initiator merges those changes and sends the remaining graph updates in `syncGraphComplete`.
-4. The responder merges the graph and sends its full content metadata in `syncContentInventory`.
-5. The initiator replies with its own metadata in `syncContentInventory`. Both peers now know what the other holds.
-6. The responder sends the permitted content the initiator lacks in `syncContent`.
-7. The initiator applies the content and returns the permitted content the responder lacks in `syncBundle`.
-8. The responder applies the response and sends `syncCompleted` with the result.
+1. `syncOffer` advertises up to 32 records with their keys, versions and any image hashes. Each page has a phase, a page number and a flag indicating the end of the turn.
+2. `syncRequest` selects missing or newer records by index. The sender returns only those signed records in `syncRecords`. Neither message carries image bytes.
+3. `syncFetch` requests a window of one image by selected record, image index and byte offset. Each `syncImage` returns up to 96 KiB. The sender waits for the next request before sending more.
+4. The receiver verifies and saves complete images, publishes posts once their galleries are complete, and applies interactions after posts. It sends `syncAck` after processing the page. The final page acknowledgement ends the exchange.
 
-Authenticated peers share profiles, connections and content metadata regardless of hop distance. Inventories can reveal post and comment IDs, image hashes, profile photo revisions, like records and deletion history even when the recipient cannot view the post. Content inventories include profile revisions to avoid sending profiles twice.
+Content offers include only posts, comments and likes eligible for the recipient. Profile photos follow two-hop reachability. Signed deletions propagate independently of current visibility so devices can remove stale copies after access changes. Graph profiles and connections are shared with authenticated peers.
 
-The sender checks the recipient's distance from each author before sending posts, images, comments or likes. Profile photos follow the two-hop reachability rule. Missing or corrupt images are omitted from inventories so peers can repair them. Signed deletions propagate independently of current visibility so devices can remove stale copies after access changes.
-
-Graph records already sent in an exchange are excluded from its content bundle. Inventories are rebuilt for each exchange, so reconnects and interrupted transfers do not rely on a timestamp as proof of delivery. An unchanged sync transfers inventory metadata and empty changes without post or image payloads.
+A message fits in at most 16 packets of 20,000 payload bytes each. Each endpoint assembles one message at a time. An exchange that stops progressing for 30 seconds disconnects. On reconnection, peers compare current records and verified files again. A bounded disk cache retains up to 32 completed images from unfinished galleries. An interrupted individual image restarts from its beginning. Debug HTTP bundle import and export remain separate from the peer protocol.
 
 The lower profile ID schedules periodic syncs. Either user can request a sync. If both initiate together, the lower profile ID's exchange wins. Each exchange has its own sync ID.
 

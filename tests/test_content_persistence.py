@@ -2,11 +2,13 @@
 
 
 def test_content_and_deletions_survive_process_restart(restart_app, app, photo_bytes, gallery):
-    profile = app.create_profile()
+    app.create_profile(postVisibility=2)
     deleted_post = app.create_post("Delete this post", [photo_bytes] * 5)
     app.add_comment(deleted_post["id"], "Remove with post")
     app.toggle_like(deleted_post["id"])
     survivor = app.create_post("Keep this post", gallery)
+    assert survivor["postVisibility"] == 2
+    profile = app.update_post_visibility(1)
     deleted_comment = app.add_comment(survivor["id"], "Delete this comment")
     app.add_comment(survivor["id"], "Keep this comment")
     app.toggle_like(survivor["id"])

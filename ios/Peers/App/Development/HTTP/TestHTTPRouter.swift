@@ -83,6 +83,10 @@ final class TestHTTPRouter {
                 }
                 let input: CreateProfile = try decode(request)
                 application.clearPostError()
+                guard TextLimit.username.accepts(input.username), TextLimit.name.accepts(input.name),
+                      TextLimit.bio.accepts(input.bio ?? "") else {
+                    throw failure(400, "invalid_profile", "Provide a username and name within the profile text limits.")
+                }
                 application.saveProfile(username: input.username, name: input.name,
                                         bio: input.bio ?? "", imageData: input.imageBase64,
                                         postVisibility: input.postVisibility ?? .friends)
@@ -98,6 +102,9 @@ final class TestHTTPRouter {
                     throw failure(400, "invalid_json", "Choose between one and five pictures.")
                 }
                 application.clearPostError()
+                guard TextLimit.description.accepts(input.description) else {
+                    throw failure(400, "invalid_description", "Description is too long.")
+                }
                 guard application.savePost(description: input.description, imageData: input.imagesBase64,
                                            posterId: profile.id),
                       let post = application.posts.first else {
@@ -128,7 +135,7 @@ final class TestHTTPRouter {
                 guard application.addComment(to: input.postId, body: input.body, authorId: profile.id),
                       let comment = application.commentsByPost[input.postId]?.last else {
                     try checkOperationError()
-                    throw failure(400, "invalid_comment", "Comment must not be empty.")
+                    throw failure(400, "invalid_comment", "Enter 1 to \(TextLimit.comment.rawValue) characters.")
                 }
                 return try .json(["comment": comment], status: 201)
             case ("POST", "/comments/delete"):
@@ -318,6 +325,7 @@ private struct PostDTO: Encodable {
     let id: UUID
     let posterId: String
     let description: String
+    let postVisibility: PostVisibility
     struct ImageDTO: Encodable {
         let hash: Data
         let imageBase64: Data?
@@ -329,6 +337,7 @@ private struct PostDTO: Encodable {
         id = post.id
         posterId = post.posterId
         description = post.description
+        postVisibility = post.postVisibility
         images = post.images.map { ImageDTO(hash: $0.hash, imageBase64: imageData[$0.hash]) }
         createdAt = post.createdAt
     }

@@ -62,6 +62,7 @@ def test_multiple_posts_appear_exactly_once(app, photo_bytes):
 def test_own_posts_are_visible_at_each_visibility(app, photo_bytes, visibility):
     app.create_profile(postVisibility=visibility)
     created = app.create_post("My post", photo_bytes)
+    assert created["postVisibility"] == visibility
     assert app.get_feed() == [created]
 
 

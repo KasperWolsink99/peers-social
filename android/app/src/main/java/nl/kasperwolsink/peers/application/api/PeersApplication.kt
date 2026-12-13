@@ -1,6 +1,8 @@
 package nl.kasperwolsink.peers.application.api
 
 import nl.kasperwolsink.peers.application.domain.ImagePolicy
+import nl.kasperwolsink.peers.application.domain.TextLimit
+import nl.kasperwolsink.peers.application.domain.trimInput
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,7 +40,7 @@ data class ContentState(
     val error: String? = null,
 )
 
-enum class ContentRejection { NOT_FOUND, NOT_AUTHOR, INVALID_COMMENT }
+enum class ContentRejection { NOT_FOUND, NOT_AUTHOR, INVALID_PROFILE, INVALID_DESCRIPTION, INVALID_COMMENT }
 class ContentRejected(val reason: ContentRejection, message: String) : IllegalArgumentException(message)
 
 data class StorageSnapshot(
@@ -87,11 +89,9 @@ class PeersApplication(
             refreshConnectionCount()
         }
         override fun inventory(scope: InventoryScope) = syncRead { syncData().makeInventory(scope) }
-        override fun graph(inventory: SyncInventory) = syncRead { syncData().makeGraph(inventory) }
-        override fun applyGraph(graph: SyncGraph) = syncApply { syncData().applyGraph(graph); refreshConnectionCount() }
-        override fun bundle(recipientId: String, inventory: SyncInventory) = syncRead { syncData().makeBundle(recipientId, inventory) }
-        override fun applyBundle(bundle: SyncBundle) = syncApply {
-            syncData().applyBundle(bundle, checkNotNull(currentProfile))
+        override fun data() = syncData()
+        override fun applyRecords(records: List<SyncRecord>, photoData: ByteArray?) = syncApply {
+            syncData().applyRecords(records, photoData, checkNotNull(currentProfile))
             refreshConnectionCount()
         }
     }, this, timing)
@@ -147,11 +147,14 @@ class PeersApplication(
         if (currentProfile != null) throw ProfileAlreadyExists()
         check(profileState.value is ProfileState.NeedsProfile) { "The application is unavailable." }
         try {
+            if (!TextLimit.USERNAME.accepts(username) || !TextLimit.NAME.accepts(name) || !TextLimit.BIO.accepts(bio)) {
+                throw ContentRejected(ContentRejection.INVALID_PROFILE, "Provide a username and name within the profile text limits.")
+            }
             val preparedImage = image?.let { ImagePolicy.prepare(it, ImagePolicy.Frame.PROFILE) }
             val storage = checkNotNull(repositories)
             val identity = identityService.loadOrCreate()
-            val profile = identity.profile(username.trimProfileWhitespace(), name.trimProfileWhitespace(),
-                bio.trimProfileWhitespace(), postVisibility)
+            val profile = identity.profile(username.trimInput(), name.trimInput(),
+                bio.trimInput(), postVisibility)
             storage.profiles.saveCurrent(profile)
             if (preparedImage != null) storage.photos.save(identity.photo(preparedImage), preparedImage)
             mutableState.value = ProfileState.Ready(profile)
@@ -181,9 +184,10 @@ class PeersApplication(
     @Synchronized
     fun updateProfile(bio: String, newImageData: ByteArray? = null): Profile = contentAction {
         val current = checkNotNull(currentProfile) { "Create a profile first." }
+        if (!TextLimit.BIO.accepts(bio)) throw ContentRejected(ContentRejection.INVALID_PROFILE, "Bio is too long.")
         val preparedImage = newImageData?.let { ImagePolicy.prepare(it, ImagePolicy.Frame.PROFILE) }
         val signer = identity()
-        val updated = signer.profile(current.username, current.name, bio.trimProfileWhitespace(),
+        val updated = signer.profile(current.username, current.name, bio.trimInput(),
             current.postVisibility, current.connectionCount, Math.addExact(current.revision, 1L))
         storage().profiles.saveCurrent(updated)
         // Publish the persisted profile even if saving its photo subsequently fails.
@@ -254,8 +258,12 @@ class PeersApplication(
     fun createPost(description: String, images: List<ByteArray>): Post = contentAction {
         val signer = identity()
         require(images.size in 1..nl.kasperwolsink.peers.application.domain.MAX_POST_IMAGES) { "Choose between one and five pictures." }
+        if (!TextLimit.DESCRIPTION.accepts(description)) {
+            throw ContentRejected(ContentRejection.INVALID_DESCRIPTION, "Description exceeds ${TextLimit.DESCRIPTION.maximum} characters.")
+        }
         val preparedImages = images.map { ImagePolicy.prepare(it, ImagePolicy.Frame.POST) }
-        val post = signer.post(description.trimProfileWhitespace(), preparedImages, clock.now())
+        val post = signer.post(description.trimInput(), preparedImages,
+            checkNotNull(currentProfile).postVisibility, clock.now())
         try {
             post.images.zip(preparedImages).forEach { (image, data) -> storage().posts.saveImage(image, data) }
             storage().posts.save(post)
@@ -272,8 +280,8 @@ class PeersApplication(
     fun addComment(postId: UUID, body: String): Comment = contentAction {
         val signer = identity()
         requirePost(postId)
-        val trimmed = body.trimProfileWhitespace()
-        if (trimmed.isEmpty()) throw ContentRejected(ContentRejection.INVALID_COMMENT, "Comment must not be empty.")
+        val trimmed = body.trimInput()
+        if (!TextLimit.COMMENT.acceptsSigned(trimmed)) throw ContentRejected(ContentRejection.INVALID_COMMENT, "Enter 1 to ${TextLimit.COMMENT.maximum} characters.")
         val comment = signer.comment(postId, trimmed, clock.now())
         storage().interactions.save(comment)
         reloadContent()
@@ -342,7 +350,7 @@ class PeersApplication(
             profiles.keys.associateWith { adjacency[it].orEmpty() }, reachability.distances, reachability.introducers)
         val posts = storage.posts.loadPosts().filter { post ->
             profiles[post.posterId]?.let { author ->
-                ContentVisibility.canView(author, profile.id, reachability.distances) && verifyPost(post, author)
+                ContentVisibility.permits(post, reachability.distances[post.posterId]) && verifyPost(post, author)
             } == true
         }
         val postIds = posts.map { it.id }.toSet()
@@ -392,8 +400,6 @@ class PeersApplication(
     fun connections(profileId: String): List<Profile> = mutableGraph.value.connectionsByProfile[profileId].orEmpty()
         .mapNotNull { mutableGraph.value.profiles[it] }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     @Synchronized
-    fun canViewPosts(profile: Profile): Boolean = ContentVisibility.canView(profile, currentProfile?.id, mutableGraph.value.distances)
-    @Synchronized
     fun introducers(profileId: String): List<Profile> = if ((mutableGraph.value.distances[profileId] ?: 0) <= 1) emptyList() else
         mutableGraph.value.introducers[profileId].orEmpty().mapNotNull { mutableGraph.value.profiles[it] }
             .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
@@ -412,9 +418,4 @@ class PeersApplication(
         syncData().applyBundle(bundle, checkNotNull(currentProfile))
         refreshConnectionCount()
     }
-}
-
-// Foundation whitespacesAndNewlines includes Unicode separators and NEXT LINE.
-private fun String.trimProfileWhitespace() = trim {
-    it.isWhitespace() || Character.isSpaceChar(it) || it == '\u0085'
 }

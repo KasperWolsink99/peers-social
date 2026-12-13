@@ -23,7 +23,7 @@ fun ProfileScreen(profile: Profile, current: Profile, content: ContentState, gra
                   onConnections: () -> Unit, onCreate: () -> Unit) {
     val posts = content.posts.filter { it.posterId == profile.id }.sortedByDescending { it.createdAt }
     val own = profile.id == current.id
-    val visible = ContentVisibility.canView(profile, current.id, graph.distances)
+    val visible = own || profile.id in graph.distances
     LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         item(span = { GridItemSpan(3) }) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -46,7 +46,7 @@ fun ProfileScreen(profile: Profile, current: Profile, content: ContentState, gra
         }
         if (!visible) item(span = { GridItemSpan(3) }) { EmptyState("Posts unavailable", "${profile.name} is outside your network. Their posts are not shared with you.") }
         else if (posts.isEmpty()) item(span = { GridItemSpan(3) }) {
-            EmptyState("No Posts Yet", if (own) "Share your first moment to start your profile grid." else "${profile.name} hasn't shared any moments yet.", if (own) "Create your first post" else null, onCreate)
+            EmptyState("No Posts Yet", if (own) "Share your first moment to start your profile grid." else "${profile.name} has no posts visible to you.", if (own) "Create your first post" else null, onCreate)
         }
         else items(posts, key = { it.id.toString() }) { post ->
             Photo(post.images.firstOrNull()?.let { content.postImages[it] }, post.description.ifEmpty { "Open post" }, Modifier.fillMaxWidth().aspectRatio(ImagePolicy.Frame.POST.aspectRatio).clickable { onPost(post.id) })

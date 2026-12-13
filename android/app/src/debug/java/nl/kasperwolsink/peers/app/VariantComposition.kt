@@ -34,7 +34,8 @@ internal object VariantComposition {
             require(it.isFinite() && it > 0) { "$key must be finite and positive." }
         } ?: default
         val timing = SyncTiming(interval("PEERS_TEST_SYNC_DEBOUNCE", 5.0),
-            interval("PEERS_TEST_SYNC_MAXIMUM_WAIT", 30.0), interval("PEERS_TEST_SYNC_FALLBACK", 900.0))
+            interval("PEERS_TEST_SYNC_MAXIMUM_WAIT", 30.0), interval("PEERS_TEST_SYNC_FALLBACK", 900.0),
+            interval("PEERS_TEST_SYNC_INACTIVITY", 30.0))
         val application = AppComposition.create(directory, object : PrivateKeyStore {
             override fun load(): ByteArray? = readAtomic(File(directory, "identity.key"))
             override fun save(seed: ByteArray) = writeAtomic(File(directory, "identity.key"), seed)
