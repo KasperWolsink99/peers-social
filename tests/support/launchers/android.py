@@ -73,7 +73,8 @@ class AndroidLauncher:
         extras = []
         for key, value in self._transport_environment.items():
             if key not in {"PEERS_TEST_RELAY_HOST", "PEERS_TEST_RELAY_PORT", "PEERS_TEST_RELAY_TOKEN", "PEERS_TEST_ENDPOINT",
-                           "PEERS_TEST_SYNC_DEBOUNCE", "PEERS_TEST_SYNC_MAXIMUM_WAIT", "PEERS_TEST_SYNC_FALLBACK"}:
+                           "PEERS_TEST_SYNC_DEBOUNCE", "PEERS_TEST_SYNC_MAXIMUM_WAIT", "PEERS_TEST_SYNC_FALLBACK",
+                           "PEERS_TEST_SYNC_INACTIVITY"}:
                 raise ValueError(f"Unsupported Android test configuration: {key}")
             if not isinstance(value, str) or not value or "\0" in value:
                 raise ValueError(f"Invalid Android intent extra: {key}")

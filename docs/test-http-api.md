@@ -64,7 +64,7 @@ sync endpoints below intentionally expose signed bundle fields.
 | GET | `/health` | Readiness, API version, run ID, profile state and transport mode |
 | GET | `/profile` | Current profile, or 409 when not created |
 | POST | `/profile` | Create the local profile; 201 on success, 409 if one already exists |
-| POST | `/profile/visibility` | Update the current profile with `{"postVisibility":1}` or `{"postVisibility":2}` and return the updated profile (200) |
+| POST | `/profile/visibility` | Set the default for future posts with `{"postVisibility":1}` or `{"postVisibility":2}` and return the updated profile (200) |
 | POST | `/posts` | Create a signed post using the current identity; 201 on success |
 | GET | `/feed` | Reload persisted application data and return the visible posts |
 | GET | `/peers` | Discovered peers, incoming approval, last successful sync dates and error |
@@ -78,6 +78,18 @@ POST `/profile` accepts:
 {"username":"alice","name":"Alice","bio":"Hello","postVisibility":1}
 ```
 
+The application trims leading and trailing Unicode White_Space before counting
+Unicode scalar values. It preserves interior whitespace and combining marks.
+Invalid text returns HTTP 400 without saving the operation.
+
+| Field | Allowed scalar count | Error code |
+| --- | --- | --- |
+| Profile `username` | 1–30 | `invalid_profile` |
+| Profile `name` | 1–50 | `invalid_profile` |
+| Profile `bio` | 0–150 | `invalid_profile` |
+| Post `description` | 0–1,000 | `invalid_description` |
+| Comment `body` | 1–500 | `invalid_comment` |
+
 `username` and `name` are required strings. `bio` defaults to an empty string.
 `postVisibility` defaults to 1: 1 means friends and 2 means friends of friends.
 Other values are rejected. Optional `imageBase64` supplies profile image bytes.
@@ -88,12 +100,14 @@ by `PeersApplication`.
 
 POST `/posts` requires `description` and `imagesBase64`, an ordered array of one
 to five base64-encoded pictures. Empty lists and lists exceeding five pictures
-return HTTP 400 (`invalid_json`). The author is taken from
-the current profile, not from the HTTP request. The response is `{"post":{...}}`.
+return HTTP 400 (`invalid_json`). The app takes both the author and
+`postVisibility` from the current profile. There is no request override.
+Later changes to the default leave existing posts unchanged. The response is `{"post":{...}}`.
 GET `/feed` returns `{"posts":[...]}`. Each post contains `id`, `posterId`,
-`description`, `createdAt`, and an ordered `images` array. Each picture contains
+`description`, numeric `postVisibility`, `createdAt`, and an ordered `images` array. Each picture contains
 a base64-encoded SHA-256 `hash` and, when available, verified `imageBase64` bytes.
-Signed post records contain the ordered list of `{"hash":"..."}` references.
+Version 4 post signatures include the hop limit as a big-endian UInt64 between
+the description and the image count. Signed records contain the ordered list of `{"hash":"..."}` references.
 Sync inventories advertise available hashes and bundles pair each `hash` with its `data`.
 These operations require a profile; otherwise they return 409 `profile_required`.
 The feed's ordering is the application's ordering.
@@ -204,8 +218,8 @@ profile and use the production application actions and repositories:
 | GET | `/test/storage` | Persisted `posts`, `comments`, `likes`, `deletions`, and `validDeletionSignatures` |
 | POST | `/test/images` | `{"hash":"base64 SHA-256"}`; whether its file exists on disk |
 | GET | `/test/sync/inventory` | Production sync inventory |
-| POST | `/test/sync/export` | `{"recipientId":"profile ID","inventory":null}`; production bundle; optionally supply a recipient inventory |
-| POST | `/test/sync/import` | Production bundle; 200 `{"applied":true}` after production validation/application |
+| POST | `/test/sync/export` | `{"recipientId":"profile ID","inventory":null}`; diagnostic bundle; optionally supply a recipient inventory |
+| POST | `/test/sync/import` | Diagnostic bundle; 200 `{"applied":true}` after production validation/application |
 
 Deletion of missing content returns 404 `not_found`; deletion by someone other
 than its author returns 409 `not_author`. Empty comments return 400

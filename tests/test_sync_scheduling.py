@@ -247,3 +247,22 @@ def test_simultaneous_sync_requests_converge(peer_apps, photo_bytes):
     for app, _ in peers:
         wait_synced(app)
         assert len(app.get_feed()) == 3
+
+
+@pytest.mark.parametrize("sync_timing", [dict(inactivity=3, debounce=120, fallback=120)], indirect=True)
+def test_stalled_exchange_expires_and_reconnects(peer_apps, photo_bytes):
+    alice, bob, relay = connected(peer_apps)
+    mark = cursor(alice)
+    relay.hold_payloads("alice", "bob")
+    alice.sync()
+    wait_start(alice, mark, "manual")
+    post = alice.create_post("Queued while stalled", photo_bytes)
+    alice.sync()
+    wait_until(alice.sync_events, lambda events: any(
+        event["sequence"] > mark and event["kind"] == "completed" and not event["succeeded"]
+        for event in events))
+    # Disconnect discards held packets. The existing friendship automatically reconnects.
+    wait_post(bob, post)
+    wait_synced(alice)
+    wait_synced(bob)
+    assert not bob.peers().get("incomingRequest")

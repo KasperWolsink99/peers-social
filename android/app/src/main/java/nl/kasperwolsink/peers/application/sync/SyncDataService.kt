@@ -38,14 +38,74 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
         )
     }
 
-    fun makeGraph(inventory: SyncInventory): SyncGraph = SyncGraph(
-        profiles = repositories.profiles.loadProfiles().filter {
-            verifyProfile(it) && (inventory.profiles[it.id]?.let { revision -> revision < it.revision } ?: true)
-        },
-        connections = repositories.connections.loadConnections().filter {
-            inventory.connections[SyncInventory.connectionKey(it)]?.let { sequence -> sequence < it.sequence } ?: true
-        },
-    )
+    fun records(recipient: String, graph: Boolean): List<SyncRecord> = buildList {
+        val authors = profiles()
+        val connections = repositories.connections.loadConnections()
+        if (graph) {
+            authors.values.filter(::verifyProfile).forEach { add(SyncRecord.Person(it)) }
+            connections.forEach { add(SyncRecord.Edge(it)) }
+            return@buildList
+        }
+        val distances = ConnectionGraph.reachability(recipient, authors, connections).distances
+        repositories.interactions.loadDeletions().forEach { add(SyncRecord.Removal(it)) }
+        val ids = mutableSetOf<java.util.UUID>()
+        for (post in repositories.posts.loadPosts()) {
+            val author = authors[post.posterId] ?: continue
+            if (ContentVisibility.permits(post, distances[author.id]) && verifyPost(post, author)) {
+                ids.add(post.id)
+                add(SyncRecord.Publication(post))
+            }
+        }
+        repositories.photos.loadPhotos().filter { it.profileId in distances }.forEach { add(SyncRecord.Photo(it)) }
+        repositories.interactions.loadLikes().filter { it.postId in ids }.forEach { add(SyncRecord.Reaction(it)) }
+        repositories.interactions.loadComments().filter {
+            it.postId in ids && TextLimit.COMMENT.acceptsSigned(it.body)
+        }.forEach { add(SyncRecord.Reply(it)) }
+    }
+
+    // Only resolve media through a previously selected, eligible record.
+    fun media(record: SyncRecord, index: Int): ByteArray? = when (record) {
+        is SyncRecord.Publication -> repositories.posts.loadImage(record.value.images[index])
+        is SyncRecord.Photo -> repositories.photos.loadImage(record.value.profileId)
+            ?.takeIf { PostImage(record.value.imageHash).matches(it) }
+        else -> error("Record has no image.")
+    }
+
+    fun hasImage(image: PostImage): Boolean = image.hash.size == 32 &&
+        (repositories.posts.loadImage(image) != null || repositories.posts.stagedImage(image) != null)
+
+    fun validatePost(post: Post, viewer: String) {
+        val authors = profiles()
+        val author = checkNotNull(authors[post.posterId])
+        val distances = ConnectionGraph.reachability(viewer, authors, repositories.connections.loadConnections()).distances
+        require(verifyPost(post, author) && ContentVisibility.permits(post, distances[author.id]))
+    }
+
+    fun stage(post: Post, index: Int, bytes: ByteArray) {
+        require(ImagePolicy.accepts(bytes, ImagePolicy.Frame.POST))
+        repositories.posts.stageImage(post.images[index], bytes)
+    }
+
+    fun applyRecords(records: List<SyncRecord>, photoData: ByteArray?, current: Profile) {
+        val graph = SyncGraph(records.filterIsInstance<SyncRecord.Person>().map { it.value },
+            records.filterIsInstance<SyncRecord.Edge>().map { it.value })
+        if (graph.profiles.isNotEmpty() || graph.connections.isNotEmpty()) {
+            applyGraph(graph)
+            return
+        }
+        applyBundle(SyncBundle(
+            posts = records.filterIsInstance<SyncRecord.Publication>().map { it.value },
+            profilePhotos = records.filterIsInstance<SyncRecord.Photo>().map {
+                val author = checkNotNull(profiles()[it.value.profileId])
+                val data = checkNotNull(photoData)
+                require(verifyPhoto(it.value, author, data) && ImagePolicy.accepts(data, ImagePolicy.Frame.PROFILE))
+                SyncProfilePhoto(it.value, data)
+            },
+            deletions = records.filterIsInstance<SyncRecord.Removal>().map { it.value },
+            likes = records.filterIsInstance<SyncRecord.Reaction>().map { it.value },
+            comments = records.filterIsInstance<SyncRecord.Reply>().map { it.value },
+        ), current, useStaging = true)
+    }
 
     fun applyGraph(graph: SyncGraph) {
         val profiles = mergeProfiles(graph.profiles)
@@ -78,21 +138,23 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
         val posts = repositories.posts.loadPosts().filter { post ->
             val author = profiles[post.posterId]
             SyncInventory.deletionKey(DeletedEntityKind.POST, post.id, post.posterId) !in inventory.deletions &&
-                author != null && ContentVisibility.permits(author, distances[post.posterId])
+                author != null && ContentVisibility.permits(post, distances[post.posterId]) && verifyPost(post, author)
         }
         val postIds = posts.map { it.id }.toSet()
         val likes = repositories.interactions.loadLikes().filter {
             it.postId in postIds && (inventory.likes[SyncInventory.likeKey(it)]?.let { sequence -> sequence < it.sequence } ?: true)
         }
-        val comments = repositories.interactions.loadComments().filter { it.postId in postIds && it.id !in inventory.comments }
+        val comments = repositories.interactions.loadComments().filter {
+            it.postId in postIds && it.id !in inventory.comments && TextLimit.COMMENT.acceptsSigned(it.body)
+        }
         val profileIds = (posts.map { it.posterId } + likes.map { it.profileId } + comments.map { it.authorId } +
             deletions.map { it.authorId } + distances.keys).toSet()
         fun imageMissing(post: Post) = post.images.any { it !in inventory.images }
         return SyncBundle(
-            profiles = profiles.values.filter { it.id in profileIds &&
+            profiles = profiles.values.filter { it.id in profileIds && verifyProfile(it) &&
                 (inventory.profiles[it.id]?.let { revision -> revision < it.revision } ?: true) },
             posts = posts.filter { it.id !in inventory.posts || imageMissing(it) },
-            images = posts.filter { verifyPost(it, profiles.getValue(it.posterId)) }.flatMap { post ->
+            images = posts.flatMap { post ->
                 post.images.filter { it !in inventory.images }.mapNotNull { image ->
                     repositories.posts.loadImage(image)?.let { SyncImage(image.hash, it) }
                 }
@@ -109,7 +171,7 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
         )
     }
 
-    fun applyBundle(bundle: SyncBundle, currentProfile: Profile) {
+    fun applyBundle(bundle: SyncBundle, currentProfile: Profile, useStaging: Boolean = false) {
         val profiles = mergeProfiles(bundle.profiles)
         val distances = ConnectionGraph.reachability(currentProfile.id, profiles, repositories.connections.loadConnections()).distances
         val savedPhotos = repositories.photos.loadPhotos().associateBy { it.profileId }.toMutableMap()
@@ -136,21 +198,30 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
         }
         val images = bundle.images.associate { PostImage(it.hash) to it.data }
         val storedPosts = repositories.posts.loadPosts()
-        val savedPostIds = storedPosts.map { it.id }.toMutableSet()
+        val savedSignatures = storedPosts.associate { it.id to it.signature }.toMutableMap()
+        val interactionIds = (bundle.likes.map { it.postId } + bundle.comments.map { it.postId }).toSet()
         val acceptedPostIds = storedPosts.filter { post ->
-            profiles[post.posterId]?.let { ContentVisibility.permits(it, distances[post.posterId]) } == true
+            post.id in interactionIds && ContentVisibility.permits(post, distances[post.posterId]) &&
+                profiles[post.posterId]?.let { verifyPost(post, it) } == true
         }.map { it.id }.toMutableSet()
         for (post in bundle.posts) {
             if (SyncInventory.deletionKey(DeletedEntityKind.POST, post.id, post.posterId) in deletions) continue
             val author = profiles[post.posterId] ?: continue
-            if (!ContentVisibility.permits(author, distances[post.posterId])) continue
+            // A repeated record may repair missing media, but cannot redefine a saved post.
+            if (savedSignatures[post.id]?.contentEquals(post.signature) == false) continue
+            if (!ContentVisibility.permits(post, distances[post.posterId])) continue
             if (!verifyPost(post, author)) continue
-            val data = post.images.mapNotNull { image ->
-                (images[image] ?: repositories.posts.loadImage(image))?.let { image to it }
-            }.toMap()
-            if (!verifyPost(post, author, data) || data.values.any { !ImagePolicy.accepts(it, ImagePolicy.Frame.POST) }) continue
-            post.images.filter { it in images }.forEach { repositories.posts.saveImage(it, data.getValue(it)) }
-            if (savedPostIds.add(post.id)) repositories.posts.save(post)
+            // Validate one file at a time, keeping incomplete galleries out of the feed.
+            if (!post.images.all { image ->
+                val bytes = images[image] ?: repositories.posts.loadImage(image)
+                    ?: if (useStaging) repositories.posts.stagedImage(image) else null
+                bytes != null && image.matches(bytes) && ImagePolicy.accepts(bytes, ImagePolicy.Frame.POST)
+            }) continue
+            for (image in post.images.distinct()) {
+                val bytes = images[image] ?: if (useStaging) repositories.posts.stagedImage(image) else null
+                if (bytes != null) repositories.posts.saveImage(image, bytes)
+            }
+            if (savedSignatures.put(post.id, post.signature) == null) repositories.posts.save(post)
             acceptedPostIds.add(post.id)
         }
         val likes = repositories.interactions.loadLikes().associateBy { SyncInventory.likeKey(it) }.toMutableMap()

@@ -147,3 +147,15 @@ extension PhotosPickerItem {
         }.value
     }
 }
+
+extension View {
+    func textCounter(_ value: String, _ limit: TextLimit) -> some View {
+        let count = value.trimmedInput.unicodeScalars.count
+        return VStack(alignment: .trailing, spacing: 4) {
+            self
+            Text("\(count) / \(limit.rawValue)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(count > limit.rawValue ? Color.red : Color.secondary)
+        }
+    }
+}

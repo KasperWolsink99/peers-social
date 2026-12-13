@@ -41,7 +41,8 @@ class IOSLauncher:
         log_directory.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
         for key in ("PEERS_TEST_RELAY_HOST", "PEERS_TEST_RELAY_PORT", "PEERS_TEST_RELAY_TOKEN", "PEERS_TEST_ENDPOINT",
-                    "PEERS_TEST_SYNC_DEBOUNCE", "PEERS_TEST_SYNC_MAXIMUM_WAIT", "PEERS_TEST_SYNC_FALLBACK"):
+                    "PEERS_TEST_SYNC_DEBOUNCE", "PEERS_TEST_SYNC_MAXIMUM_WAIT", "PEERS_TEST_SYNC_FALLBACK",
+                    "PEERS_TEST_SYNC_INACTIVITY"):
             env.pop("SIMCTL_CHILD_" + key, None)
         env["SIMCTL_CHILD_PEERS_TEST_MODE"] = "1"
         env["SIMCTL_CHILD_PEERS_TEST_HTTP_PORT"] = str(port)

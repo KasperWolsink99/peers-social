@@ -67,6 +67,8 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
         val (status, code) = when (error.reason) {
             ContentRejection.NOT_FOUND -> 404 to "not_found"
             ContentRejection.NOT_AUTHOR -> 409 to "not_author"
+            ContentRejection.INVALID_PROFILE -> 400 to "invalid_profile"
+            ContentRejection.INVALID_DESCRIPTION -> 400 to "invalid_description"
             ContentRejection.INVALID_COMMENT -> 400 to "invalid_comment"
         }
         failure(HTTPFailure(status, code, error.message ?: "Content operation rejected."))
@@ -117,6 +119,8 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
         val profile = try {
             application.createProfile(input.username, input.name, input.bio, input.visibility, input.image)
         } catch (error: nl.kasperwolsink.peers.application.domain.InvalidImage) {
+            throw error
+        } catch (error: ContentRejected) {
             throw error
         } catch (error: ProfileAlreadyExists) {
             throw HTTPFailure(409, "profile_exists", error.message!!)
@@ -277,6 +281,7 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
     private fun ByteArray.base64() = Base64.getEncoder().encodeToString(this)
     private fun dto(post: Post, data: Map<PostImage, ByteArray>): Map<String, Any> = with(post) {
         mapOf("id" to id.dto(), "posterId" to posterId, "description" to description,
+            "postVisibility" to postVisibility.value,
             "images" to images.map { image -> mutableMapOf<String, Any>("hash" to image.hash.base64()).apply {
                 data[image]?.let { put("imageBase64", it.base64()) }
             } }, "createdAt" to createdAt)

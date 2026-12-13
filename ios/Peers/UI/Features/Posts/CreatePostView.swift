@@ -68,6 +68,7 @@ struct CreatePostView: View {
                         PeersField(title: "Caption", icon: "text.quote") {
                             TextField("What's happening?", text: $description, axis: .vertical)
                                 .lineLimit(3...8)
+                                .textCounter(description, .description)
                         }
 
                         if let message = imageErrorMessage ?? errorMessage {
@@ -100,7 +101,7 @@ struct CreatePostView: View {
                     } label: {
                         Text("Share").fontWeight(.bold)
                     }
-                    .disabled(images.isEmpty || isLoadingImage)
+                    .disabled(images.isEmpty || isLoadingImage || !TextLimit.description.accepts(description))
                 }
             }
             .onChange(of: selectedItems) { items in

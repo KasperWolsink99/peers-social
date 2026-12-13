@@ -3,7 +3,7 @@
 Native Kotlin application with a Jetpack Compose UI following the iOS design:
 purple accents, rounded cards, circular avatars, and Feed/Nearby/Profile tabs. The application
 layer implements profiles, posts/feed, comments, likes, signed deletion, connection
-graphs, visibility, inventory/bundle reconciliation and the protocol-9 sync engine.
+graphs, visibility, inventory/bundle reconciliation and the protocol-1 sync engine.
 Debug socket transport, peer controls, signed bundle diagnostics, timing overrides
 and multi-device fixtures are implemented. Production launches use Google Nearby;
 isolated Debug tests can select socket transport. Build/device and Android/iOS
@@ -36,15 +36,16 @@ state and dispatch startup and mutations to an IO dispatcher.
 
 `contentState` exposes posts, images, comments, like counts, current-user likes and
 operation errors. Feed reads reload SQLite. Content dates use Unix milliseconds
-from an injected clock; posts/comments/likes use version-2 signed payloads, while
-deletion tombstones use version 3, matching iOS. Post deletion records a tombstone
+from an injected clock. Posts use version 4 signed payloads, comments and likes
+use version 2, and deletion tombstones use version 3, matching iOS. Post deletion records a tombstone
 and cascades comments/likes in one transaction. Comment deletion preserves its
 surrounding post. Tombstones suppress later writes of the same authored entity;
 unused image files and atomic recovery files are removed after content reload.
 
 `graphState` exposes remote profiles/photos, bilateral connection IDs, distances
 and shortest-path introducers. Graph edges require valid signed approvals from
-both profiles; feed visibility follows the author's setting at distances 1/2.
+both profiles. Feed and relay eligibility compare the current distance with
+the immutable one- or two-hop limit signed into each post.
 Connection changes re-sign the current profile with its updated count and revision.
 `peerState` exposes discovery, approval and exchange progress; successful sync
 dates persist in SQLite. Storage, clock, transport, scheduler and timing can be
@@ -202,8 +203,8 @@ Implementation references: [AGP compatibility](https://developer.android.com/bui
 
 `PeersApplication.updateProfile(bio, newImageData)` trims the bio, signs a new
 profile revision and, when supplied, a new independent photo revision.
-`updatePostVisibility` signs and syncs changed visibility; setting the current
-visibility is a no-op. Both refresh observable application data and schedule sync.
+`updatePostVisibility` signs and syncs the profile default for future posts.
+Setting the current value is a no-op. Both refresh observable application data and schedule sync.
 
 Production composition uses Google Nearby Connections (`P2P_CLUSTER`, service
 `com.example.peers`, matching iOS). The activity requests location permissions on

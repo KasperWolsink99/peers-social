@@ -83,10 +83,12 @@ fun VisibilityPicker(value: PostVisibility, enabled: Boolean = true, onChange: (
 }
 
 @Composable
-private fun FormField(title: String, value: String, onChange: (String) -> Unit, placeholder: String, icon: ImageVector, enabled: Boolean, lines: Int = 1) {
+private fun FormField(title: String, limit: TextLimit, value: String, onChange: (String) -> Unit, placeholder: String, icon: ImageVector, enabled: Boolean, lines: Int = 1) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
-        TextField(value, onChange, placeholder = { Text(placeholder) }, leadingIcon = { Icon(icon, null, tint = Accent) }, enabled = enabled, minLines = lines, singleLine = lines == 1,
+        val count = limit.count(value)
+        TextField(value, onChange, isError = count > limit.maximum,
+            supportingText = { Text("$count / ${limit.maximum}") }, placeholder = { Text(placeholder) }, leadingIcon = { Icon(icon, null, tint = Accent) }, enabled = enabled, minLines = lines, singleLine = lines == 1,
             modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), colors = TextFieldDefaults.colors(
                 focusedContainerColor = MaterialTheme.colorScheme.surface, unfocusedContainerColor = MaterialTheme.colorScheme.surface,
                 disabledContainerColor = MaterialTheme.colorScheme.surface, focusedIndicatorColor = Color.Transparent,
@@ -116,20 +118,20 @@ fun ProfileForm(profile: Profile?, photo: ByteArray?, busy: Boolean, error: Stri
         if (profile == null) {
             Icon(Icons.Default.People, null, tint = Accent, modifier = Modifier.size(58.dp).background(Accent.copy(alpha = .12f), RoundedCornerShape(18.dp)).padding(14.dp))
             Text("Welcome to Peers", style = MaterialTheme.typography.headlineLarge)
-        } else SheetToolbar("Edit Profile", "Save", !busy && !loading, { onCancel?.invoke() }, { onSave(username, name, bio, visibility, image) })
+        } else SheetToolbar("Edit Profile", "Save", !busy && !loading && TextLimit.BIO.accepts(bio), { onCancel?.invoke() }, { onSave(username, name, bio, visibility, image) })
         if (profile == null) Text("Create a profile so the people around you know who they're sharing with.")
         Column(Modifier.fillMaxWidth().background(if (profile != null) MaterialTheme.colorScheme.surface else Color.Transparent, RoundedCornerShape(12.dp)).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Avatar(name.ifEmpty { "You" }, image ?: photo, if (profile == null) 96 else 104)
             PhotoPicker(!busy, loading, { loading = it }, if (profile == null) "Add profile photo" else "Change photo") { image = it }
         }
         if (profile == null) {
-            FormField("Username", username, { username = it }, "yourhandle", Icons.Default.AlternateEmail, !busy)
-            FormField("Name", name, { name = it }, "Your name", Icons.Default.Person, !busy)
+            FormField("Username", TextLimit.USERNAME, username, { username = it }, "yourhandle", Icons.Default.AlternateEmail, !busy)
+            FormField("Name", TextLimit.NAME, name, { name = it }, "Your name", Icons.Default.Person, !busy)
         }
-        FormField("Bio", bio, { bio = it }, "A little about you", Icons.Default.Subject, !busy, 3)
+        FormField("Bio", TextLimit.BIO, bio, { bio = it }, "A little about you", Icons.Default.Subject, !busy, 3)
         if (profile == null) VisibilityPicker(visibility, !busy) { visibility = it }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (profile == null) Button(shape = RoundedCornerShape(18.dp), onClick = { onSave(username, name, bio, visibility, image) }, enabled = !busy && !loading && username.isNotBlank() && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Saving…" else if (profile == null) "Create my profile" else "Save") }
+        if (profile == null) Button(shape = RoundedCornerShape(18.dp), onClick = { onSave(username, name, bio, visibility, image) }, enabled = !busy && !loading && TextLimit.USERNAME.accepts(username) && TextLimit.NAME.accepts(name) && TextLimit.BIO.accepts(bio), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Saving…" else if (profile == null) "Create my profile" else "Save") }
 
     }
 }
@@ -168,7 +170,7 @@ fun PostForm(busy: Boolean, onCancel: () -> Unit, onSave: (String, List<ByteArra
     ) { uris -> loadPictures(uris) }
     val enabled = !busy && !loading
     Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        SheetToolbar("New Post", if (busy) "Sharing…" else "Share", enabled && images.isNotEmpty(), onCancel) {
+        SheetToolbar("New Post", if (busy) "Sharing…" else "Share", enabled && images.isNotEmpty() && TextLimit.DESCRIPTION.accepts(description), onCancel) {
             onSave(description, images)
         }
         Text("Share something that feels worth remembering.", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -191,6 +193,6 @@ fun PostForm(busy: Boolean, onCancel: () -> Unit, onSave: (String, List<ByteArra
         }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        FormField("Caption", description, { description = it }, "What's happening?", Icons.Default.FormatQuote, !busy, 4)
+        FormField("Caption", TextLimit.DESCRIPTION, description, { description = it }, "What's happening?", Icons.Default.FormatQuote, !busy, 4)
     }
 }

@@ -55,6 +55,8 @@ fun verifyProfile(profile: Profile): Boolean = try {
 } catch (_: Exception) { false }
 
 private fun verifyProfilePayload(profile: Profile): Boolean {
+    if (!TextLimit.USERNAME.acceptsSigned(profile.username) || !TextLimit.NAME.acceptsSigned(profile.name) ||
+        !TextLimit.BIO.acceptsSigned(profile.bio)) return false
     if (profile.formatVersion != 2 || profile.publicKey.size != 32 || profile.signature.size != 64) return false
     if (profile.id != sha256(profile.publicKey).joinToString("") { "%02x".format(it) }) return false
     val payload = profilePayload(profile)

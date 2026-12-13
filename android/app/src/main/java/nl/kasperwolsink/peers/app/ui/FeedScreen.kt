@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import nl.kasperwolsink.peers.application.api.*
 import nl.kasperwolsink.peers.application.domain.ImagePolicy
 import nl.kasperwolsink.peers.application.domain.Post
+import nl.kasperwolsink.peers.application.domain.TextLimit
 import java.util.UUID
 import java.text.DateFormat
 import java.util.Date
@@ -135,8 +136,10 @@ fun CommentsScreen(postId: UUID, content: ContentState, graph: GraphState, curre
             }
         }
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(body, { body = it }, placeholder = { Text("Add a comment…") }, enabled = !busy, modifier = Modifier.weight(1f), maxLines = 4)
-            TextButton(enabled = !busy && body.isNotBlank(), onClick = { onSend(body) { body = "" } }) { Text("Send") }
+            val count = TextLimit.COMMENT.count(body)
+            OutlinedTextField(body, { body = it }, isError = count > TextLimit.COMMENT.maximum,
+                supportingText = { Text("$count / ${TextLimit.COMMENT.maximum}") }, placeholder = { Text("Add a comment…") }, enabled = !busy, modifier = Modifier.weight(1f), maxLines = 4)
+            TextButton(enabled = !busy && TextLimit.COMMENT.accepts(body), onClick = { onSend(body) { body = "" } }) { Text("Send") }
         }
     }
 }

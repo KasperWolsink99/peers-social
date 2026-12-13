@@ -15,11 +15,13 @@ import nl.kasperwolsink.peers.application.domain.DeletedEntityKind
 import nl.kasperwolsink.peers.application.domain.DeletionTombstone
 import nl.kasperwolsink.peers.application.domain.Like
 import nl.kasperwolsink.peers.application.domain.Post
+import nl.kasperwolsink.peers.application.domain.PostVisibility
 
 internal fun createContentSchema(database: SQLiteDatabase) {
     database.execSQL("""CREATE TABLE IF NOT EXISTS posts (
         id TEXT PRIMARY KEY NOT NULL, poster_id TEXT NOT NULL REFERENCES profiles(id),
-        description TEXT NOT NULL, images TEXT NOT NULL,
+        description TEXT NOT NULL, post_visibility INTEGER NOT NULL CHECK(post_visibility IN (1, 2)),
+        images TEXT NOT NULL,
         created_at INTEGER NOT NULL, format_version INTEGER NOT NULL, signature BLOB NOT NULL)""")
     database.execSQL("""CREATE TABLE IF NOT EXISTS comments (
         id TEXT PRIMARY KEY NOT NULL, post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
@@ -61,6 +63,7 @@ internal class SQLitePostRepository(
 
     override fun loadPosts(): List<Post> = database.rows("SELECT * FROM posts ORDER BY created_at DESC, rowid DESC") {
         Post(it.uuid("id"), it.string("poster_id"), it.string("description"),
+            PostVisibility.fromValue(it.number("post_visibility").toInt()),
             gson.fromJson(it.string("images"), Array<PostImage>::class.java).toList(),
             it.number("created_at"), it.number("format_version").toInt(), it.bytes("signature"))
     }
@@ -71,6 +74,7 @@ internal class SQLitePostRepository(
                 val values = ContentValues().apply {
                     put("id", post.id.storageId()); put("poster_id", post.posterId)
                     put("description", post.description); put("images", gson.toJson(post.images))
+                    put("post_visibility", post.postVisibility.value)
                     put("created_at", post.createdAt)
                     put("format_version", post.formatVersion); put("signature", post.signature)
                 }
@@ -85,10 +89,24 @@ internal class SQLitePostRepository(
     override fun saveImage(image: PostImage, data: ByteArray) {
         require(image.matches(data))
         if (loadImage(image) == null) writeAtomic(File(directory, image.fileName), data)
+        AtomicFile(File(staging, image.fileName)).delete()
     }
 
     override fun loadImage(image: PostImage): ByteArray? =
         readAtomic(File(directory, image.fileName))?.takeIf(image::matches)
+
+    // Separate from published images: feed refreshes prune unreferenced files.
+    private val staging = File(directory, "incoming")
+
+    override fun stagedImage(image: PostImage): ByteArray? =
+        readAtomic(File(staging, image.fileName))?.takeIf(image::matches)
+
+    override fun stageImage(image: PostImage, data: ByteArray) {
+        require(image.matches(data))
+        writeAtomic(File(staging, image.fileName), data)
+        checkNotNull(staging.listFiles()).filter { it.name.length == 64 }
+            .sortedByDescending { it.lastModified() }.drop(32).forEach { check(it.delete()) }
+    }
 
     override fun removeUnusedImages() {
         if (!directory.exists()) return

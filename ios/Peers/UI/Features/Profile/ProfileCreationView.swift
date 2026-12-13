@@ -16,8 +16,7 @@ struct ProfileCreationView: View {
     @State private var imageErrorMessage: String?
 
     private var canSave: Bool {
-        !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        TextLimit.username.accepts(username) && TextLimit.name.accepts(name) && TextLimit.bio.accepts(bio)
     }
 
     var body: some View {
@@ -68,13 +67,16 @@ struct ProfileCreationView: View {
                                 TextField("yourhandle", text: $username)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
+                                    .textCounter(username, .username)
                             }
                             PeersField(title: "Name", icon: "person.fill") {
                                 TextField("Your name", text: $name)
+                                    .textCounter(name, .name)
                             }
                             PeersField(title: "Bio", icon: "text.alignleft") {
                                 TextField("A little about you", text: $bio, axis: .vertical)
                                     .lineLimit(3...5)
+                                    .textCounter(bio, .bio)
                             }
                             PeersField(title: "Who can see your posts", icon: "person.3.fill") {
                                 Picker("Post visibility", selection: $visibility) {

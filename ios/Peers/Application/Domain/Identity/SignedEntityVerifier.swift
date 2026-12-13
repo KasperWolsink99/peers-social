@@ -12,7 +12,9 @@ enum SignedEntityVerifier {
     }
 
     static func verify(_ profile: Profile) -> Bool {
-        guard profile.formatVersion == EntityFormat.currentVersion,
+        guard TextLimit.username.acceptsSigned(profile.username),
+              TextLimit.name.acceptsSigned(profile.name), TextLimit.bio.acceptsSigned(profile.bio),
+              profile.formatVersion == EntityFormat.currentVersion,
               profile.connectionCount >= 0,
               profile.id == SHA256.hash(data: profile.publicKey).hexString,
               let key = try? Curve25519.Signing.PublicKey(rawRepresentation: profile.publicKey)
@@ -28,7 +30,8 @@ enum SignedEntityVerifier {
     }
 
     static func verify(_ post: Post, author: Profile, imageData: [Data: Data]? = nil) -> Bool {
-        guard (1...Post.maximumImages).contains(post.images.count),
+        guard TextLimit.description.acceptsSigned(post.description),
+              (1...Post.maximumImages).contains(post.images.count),
               post.images.allSatisfy({ $0.hash.count == 32 }),
               post.formatVersion == Post.currentFormatVersion,
               post.posterId == author.id,
@@ -38,7 +41,7 @@ enum SignedEntityVerifier {
         else { return false }
         return verifies(post.signature, payload: SignedEntityPayload.post(
             id: post.id, posterId: post.posterId, description: post.description,
-            images: post.images, createdAt: post.createdAt,
+            postVisibility: post.postVisibility, images: post.images, createdAt: post.createdAt,
             formatVersion: post.formatVersion
         ), publicKey: author.publicKey)
     }
@@ -53,6 +56,7 @@ enum SignedEntityVerifier {
     }
 
     static func verify(_ comment: Comment, author: Profile) -> Bool {
+        TextLimit.comment.acceptsSigned(comment.body) &&
         comment.formatVersion == EntityFormat.currentVersion && comment.authorId == author.id &&
         verifies(comment.signature, payload: SignedEntityPayload.comment(
             id: comment.id, postId: comment.postId, authorId: comment.authorId,

@@ -58,7 +58,7 @@ enum FixtureLoader {
             let imageData = makeImage(colors: seed.colors, symbolName: seed.symbol)
             let post = try people[seed.author].factory.post(
                 description: seed.description,
-                imageData: [imageData],
+                imageData: [imageData], postVisibility: people[seed.author].profile.postVisibility,
                 id: fixtureUUID(prefix: "B1", index: index + 1),
                 createdAt: Date(timeIntervalSince1970: 1_735_646_400 + Double(index * 86_400))
             )

@@ -29,6 +29,8 @@ protocol InteractionRepositoryProtocol {
 }
 
 protocol PostRepositoryProtocol {
+    func stageImage(_ data: Data, for image: PostImage) throws
+    func stagedImage(_ image: PostImage) throws -> Data?
     func removeUnusedImages() throws
     func loadPosts() throws -> [Post]
     func loadPosts(for profileIds: Set<ProfileID>) throws -> [Post]

@@ -43,6 +43,7 @@ struct EditProfileView: View {
                 Section("Bio") {
                     TextField("A little about you", text: $bio, axis: .vertical)
                         .lineLimit(3...6)
+                        .textCounter(bio, .bio)
                 }
 
                 if let message = imageErrorMessage ?? errorMessage {
@@ -63,7 +64,7 @@ struct EditProfileView: View {
                         if onSave(bio, newImageData) { dismiss() }
                     }
                     .fontWeight(.semibold)
-                    .disabled(selectedPhoto != nil)
+                    .disabled(selectedPhoto != nil || !TextLimit.bio.accepts(bio))
                 }
             }
             .onChange(of: selectedPhoto) { item in

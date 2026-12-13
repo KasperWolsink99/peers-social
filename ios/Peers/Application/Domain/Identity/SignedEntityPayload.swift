@@ -16,9 +16,10 @@ enum SignedEntityPayload {
             .append(UInt64(connectionCount)).append(revision).data
     }
 
-    static func post(id: UUID, posterId: ProfileID, description: String, images: [PostImage], createdAt: Date, formatVersion: Int) -> Data {
+    static func post(id: UUID, posterId: ProfileID, description: String, postVisibility: PostVisibility,
+                     images: [PostImage], createdAt: Date, formatVersion: Int) -> Data {
         var encoder = CanonicalEncoder(domain: "peers:post:v\(formatVersion)").append(id).append(posterId)
-            .append(description).append(UInt64(images.count))
+            .append(description).append(UInt64(postVisibility.rawValue)).append(UInt64(images.count))
         for image in images { encoder = encoder.append(image.hash) }
         return encoder.append(createdAt).data
     }

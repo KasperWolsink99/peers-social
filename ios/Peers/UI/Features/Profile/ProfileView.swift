@@ -18,7 +18,7 @@ struct ProfileView: View {
     }
 
     private var postsAreAvailable: Bool {
-        isCurrentProfile || appState.canViewPosts(from: profile)
+        isCurrentProfile || appState.profileDistances[profile.id] != nil
     }
 
     var body: some View {
@@ -207,7 +207,7 @@ struct ProfileView: View {
                 .font(.title3.bold())
             Text(isCurrentProfile
                  ? "Share your first moment to start your profile grid."
-                 : "\(profile.name) hasn't shared any moments yet.")
+                 : "\(profile.name) has no posts visible to you.")
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)

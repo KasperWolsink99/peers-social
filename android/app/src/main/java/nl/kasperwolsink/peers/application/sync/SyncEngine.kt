@@ -13,10 +13,8 @@ interface SyncCallbacks {
     fun isExistingConnection(profileId: String): Boolean
     fun establishConnection(profile: Profile, local: ProfileConnection, remote: ProfileConnection): Boolean
     fun inventory(scope: InventoryScope): SyncInventory?
-    fun graph(inventory: SyncInventory): SyncGraph?
-    fun applyGraph(graph: SyncGraph): Boolean
-    fun bundle(recipientId: String, inventory: SyncInventory): SyncBundle?
-    fun applyBundle(bundle: SyncBundle): Boolean
+    fun data(): SyncDataService
+    fun applyRecords(records: List<SyncRecord>, photoData: ByteArray?): Boolean
 }
 
 /** Application actions, callbacks and timers share one monitor.
@@ -28,7 +26,14 @@ class SyncEngine(
     private val callbacks: SyncCallbacks, private val lock: Any,
     private val timing: SyncTiming = SyncTiming(),
 ) : PeerTransportDelegate, AutoCloseable {
-    companion object { const val PROTOCOL_VERSION = 1; private const val CHUNK_SIZE = 20_000 }
+    companion object {
+        const val PROTOCOL_VERSION = 1
+        private const val CHUNK_SIZE = 20_000
+        private const val MAX_CHUNKS = 16
+        private const val PAGE_SIZE = 32
+        private const val PAGE_BYTES = 240_000
+        private const val WINDOW = 96 * 1024
+    }
     private val mutableState = MutableStateFlow(PeerState())
     val state: StateFlow<PeerState> = mutableState.asStateFlow()
     var didStartSync: ((String, SyncReason) -> Unit)? = null
@@ -40,7 +45,6 @@ class SyncEngine(
     private val pendingApprovals = mutableMapOf<String, (Boolean) -> Unit>()
     private val discovered = mutableSetOf<String>()
     private val endpointPeers = linkedMapOf<String, NearbyPeer>()
-    private val transfers = mutableMapOf<String, MutableMap<UUID, IncomingTransfer>>()
     private val fallbackTimers = mutableMapOf<String, ScheduledTask>()
     private var debounceTimer: ScheduledTask? = null
     private var maximumWaitTimer: ScheduledTask? = null
@@ -48,7 +52,26 @@ class SyncEngine(
 
     init { transport.bindCallbackMonitor(lock); transport.delegate = this }
 
-    private enum class Awaiting { GRAPH_RESPONSE, GRAPH_COMPLETE, CONTENT_INVENTORY, INVENTORY_REPLY, CONTENT, BUNDLE, COMPLETION }
+    private enum class Awaiting { OFFER, REQUEST, RECORDS, FETCH_OR_ACK, IMAGE }
+
+    // Responder graph, initiator graph, responder content, initiator content.
+    private class Exchange(val id: UUID) {
+        var missingMedia = false
+        var phase = 0
+        var page = 0
+        var awaiting = Awaiting.OFFER
+        var inventory: SyncInventory? = null
+        var source = emptyList<SyncRecord>()
+        var cursor = 0
+        var last = false
+        var expected = emptyList<RecordInfo>()
+        var records = emptyList<SyncRecord>()
+        var record = 0
+        var image = 0
+        var outgoing: ByteArray? = null
+        var offset = 0
+        var incoming = ByteArrayOutputStream()
+    }
 
     private class Session(var expectedProfileId: String?) {
         var localChallenge: ByteArray? = null
@@ -56,13 +79,16 @@ class SyncEngine(
         var localConnection: ProfileConnection? = null
         var remoteConnection: ProfileConnection? = null
         var authenticated = false
-        var syncId: UUID? = null
-        var awaiting: Awaiting? = null
-        var peerInventory: SyncInventory? = null
+        var exchange: Exchange? = null
+        var deadline: ScheduledTask? = null
+        var transfer: IncomingTransfer? = null
         var followUpReason: SyncReason? = null
-        fun busy() = syncId != null
+        fun busy() = exchange != null
     }
-    private class IncomingTransfer(val count: Int) { val chunks = mutableMapOf<Int, ByteArray>() }
+    private class IncomingTransfer(val id: UUID, val count: Int) {
+        var next = 0
+        val bytes = ByteArrayOutputStream()
+    }
     private fun announcement(): ByteArray = checkNotNull(profile).let {
         SyncCodec.encodeAnnouncement(Announcement(it.username, it.id, PROTOCOL_VERSION))
     }
@@ -102,10 +128,10 @@ class SyncEngine(
         identity = null
         val handlers = pendingApprovals.values.toList()
         pendingApprovals.clear()
+        sessions.values.forEach { it.deadline?.invalidate() }
         sessions.clear()
         discovered.clear()
         endpointPeers.clear()
-        transfers.clear()
         fallbackTimers.values.forEach { it.invalidate() }
         fallbackTimers.clear()
         cancelDebounce()
@@ -190,7 +216,8 @@ class SyncEngine(
         try {
             val data = SyncCodec.encodeMessage(message)
             val count = maxOf(1, (data.size + CHUNK_SIZE - 1) / CHUNK_SIZE)
-            require(count <= 10_000) { "Sync message is too large." }
+            require(count <= MAX_CHUNKS) { "Sync message is too large." }
+            if (!session.authenticated || session.busy()) progress(endpoint, session)
             val id = UUID.randomUUID()
             for (index in 0 until count) {
                 if (sessions[endpoint] !== session) break
@@ -212,8 +239,10 @@ class SyncEngine(
         val local = profile ?: return
         val signer = identity ?: return
         val session = sessions[endpoint] ?: return
+        if (session.authenticated && (message is WireMessage.Identity || message is WireMessage.Proof ||
+                message is WireMessage.Connection)) return
         val mayChangeData = message is WireMessage.Proof || message is WireMessage.Connection ||
-            message is WireMessage.GraphResponse || message is WireMessage.GraphComplete || message is WireMessage.Content || message is WireMessage.Bundle
+            message is WireMessage.Records || (message is WireMessage.Image && message.last)
         val before = if (mayChangeData && sessions.keys.any { it != endpoint }) callbacks.inventory(InventoryScope.Local) else null
         try {
             when (message) {
@@ -246,87 +275,18 @@ class SyncEngine(
                     session.remoteConnection = connection
                     finishAuthentication(endpoint)
                 }
-                is WireMessage.Inventory -> {
+                is WireMessage.Start -> {
                     if (!session.authenticated) return
-                    if (session.busy()) {
-                        val remoteId = session.remoteProfile?.id ?: return
-                        if (session.awaiting != Awaiting.GRAPH_RESPONSE || local.id <= remoteId) return
-                    }
-                    val graph = callbacks.graph(message.inventory)
-                    val inventory = callbacks.inventory(InventoryScope.Graph)
-                    if (graph == null || inventory == null) { fail(endpoint, "The nearby connection graph could not be prepared."); return }
-                    session.syncId = message.id
-                    session.awaiting = Awaiting.GRAPH_COMPLETE
+                    val active = session.exchange
+                    val remote = checkNotNull(session.remoteProfile)
+                    if (active != null && (active.phase != 0 || active.page != 0 ||
+                            active.awaiting != Awaiting.OFFER || local.id <= remote.id)) return
+                    val exchange = Exchange(message.id)
+                    session.exchange = exchange
                     updatePeer(endpoint, PeerStatus.SYNCING)
-                    send(endpoint, WireMessage.GraphResponse(message.id, graph, inventory))
+                    offer(endpoint, exchange, remote.id)
                 }
-                is WireMessage.GraphResponse -> {
-                    if (session.syncId != message.id || session.awaiting != Awaiting.GRAPH_RESPONSE) return
-                    if (!callbacks.applyGraph(message.graph)) { fail(endpoint, "The nearby connection graph could not be applied."); return }
-                    val graph = callbacks.graph(message.inventory)
-                    if (graph == null) { fail(endpoint, "The nearby connection graph could not be prepared."); return }
-                    session.awaiting = Awaiting.CONTENT_INVENTORY
-                    send(endpoint, WireMessage.GraphComplete(message.id, graph))
-                }
-                is WireMessage.GraphComplete -> {
-                    if (session.syncId != message.id || session.awaiting != Awaiting.GRAPH_COMPLETE) return
-                    if (!callbacks.applyGraph(message.graph)) { fail(endpoint, "The nearby connection graph could not be applied."); return }
-                    val inventory = callbacks.inventory(InventoryScope.Content)
-                    if (inventory == null) { fail(endpoint, "The content inventory could not be prepared."); return }
-                    session.awaiting = Awaiting.INVENTORY_REPLY
-                    send(endpoint, WireMessage.ContentInventory(message.id, inventory))
-                }
-                is WireMessage.ContentInventory -> {
-                    if (session.syncId != message.id) return
-                    when (session.awaiting) {
-                        Awaiting.CONTENT_INVENTORY -> {
-                            val inventory = callbacks.inventory(InventoryScope.Content)
-                            if (inventory == null) { fail(endpoint, "The content inventory could not be prepared."); return }
-                            session.peerInventory = message.inventory
-                            session.awaiting = Awaiting.CONTENT
-                            send(endpoint, WireMessage.ContentInventory(message.id, inventory))
-                        }
-                        Awaiting.INVENTORY_REPLY -> {
-                            val recipient = session.remoteProfile?.id ?: return
-                            val bundle = callbacks.bundle(recipient, message.inventory)
-                            if (bundle == null) { fail(endpoint, "The nearby content could not be prepared."); return }
-                            session.awaiting = Awaiting.BUNDLE
-                            send(endpoint, WireMessage.Content(message.id, bundle))
-                        }
-                        else -> return
-                    }
-                }
-                is WireMessage.Content -> {
-                    if (session.syncId != message.id || session.awaiting != Awaiting.CONTENT) return
-                    val recipient = session.remoteProfile?.id ?: return
-                    val inventory = session.peerInventory ?: return
-                    session.peerInventory = null
-                    session.awaiting = Awaiting.COMPLETION
-                    val succeeded = callbacks.applyBundle(message.bundle)
-                    send(endpoint, WireMessage.Bundle(message.id, callbacks.bundle(recipient, inventory), succeeded))
-                }
-                is WireMessage.Bundle -> {
-                    if (session.syncId != message.id || session.awaiting != Awaiting.BUNDLE) return
-                    val remote = session.remoteProfile ?: return
-                    val succeeded = message.requestSucceeded && message.bundle?.let { callbacks.applyBundle(it) } == true
-                    session.syncId = null
-                    session.awaiting = null
-                    if (succeeded) { recordSync(remote.id); updatePeer(endpoint, PeerStatus.CONNECTED) }
-                    else updatePeer(endpoint, PeerStatus.FAILED, "The sync data from the nearby device could not be applied.")
-                    send(endpoint, WireMessage.Completed(message.id, succeeded))
-                    finishSync(endpoint, succeeded)
-                }
-                is WireMessage.Completed -> {
-                    if (session.syncId != message.id || session.awaiting != Awaiting.COMPLETION) return
-                    session.syncId = null
-                    session.awaiting = null
-                    val remote = session.remoteProfile ?: return
-                    if (message.succeeded) {
-                        recordSync(remote.id)
-                        updatePeer(endpoint, PeerStatus.CONNECTED)
-                    } else updatePeer(endpoint, PeerStatus.FAILED, "The nearby device could not apply the sync.")
-                    finishSync(endpoint, message.succeeded)
-                }
+                else -> session.exchange?.let { handleExchange(endpoint, session, it, message) }
             }
         } finally {
             if (before != null) {
@@ -335,6 +295,195 @@ class SyncEngine(
             }
         }
     }
+    private fun progress(endpoint: String, session: Session) {
+        session.deadline?.invalidate()
+        session.deadline = schedule(timing.inactivity) {
+            if (sessions[endpoint] === session) {
+                if (session.busy()) didCompleteSync?.invoke(endpoint, false)
+                fail(endpoint, "Nearby transfer timed out.")
+            }
+        }
+    }
+
+    private fun offer(endpoint: String, x: Exchange, recipient: String) {
+        if (x.cursor == 0) x.source = callbacks.data().records(recipient, x.phase < 2)
+        val page = mutableListOf<SyncRecord>()
+        var size = 0
+        while (x.cursor < x.source.size && page.size < PAGE_SIZE) {
+            val item = x.source[x.cursor]
+            val bytes = SyncCodec.encodeMessage(WireMessage.Records(x.id, x.page, listOf(item))).size
+            if (bytes > PAGE_BYTES) {
+                x.cursor++
+                continue
+            }
+            if (size + bytes > PAGE_BYTES) break
+            page.add(item)
+            size += bytes
+            x.cursor++
+        }
+        x.records = page
+        x.last = x.cursor == x.source.size
+        x.awaiting = Awaiting.REQUEST
+        send(endpoint, WireMessage.Offer(x.id, x.phase, x.page, x.last, x.records.map { it.info }))
+    }
+
+    private fun handleExchange(endpoint: String, session: Session, x: Exchange, message: WireMessage) {
+        when (message) {
+            is WireMessage.Offer -> {
+                require(x.awaiting == Awaiting.OFFER && message.id == x.id && message.page == x.page && message.phase == x.phase)
+                require(message.items.size <= PAGE_SIZE && (message.last || message.items.isNotEmpty()))
+                require(message.items.all { (it.kind == "profile" || it.kind == "connection") == (x.phase < 2) })
+                val scope = if (x.phase < 2) InventoryScope.Graph else InventoryScope.Content
+                val local = x.inventory ?: checkNotNull(callbacks.inventory(scope)).also { x.inventory = it }
+                val indices = message.items.indices.filter { message.items[it].missingFrom(local) }
+                x.last = message.last
+                x.expected = indices.map { message.items[it] }
+                x.awaiting = Awaiting.RECORDS
+                send(endpoint, WireMessage.Request(x.id, x.page, indices))
+            }
+            is WireMessage.Request -> {
+                require(x.awaiting == Awaiting.REQUEST && message.id == x.id && message.page == x.page)
+                require(message.indices.size <= x.records.size && message.indices.zipWithNext().all { it.first < it.second })
+                x.records = message.indices.map { x.records[it] }
+                x.awaiting = Awaiting.FETCH_OR_ACK
+                send(endpoint, WireMessage.Records(x.id, x.page, x.records))
+            }
+            is WireMessage.Records -> {
+                require(x.awaiting == Awaiting.RECORDS && message.id == x.id && message.page == x.page)
+                require(message.records.map { it.info } == x.expected)
+                x.records = message.records
+                consume(endpoint, session, x)
+            }
+            is WireMessage.Fetch -> {
+                require(x.awaiting == Awaiting.FETCH_OR_ACK && message.id == x.id && message.page == x.page)
+                val record = x.records[message.record]
+                require(message.image in record.info.hashes.indices && message.offset == x.offset)
+                if (x.outgoing == null) {
+                    require(message.record > x.record || (message.record == x.record && message.image >= x.image))
+                    x.record = message.record
+                    x.image = message.image
+                    x.outgoing = callbacks.data().media(record, x.image) ?: byteArrayOf()
+                }
+                require(message.record == x.record && message.image == x.image)
+                val data = checkNotNull(x.outgoing)
+                require(data.size <= ImagePolicy.MAXIMUM_BYTES)
+                if (data.isEmpty()) x.missingMedia = true
+                val end = minOf(x.offset + WINDOW, data.size)
+                val response = WireMessage.Image(x.id, x.page, x.record, x.image, x.offset,
+                    data.copyOfRange(x.offset, end), end == data.size)
+                if (response.last) {
+                    x.outgoing = null
+                    x.image++
+                    x.offset = 0
+                } else x.offset = end
+                send(endpoint, response)
+            }
+            is WireMessage.Image -> {
+                require(x.awaiting == Awaiting.IMAGE && message.id == x.id && message.page == x.page)
+                require(message.record == x.record && message.image == x.image && message.offset == x.incoming.size())
+                require(message.data.size <= WINDOW && (message.last || message.data.size == WINDOW))
+                require(message.offset + message.data.size <= ImagePolicy.MAXIMUM_BYTES)
+                x.incoming.write(message.data)
+                if (!message.last) {
+                    fetch(endpoint, x)
+                    return
+                }
+                val bytes = x.incoming.toByteArray()
+                x.incoming = ByteArrayOutputStream()
+                val record = x.records[x.record]
+                if (bytes.isEmpty()) {
+                    x.missingMedia = true
+                    // The source lost this file. Allow the reverse phase to repair it.
+                    x.record++
+                    x.image = 0
+                } else if (record is SyncRecord.Publication) {
+                    callbacks.data().stage(record.value, x.image, bytes)
+                    x.image++
+                } else {
+                    require(record is SyncRecord.Photo && PostImage(record.value.imageHash).matches(bytes))
+                    check(callbacks.applyRecords(listOf(record), bytes))
+                    x.record++
+                    x.image = 0
+                }
+                consume(endpoint, session, x)
+            }
+            is WireMessage.Ack -> {
+                require(x.awaiting == Awaiting.FETCH_OR_ACK && message.id == x.id && message.page == x.page && x.outgoing == null)
+                advance(endpoint, session, x, sentPage = true)
+            }
+            else -> error("Unexpected sync message.")
+        }
+    }
+
+    private fun fetch(endpoint: String, x: Exchange) {
+        x.awaiting = Awaiting.IMAGE
+        send(endpoint, WireMessage.Fetch(x.id, x.page, x.record, x.image, x.incoming.size()))
+    }
+
+    private fun consume(endpoint: String, session: Session, x: Exchange) {
+        while (x.record < x.records.size) {
+            val record = x.records[x.record]
+            // The graph phase may have rejected an author's profile. Keep wire indices intact.
+            val authors = checkNotNull(x.inventory).profiles
+            if (record is SyncRecord.Photo && record.value.profileId !in authors) {
+                x.record++
+                continue
+            }
+            if (record is SyncRecord.Publication) {
+                if (record.value.posterId !in authors || !TextLimit.DESCRIPTION.acceptsSigned(record.value.description)) {
+                    x.record++
+                    continue
+                }
+                val images = record.value.images
+                // Verify the signed hash list before consulting the local image store.
+                if (x.image == 0) callbacks.data().validatePost(record.value, checkNotNull(profile).id)
+                while (x.image < images.size && callbacks.data().hasImage(images[x.image])) x.image++
+            }
+            if (x.image < record.info.hashes.size) {
+                fetch(endpoint, x)
+                return
+            }
+            val start = x.record++
+            while (x.record < x.records.size && x.records[x.record].info.hashes.isEmpty()) x.record++
+            check(callbacks.applyRecords(x.records.subList(start, x.record), null))
+            x.image = 0
+        }
+        send(endpoint, WireMessage.Ack(x.id, x.page))
+        if (sessions[endpoint] === session) advance(endpoint, session, x, sentPage = false)
+    }
+
+    private fun advance(endpoint: String, session: Session, x: Exchange, sentPage: Boolean) {
+        x.page++
+        x.record = 0
+        x.image = 0
+        x.records = emptyList()
+        x.expected = emptyList()
+        if (x.last) {
+            x.phase++
+            x.cursor = 0
+            x.source = emptyList()
+            x.inventory = null
+        }
+        val remote = checkNotNull(session.remoteProfile)
+        if (x.phase == 4) {
+            session.exchange = null
+            session.deadline?.invalidate()
+            if (x.missingMedia) {
+                updatePeer(endpoint, PeerStatus.FAILED, "Some nearby images were unavailable.")
+            } else {
+                recordSync(remote.id)
+                updatePeer(endpoint, PeerStatus.CONNECTED)
+            }
+            finishSync(endpoint, !x.missingMedia)
+        } else if (sentPage != x.last) {
+            // The sender keeps its turn between pages and hands it over at the phase boundary.
+            offer(endpoint, x, remote.id)
+        } else {
+            x.awaiting = Awaiting.OFFER
+            progress(endpoint, session)
+        }
+    }
+
     private fun finishAuthentication(endpoint: String) {
         val session = sessions[endpoint] ?: return
         val local = profile ?: return
@@ -343,6 +492,7 @@ class SyncEngine(
         val remoteConnection = session.remoteConnection ?: return
         if (session.authenticated) return
         if (!callbacks.establishConnection(remote, localConnection, remoteConnection)) { fail(endpoint, "Could not save the nearby connection."); return }
+        session.deadline?.invalidate()
         session.authenticated = true
         updatePeer(endpoint, PeerStatus.CONNECTED)
         if (local.id < remote.id) beginSync(endpoint, SyncReason.PEER_CONNECTED)
@@ -355,14 +505,11 @@ class SyncEngine(
                 (reason == SyncReason.LOCAL_DATA_CHANGED && session.followUpReason != SyncReason.MANUAL)) session.followUpReason = reason
             return
         }
-        val inventory = callbacks.inventory(InventoryScope.Graph)
-        if (inventory == null) { scheduleFallback(endpoint); return }
         val id = UUID.randomUUID()
-        session.syncId = id
-        session.awaiting = Awaiting.GRAPH_RESPONSE
+        session.exchange = Exchange(id)
         updatePeer(endpoint, PeerStatus.SYNCING)
         didStartSync?.invoke(endpoint, reason)
-        send(endpoint, WireMessage.Inventory(id, inventory))
+        send(endpoint, WireMessage.Start(id))
     }
     private fun finishSync(endpoint: String, succeeded: Boolean) {
         didCompleteSync?.invoke(endpoint, succeeded)
@@ -390,7 +537,7 @@ class SyncEngine(
         handler?.invoke(false)
     }
     private fun fail(endpoint: String, message: String) {
-        sessions.remove(endpoint); transfers.remove(endpoint)
+        sessions.remove(endpoint)?.deadline?.invalidate()
         fallbackTimers.remove(endpoint)?.invalidate()
         if (endpoint !in discovered) removePeer(endpoint) else updatePeer(endpoint, PeerStatus.FAILED, message)
         setError(message)
@@ -403,7 +550,8 @@ class SyncEngine(
     override fun didFind(endpoint: String, context: ByteArray): Unit = synchronized(lock) {
         val local = profile ?: return@synchronized
         val announcement = runCatching { SyncCodec.decodeAnnouncement(context) }.getOrNull() ?: return@synchronized
-        if (announcement.protocolVersion != PROTOCOL_VERSION || announcement.profileId == local.id) return@synchronized
+        if (!TextLimit.USERNAME.acceptsSigned(announcement.username) ||
+            announcement.protocolVersion != PROTOCOL_VERSION || announcement.profileId == local.id) return@synchronized
         discovered.add(endpoint)
         val found = peer(endpoint)?.takeIf { it.profileId == announcement.profileId }?.copy(username = announcement.username)
             ?: NearbyPeer(endpoint, announcement.profileId, announcement.username)
@@ -422,6 +570,7 @@ class SyncEngine(
         val local = profile
         val announcement = runCatching { SyncCodec.decodeAnnouncement(context) }.getOrNull()
         if (local == null || mutableState.value.incomingRequest != null || announcement == null ||
+            !TextLimit.USERNAME.acceptsSigned(announcement.username) ||
             announcement.protocolVersion != PROTOCOL_VERSION || announcement.profileId == local.id) {
             respond(false); return@synchronized
         }
@@ -444,17 +593,21 @@ class SyncEngine(
     override fun didReceive(endpoint: String, data: ByteArray): Unit = synchronized(lock) {
         if (endpoint !in sessions || profile == null) return@synchronized
         try {
+            val session = checkNotNull(sessions[endpoint])
+            require(data.size <= 32_768)
             val packet = SyncCodec.decodePacket(data)
-            require(packet.count in 1..10_000 && packet.index in 0 until packet.count && packet.data.size <= CHUNK_SIZE)
-            val incoming = transfers.getOrPut(endpoint) { mutableMapOf() }
-            require(packet.transferId in incoming || incoming.size < 8) { "Too many incomplete nearby transfers." }
-            val transfer = incoming.getOrPut(packet.transferId) { IncomingTransfer(packet.count) }
-            require(transfer.count == packet.count) { "A nearby transfer was inconsistent." }
-            transfer.chunks[packet.index] = packet.data
-            if (transfer.chunks.size == transfer.count) {
-                incoming.remove(packet.transferId)
-                val complete = ByteArrayOutputStream().apply { for (index in 0 until transfer.count) write(transfer.chunks.getValue(index)) }.toByteArray()
-                receive(endpoint, SyncCodec.decodeMessage(complete))
+            require(packet.count in 1..MAX_CHUNKS && packet.data.size in 1..CHUNK_SIZE)
+            val transfer = session.transfer ?: IncomingTransfer(packet.transferId, packet.count)
+            require(transfer.id == packet.transferId && transfer.count == packet.count && packet.index == transfer.next)
+            transfer.bytes.write(packet.data)
+            transfer.next++
+            if (transfer.next < transfer.count) {
+                session.transfer = transfer
+                progress(endpoint, session)
+            } else {
+                session.transfer = null
+                receive(endpoint, SyncCodec.decodeMessage(transfer.bytes.toByteArray()))
+                if (session.authenticated && !session.busy()) session.deadline?.invalidate()
             }
         } catch (failure: Exception) { fail(endpoint, failure.message ?: "A nearby device sent an invalid message.") }
     }
@@ -466,7 +619,7 @@ class SyncEngine(
             PeerConnectionState.REJECTED -> { clearApproval(endpoint); fail(endpoint, "The connection request was declined.") }
             PeerConnectionState.DISCONNECTED -> {
                 val departedProfileId = peer(endpoint)?.profileId
-                clearApproval(endpoint); sessions.remove(endpoint); transfers.remove(endpoint)
+                clearApproval(endpoint); sessions.remove(endpoint)?.deadline?.invalidate()
                 fallbackTimers.remove(endpoint)?.invalidate()
                 if (endpoint !in discovered) removePeer(endpoint)
                 else updatePeer(endpoint, PeerStatus.AVAILABLE)

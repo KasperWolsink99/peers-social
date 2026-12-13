@@ -65,17 +65,17 @@ final class PeersApplication: ObservableObject {
             self?.isConnected(to: profileId) == true
         }
         syncEngine.makeSyncInventory = { [weak self] scope in self?.makeNearbySyncInventory(scope) }
-        syncEngine.makeSyncGraph = { [weak self] inventory in
-            self?.makeNearbySyncGraph(missingFrom: inventory)
-        }
-        syncEngine.didReceiveSyncGraph = { [weak self] graph in
-            self?.receiveNearbySyncGraph(graph) == true
-        }
-        syncEngine.makeSyncBundle = { [weak self] profileId, inventory in
-            self?.makeNearbySyncBundle(for: profileId, missingFrom: inventory)
-        }
-        syncEngine.didReceiveSyncBundle = { [weak self] bundle in
-            self?.receiveNearbySyncBundle(bundle) == true
+        syncEngine.dataService = { [weak self] in self?.syncDataService }
+        syncEngine.applyRecords = { [weak self] records, photoData in
+            guard let self, let service = self.syncDataService, let current = self.currentProfile else {
+                throw SyncError.invalidTransfer
+            }
+            defer {
+                self.loadProfiles()
+                self.loadPosts()
+            }
+            try service.applyRecords(records, photoData: photoData, profiles: self.profiles, current: current)
+            try self.refreshCurrentProfileConnectionCount()
         }
         bootstrapStorage()
     }
@@ -103,11 +103,6 @@ final class PeersApplication: ObservableObject {
         connectionIdsByProfile[profileId, default: []]
             .compactMap { profiles[$0] }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
-
-    func canViewPosts(from profile: Profile) -> Bool {
-        ContentVisibility.canViewPosts(from: profile, viewerId: currentProfile?.id,
-                                       distances: profileDistances)
     }
 
     func introducers(for profileId: ProfileID) -> [Profile] {
@@ -138,13 +133,17 @@ final class PeersApplication: ObservableObject {
         }
 
         do {
+            guard TextLimit.username.accepts(username), TextLimit.name.accepts(name), TextLimit.bio.accepts(bio) else {
+                profileState = .needsProfile(errorMessage: "Provide a username and name within the profile text limits.")
+                return
+            }
             let imageData = try imageData.map { try ImagePolicy.prepare($0, frame: .profile) }
             let identity = try identityService.loadIdentity() ?? identityService.createIdentity()
             let factory = SignedEntityFactory(identity: identity)
             let profile = try factory.profile(
-                username: username.trimmingCharacters(in: .whitespacesAndNewlines),
-                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                bio: bio.trimmingCharacters(in: .whitespacesAndNewlines),
+                username: username.trimmedInput,
+                name: name.trimmedInput,
+                bio: bio.trimmedInput,
                 postVisibility: postVisibility
             )
             try profileRepository.saveCurrent(profile)
@@ -190,11 +189,15 @@ final class PeersApplication: ObservableObject {
             return false
         }
         do {
+            guard TextLimit.bio.accepts(bio) else {
+                postErrorMessage = "Bio is too long."
+                return false
+            }
             let newImageData = try newImageData.map { try ImagePolicy.prepare($0, frame: .profile) }
             let updated = try entityFactory.profile(
                 username: profile.username,
                 name: profile.name,
-                bio: bio.trimmingCharacters(in: .whitespacesAndNewlines),
+                bio: bio.trimmedInput,
                 postVisibility: profile.postVisibility,
                 connectionCount: profile.connectionCount,
                 revision: profile.revision + 1
@@ -236,16 +239,20 @@ final class PeersApplication: ObservableObject {
 
     @discardableResult
     func savePost(description: String, imageData: [Data], posterId: ProfileID) -> Bool {
-        guard let postRepository, let entityFactory else {
+        guard let postRepository, let entityFactory, let currentProfile else {
             postErrorMessage = "The database or signing key is unavailable."
             return false
         }
 
         do {
+            guard TextLimit.description.accepts(description) else {
+                postErrorMessage = "Description is too long."
+                return false
+            }
             let imageData = try imageData.map { try ImagePolicy.prepare($0, frame: .post) }
             let post = try entityFactory.post(
-                description: description.trimmingCharacters(in: .whitespacesAndNewlines),
-                imageData: imageData, createdAt: clock.now
+                description: description.trimmedInput,
+                imageData: imageData, postVisibility: currentProfile.postVisibility, createdAt: clock.now
             )
             guard post.posterId == posterId else { throw IdentityError.missingPrivateKey }
             do {
@@ -315,8 +322,8 @@ final class PeersApplication: ObservableObject {
         }
 
         guard posts.contains(where: { $0.id == postId }) else { return false }
-        let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedBody.isEmpty else { return false }
+        let trimmedBody = body.trimmedInput
+        guard TextLimit.comment.acceptsSigned(trimmedBody) else { return false }
 
         do {
             let comment = try entityFactory.comment(postId: postId, body: trimmedBody, createdAt: clock.now)
@@ -544,8 +551,7 @@ final class PeersApplication: ObservableObject {
             let loadedPosts = try postRepository.loadPosts().filter { post in
                 guard let author = profiles[post.posterId],
                       SignedEntityVerifier.verify(post, author: author) else { return false }
-                return ContentVisibility.canViewPosts(from: author, viewerId: currentProfile.id,
-                                                      distances: distances)
+                return ContentVisibility.permits(post: post, distance: distances[post.posterId])
             }
             var loadedImages: [Data: Data] = [:]
 
@@ -569,7 +575,8 @@ final class PeersApplication: ObservableObject {
         guard let interactionRepository else { return }
 
         do {
-            let likes = try interactionRepository.loadLikes()
+            let visibleIds = Set(posts.map(\.id))
+            let likes = try interactionRepository.loadLikes().filter { visibleIds.contains($0.postId) }
             likeCounts = Dictionary(grouping: likes.filter(\.isLiked), by: \.postId).mapValues(\.count)
             if case .ready(let profile) = profileState {
                 likeSequences = Dictionary(
@@ -584,7 +591,7 @@ final class PeersApplication: ObservableObject {
             }
 
             commentsByPost = Dictionary(
-                grouping: try interactionRepository.loadComments(),
+                grouping: try interactionRepository.loadComments().filter { visibleIds.contains($0.postId) },
                 by: \.postId
             )
         } catch {
@@ -642,39 +649,6 @@ final class PeersApplication: ObservableObject {
     private func makeNearbySyncInventory(_ scope: InventoryScope) -> NearbySyncInventory? {
         do {
             return try syncDataService?.makeInventory(scope)
-        } catch {
-            postErrorMessage = error.localizedDescription
-            return nil
-        }
-    }
-
-    private func makeNearbySyncGraph(missingFrom inventory: NearbySyncInventory) -> NearbySyncGraph? {
-        do {
-            return try syncDataService?.makeGraph(missingFrom: inventory)
-        } catch {
-            postErrorMessage = error.localizedDescription
-            return nil
-        }
-    }
-
-    private func receiveNearbySyncGraph(_ graph: NearbySyncGraph) -> Bool {
-        guard let syncDataService else { return false }
-        do {
-            try syncDataService.applyGraph(graph, profiles: profiles)
-            try refreshCurrentProfileConnectionCount()
-            loadProfiles()
-            loadPosts()
-            return true
-        } catch {
-            postErrorMessage = error.localizedDescription
-            return false
-        }
-    }
-
-    private func makeNearbySyncBundle(for recipientId: ProfileID,
-                                      missingFrom inventory: NearbySyncInventory) -> NearbySyncBundle? {
-        do {
-            return try syncDataService?.makeBundle(for: recipientId, missingFrom: inventory)
         } catch {
             postErrorMessage = error.localizedDescription
             return nil

@@ -104,6 +104,10 @@ per-test storage, and logcat capture.
 reload and duplicate rejection after a process restart on both Android and iOS. Existing profile assertions
 and `AppClient` are shared without platform branches.
 
+`test_text_limits.py` covers Unicode scalar boundaries, whitespace, optional
+empty fields, rejection and retry. The peer scenarios also check that oversized
+signed fields cannot be trimmed into valid records or prevent unrelated imports.
+
 The full suite also includes `test_posts.py`, `test_http_contract.py`,
 `test_local_content.py`, `test_content_persistence.py` and all deletion tests. Local interaction scenarios cover attribution/trimming, image
 hashes, increasing like sequences, empty-comment rejection, missing content and
@@ -263,8 +267,13 @@ of unrelated content. Comment deletion likewise checks that the surrounding post
 and interactions remain intact. It also covers ownership rejection, ordinary
 socket sync, repeated sync, offline/stale content, deletion arriving first,
 and tampered tombstones before and after content. A three-device scenario checks
-that an offline comment deletion reaches a friend after the post author reduces
-visibility from two hops to one.
+that an offline comment deletion reaches a friend after the post author changes
+the default from two hops to one. The original post remains visible two hops
+away while the new post, its media and its interactions stay within one hop.
+
+Peer sync scenarios check that changing the default in either direction preserves
+signed limits, and that altering a post limit invalidates the signed post and
+prevents import of its images and interactions.
 
 Single-app deletion cases use the normal launcher. Two-app cases
 use `peer_apps` and `PeerRelay`, with real independent app databases/identities.

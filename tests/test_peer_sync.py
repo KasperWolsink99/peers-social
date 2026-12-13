@@ -74,27 +74,115 @@ def test_posts_sync_both_directions_after_approval(peer_apps, photo_bytes, galle
     wait_post(bob, first)
     wait_post(alice, second)
     messages = list(sync_messages(relay.collected_payloads("alice", "bob")))
-    assert [name for _, name, _ in messages[:8]] == [
-        "syncInventory", "syncGraphResponse", "syncGraphComplete", "syncContentInventory",
-        "syncContentInventory", "syncContent", "syncBundle", "syncCompleted",
-    ]
-    for sender, name, fields in messages[:2]:
-        inventory = fields["inventory"]
-        assert inventory["profiles"] and inventory["connections"]
-        for field in ("posts", "images", "likes", "comments", "profilePhotos", "deletions"):
-            assert not inventory[field]
-    assert {sender for sender, _, _ in messages[3:5]} == {"alice", "bob"}
-    for sender, _, fields in messages[3:5]:
-        assert "bundle" not in fields
-        post = first if sender == "alice" else second
-        assert fields["inventory"]["posts"] == [post["id"]]
-        assert set(fields["inventory"]["images"]) == {image["hash"] for image in post["images"]}
-    for _, _, fields in messages[5:7]:
-        assert "inventory" not in fields
+    assert messages[0][1] == "syncStart"
+    offers = [(sender, fields) for sender, name, fields in messages if name == "syncOffer"]
+    assert [fields["phase"] for _, fields in offers] == [0, 1, 2, 3]
+    assert [fields["page"] for _, name, fields in messages if name == "syncAck"] == list(range(4))
+    for _, fields in offers[:2]:
+        assert {item["kind"] for item in fields["items"]} == {"profile", "connection"}
+    for sender, post in (("alice", first), ("bob", second)):
+        outgoing = [(name, fields) for source, name, fields in messages if source == sender]
+        items = [item for name, fields in outgoing if name == "syncOffer" for item in fields["items"]]
+        info = next(item for item in items if item["key"] == post["id"])
+        assert info["hashes"] == [image["hash"] for image in post["images"]]
+        assert "description" not in info
+        records = [r for name, fields in outgoing if name == "syncRecords" for r in fields["records"]]
+        assert [r["post"]["_0"]["id"] for r in records if "post" in r] == [post["id"]]
+        assert "imageBase64" not in json.dumps(records)
+        chunks = [fields for name, fields in outgoing if name == "syncImage"]
+        for index, image in enumerate(post["images"]):
+            parts = [part for part in chunks if part["image"] == index]
+            assert parts[-1]["last"]
+            assert b"".join(base64.b64decode(part["data"]) for part in parts) == base64.b64decode(image["imageBase64"])
+    relay.capture_payloads("alice", "bob")
     alice.sync()
     wait_synced(alice)
     wait_synced(bob)
+    repeat = list(sync_messages(relay.collected_payloads("alice", "bob")))
+    assert any(name == "syncAck" for _, name, _ in repeat)
+    assert all(not fields["indices"] for _, name, fields in repeat if name == "syncRequest")
+    assert all(name not in ("syncImage", "syncFetch") for _, name, _ in repeat)
     assert len(alice.get_feed()) == len(bob.get_feed()) == 2
+
+
+def test_post_limits_survive_default_changes_and_sync(peer_apps, gallery):
+    alice, bob, relay = prepare(peer_apps)
+    private = alice.create_post("Friends only", gallery[0])
+    original = alice.storage()["posts"][0]
+    alice.update_post_visibility(2)
+    extended = alice.create_post("Friends of friends", gallery[1])
+    alice.update_post_visibility(1)
+    assert private["postVisibility"] == 1
+    assert extended["postVisibility"] == 2
+    signed = {p["id"]: p for p in alice.storage()["posts"]}
+    assert signed[private["id"]] == original
+    discover(alice, bob, relay)
+    connect(alice, bob)
+    for post in (private, extended):
+        wait_post(bob, post)
+    assert {p["id"]: p for p in bob.storage()["posts"]} == signed
+
+
+def test_tampered_post_limit_rejects_post_media_and_interactions(peer_apps, photo_bytes):
+    alice, bob, relay = prepare(peer_apps)
+    discover(alice, bob, relay)
+    connect(alice, bob)
+    relay.set_nearby("alice", "bob", False)
+    for app in (alice, bob):
+        wait_until(app.peers, lambda state: not state["peers"])
+    post = alice.create_post("Friends only", photo_bytes)
+    alice.add_comment(post["id"], "Private reply")
+    alice.toggle_like(post["id"])
+    bundle = alice.export_bundle(bob.get_profile()["id"])
+    bundle["posts"][0]["postVisibility"] = 2
+    bob.import_bundle(bundle)
+    state = bob.storage()
+    assert state["posts"] == state["likes"] == state["comments"] == []
+    assert not bob.image_exists(post["images"][0]["hash"])
+    bundle["posts"][0]["postVisibility"] = 1
+    bob.import_bundle(bundle)
+    wait_post(bob, post)
+
+
+def test_new_two_hop_peer_receives_older_post_after_default_reduction(three_peer_apps, gallery):
+    alice, bob, charlie, relay = three_peer_apps
+    alice.create_profile(postVisibility=2)
+    bob.create_profile(username="bob", name="Bob")
+    charlie.create_profile(username="charlie", name="Charlie")
+    wait_until(relay.registered, lambda endpoints: endpoints == {"alice", "bob", "charlie"})
+
+    older = alice.create_post("Friends of friends", gallery[0])
+    reply = alice.add_comment(older["id"], "Shared reply")
+    alice.toggle_like(older["id"])
+    assert alice.update_post_visibility(1)["postVisibility"] == 1
+    newer = alice.create_post("Friends only", gallery[1])
+    alice.add_comment(newer["id"], "Private reply")
+    alice.toggle_like(newer["id"])
+
+    discover(alice, bob, relay)
+    connect(alice, bob)
+    wait_post(bob, older)
+    wait_post(bob, newer)
+    local = bob.storage()
+    for field in ("comments", "likes"):
+        assert {item["postId"] for item in local[field]} == {older["id"], newer["id"]}
+
+    # Charlie first meets Bob after Alice has left, so only Bob can supply the post.
+    relay.set_nearby("alice", "bob", False)
+    wait_until(bob.peers, lambda state: not state["peers"])
+    relay.set_nearby("bob", "charlie")
+    wait_until(bob.peers, lambda s: any(p["endpointId"] == "charlie" for p in s["peers"]))
+    bob.connect("charlie")
+    wait_until(charlie.peers, lambda s: s.get("incomingRequest", {}).get("endpointId") == "bob")
+    charlie.respond("bob", True)
+    wait_synced(charlie)
+
+    assert charlie.get_feed() == [older]
+    received = charlie.storage()
+    assert [p["id"] for p in received["posts"]] == [older["id"]]
+    assert received["comments"] == [reply]
+    assert received["likes"] == [like for like in local["likes"] if like["postId"] == older["id"]]
+    assert not charlie.image_exists(newer["images"][0]["hash"])
 
 
 def test_two_hop_profile_photo_and_friends_only_post(three_peer_apps, photo_bytes):
@@ -104,6 +192,7 @@ def test_two_hop_profile_photo_and_friends_only_post(three_peer_apps, photo_byte
     recipient = charlie.create_profile(username="charlie", name="Charlie")
     wait_until(relay.registered, lambda endpoints: endpoints == {"alice", "bob", "charlie"})
     post = alice.create_post("Direct friends only", photo_bytes)
+    alice.update_post_visibility(2)
     discover(alice, bob, relay)
     connect(alice, bob)
     wait_post(bob, post)
@@ -124,16 +213,14 @@ def test_two_hop_profile_photo_and_friends_only_post(three_peer_apps, photo_byte
 
     messages = list(sync_messages(relay.collected_payloads("bob", "charlie")))
     outgoing = [(name, fields) for sender, name, fields in messages if sender == "bob"]
-    inventory = next(fields["inventory"] for name, fields in outgoing
-                     if name == "syncContentInventory")
-    assert author["id"] in inventory["profilePhotos"]
-    for field in ("posts", "images", "comments"):
-        assert set(inventory[field]) == set(local[field])
-    for field in ("likes", "deletions"):
-        assert inventory[field] == local[field]
-    bundle = next(fields["bundle"] for name, fields in outgoing if name in ("syncContent", "syncBundle"))
-    for field in ("posts", "images", "likes", "comments"):
-        assert not bundle[field]
+    items = [item for name, fields in outgoing if name == "syncOffer" and fields["phase"] >= 2
+             for item in fields["items"]]
+    assert any(item["kind"] == "photo" and item["key"] == author["id"] for item in items)
+    assert {item["kind"] for item in items} <= {"photo", "deletion"}
+    assert post["id"] not in json.dumps(outgoing)
+    assert post["images"][0]["hash"] not in json.dumps(outgoing)
+    records = [r for name, fields in outgoing if name == "syncRecords" for r in fields["records"]]
+    assert all(not ({"post", "comment", "like"} & r.keys()) for r in records)
     assert any(d["entityId"] == removed["id"] for d in charlie.storage()["deletions"])
     assert author["id"] in charlie.inventory()["profilePhotos"]
     assert bob.export_bundle(recipient["id"])["posts"] == []
@@ -179,3 +266,84 @@ def test_disconnected_posts_sync_after_reconnection(peer_apps, photo_bytes):
     wait_synced(bob)
     wait_post(bob, post)
     assert not bob.peers().get("incomingRequest")
+
+
+def test_record_pages_and_shared_image_deduplication(peer_apps, photo_bytes):
+    alice, bob, relay = prepare(peer_apps)
+    first = alice.create_post("Shared photo", photo_bytes)
+    second = alice.create_post("Same photo", photo_bytes)
+    for index in range(35):
+        alice.add_comment(first["id"], f"Comment {index}")
+    relay.capture_payloads("alice", "bob")
+    discover(alice, bob, relay)
+    connect(alice, bob)
+    wait_post(bob, first)
+    wait_post(bob, second)
+    assert len(bob.storage()["comments"]) == 35
+    packets = relay.collected_payloads("alice", "bob")
+    assert all(json.loads(base64.b64decode(data))["count"] <= 16 for _, data in packets)
+    messages = list(sync_messages(packets))
+    pages = [fields for sender, name, fields in messages
+             if sender == "alice" and name == "syncOffer" and fields["phase"] >= 2]
+    assert len(pages) >= 2 and pages[-1]["last"]
+    assert all(0 < len(page["items"]) <= 32 for page in pages)
+    assert sum(name == "syncImage" and fields["last"] for _, name, fields in messages) == 1
+    for page in pages:
+        assert [name for _, name, fields in messages if fields.get("page") == page["page"]
+                and name not in ("syncFetch", "syncImage")] == [
+                    "syncOffer", "syncRequest", "syncRecords", "syncAck"]
+
+
+def test_interrupted_gallery_reuses_completed_images(peer_apps, gallery):
+    alice, bob, relay = prepare(peer_apps)
+    discover(alice, bob, relay)
+    connect(alice, bob)
+    relay.hold_payloads("alice", "bob")
+    post = alice.create_post("Interrupted gallery", gallery)
+    alice.sync()
+    forwarded = []
+
+    def step():
+        forwarded.extend(relay.step_payloads("alice", "bob"))
+        return [(name, fields.get("image")) for _, name, fields in sync_messages(forwarded)]
+
+    # Bob asks for the second image only after the first has been verified and staged.
+    wait_until(step, lambda events: ("syncFetch", 1) in events)
+    relay.set_nearby("alice", "bob", False)
+    for app in (alice, bob):
+        wait_until(app.peers, lambda state: not state["peers"])
+    assert bob.get_feed() == []
+    relay.capture_payloads("alice", "bob")
+    discover(alice, bob, relay)
+    wait_post(bob, post)
+    wait_synced(alice)
+    wait_synced(bob)
+    messages = list(sync_messages(relay.collected_payloads("alice", "bob")))
+    assert [fields["image"] for sender, name, fields in messages
+            if sender == "bob" and name == "syncFetch" and fields["offset"] == 0] == [1, 2, 3, 4]
+
+
+def test_oversized_signed_fields_are_not_trimmed_or_allowed_to_block_other_records(peer_apps, gallery):
+    alice, bob, relay = prepare(peer_apps)
+    discover(alice, bob, relay)
+    connect(alice, bob)
+    relay.set_nearby("alice", "bob", False)
+    for app in (alice, bob):
+        wait_until(app.peers, lambda state: not state["peers"])
+
+    first = alice.create_post("🌍" * 1000, gallery[0])
+    second = alice.create_post("Keep this post", gallery[1])
+    comment = alice.add_comment(second["id"], "🌍" * 500)
+    keep = alice.add_comment(second["id"], "Keep this comment")
+    bundle = alice.export_bundle(bob.get_profile()["id"])
+    # Trimming before signature verification would make these signatures valid again.
+    next(p for p in bundle["posts"] if p["id"] == first["id"])["description"] += " "
+    next(c for c in bundle["comments"] if c["id"] == comment["id"])["body"] += " "
+    bob.import_bundle(bundle)
+    assert bob.get_feed() == [second]
+    assert not bob.image_exists(first["images"][0]["hash"])
+    assert bob.storage()["comments"] == [keep]
+
+    bob.import_bundle(alice.export_bundle(bob.get_profile()["id"]))
+    wait_post(bob, first)
+    assert comment in bob.storage()["comments"]

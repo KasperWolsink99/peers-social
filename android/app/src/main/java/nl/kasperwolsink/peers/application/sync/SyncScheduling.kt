@@ -19,8 +19,9 @@ class ExecutorSyncScheduler : SyncScheduler {
     }
     override fun close() { executor.shutdownNow() }
 }
-data class SyncTiming(val debounce: Double = 5.0, val maximumWait: Double = 30.0, val fallback: Double = 900.0) {
-    init { require(listOf(debounce, maximumWait, fallback).all { it.isFinite() && it > 0 }) }
+data class SyncTiming(val debounce: Double = 5.0, val maximumWait: Double = 30.0, val fallback: Double = 900.0,
+                      val inactivity: Double = 30.0) {
+    init { require(listOf(debounce, maximumWait, fallback, inactivity).all { it.isFinite() && it > 0 }) }
 }
 enum class SyncReason(val value: String) {
     LOCAL_DATA_CHANGED("localDataChanged"), MANUAL("manual"), PEER_CONNECTED("peerConnected"), PERIODIC("periodic"),

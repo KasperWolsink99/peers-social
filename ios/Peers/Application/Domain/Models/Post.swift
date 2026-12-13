@@ -9,11 +9,12 @@ struct PostImage: Codable {
 }
 
 struct Post: Codable {
-    static let currentFormatVersion = 3
+    static let currentFormatVersion = 4
     static let maximumImages = 5
     let id: UUID
     let posterId: ProfileID
     let description: String
+    let postVisibility: PostVisibility
     let images: [PostImage]
     let createdAt: Date
     let formatVersion: Int
