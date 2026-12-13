@@ -10,8 +10,19 @@ android {
         applicationId = "nl.kasperwolsink.peers"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = providers.gradleProperty("peersBuild").orElse("1").get().toInt()
+        versionName = providers.gradleProperty("peersVersion").orElse("0.0.0").get()
+        resValue("string", "peers_display_version",
+            providers.gradleProperty("peersDisplayVersion").orElse("0.0.0-dev").get())
+    }
+    if (providers.gradleProperty("peersSignRelease").orNull == "true") {
+        val releaseKey = signingConfigs.create("release") {
+            storeFile = file(providers.environmentVariable("PEERS_KEYSTORE").get())
+            storePassword = providers.environmentVariable("PEERS_STORE_PASSWORD").get()
+            keyAlias = providers.environmentVariable("PEERS_KEY_ALIAS").get()
+            keyPassword = providers.environmentVariable("PEERS_KEY_PASSWORD").get()
+        }
+        buildTypes.getByName("release").signingConfig = releaseKey
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
