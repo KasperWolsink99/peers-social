@@ -31,9 +31,24 @@ import nl.kasperwolsink.peers.application.sync.*
 
 fun interface ApplicationClock { fun now(): Long }
 
+sealed interface FeedRequest {
+    data object Refresh : FeedRequest
+    data object More : FeedRequest
+    data class Reset(val sort: FeedSort) : FeedRequest
+    data class Detail(val id: UUID?) : FeedRequest
+}
+
+data class FeedFailure(val request: FeedRequest, val message: String)
+
 data class ContentState(
+    val feedFailure: FeedFailure? = null,
     val posts: List<Post> = emptyList(),
-    val postImages: Map<PostImage, ByteArray> = emptyMap(),
+    val sort: FeedSort = FeedSort.RECEIVED,
+    val hasNewPosts: Boolean = false,
+    val feedGeneration: Long = 0,
+    val detail: Post? = null,
+    val revision: Long = 0,
+    val mediaRevision: Long = 0,
     val commentsByPost: Map<UUID, List<Comment>> = emptyMap(),
     val likeCounts: Map<UUID, Int> = emptyMap(),
     val likedPostIds: Set<UUID> = emptySet(),
@@ -78,6 +93,20 @@ class PeersApplication(
     val contentState: StateFlow<ContentState> = mutableContent.asStateFlow()
     private val mutableGraph = MutableStateFlow(GraphState())
     val graphState: StateFlow<GraphState> = mutableGraph.asStateFlow()
+    // Only replace the committed cursor after every read for the new window succeeds.
+    private data class FeedWindow(
+        val rows: List<FeedRow> = emptyList(),
+        val capacity: Int = 10,
+        val distances: Map<String, Int>? = null,
+        val detailId: UUID? = null,
+    )
+    private var window = FeedWindow()
+    private var reading = false
+    private var gridAuthor: String? = null
+    private var grid: List<Post> = emptyList()
+    private val images = object : android.util.LruCache<PostImage, ByteArray>(12 * 1024 * 1024) {
+        override fun sizeOf(key: PostImage, value: ByteArray) = value.size
+    }
     private var repositories: ApplicationRepositories? = null
     private val syncEngine: SyncEngine = SyncEngine(transport, clock, scheduler, object : SyncMetadataStore {
         override fun lastSyncDate(profileId: String) = storage().syncMetadata.lastSyncDate(profileId)
@@ -123,6 +152,12 @@ class PeersApplication(
             repositories?.close()
             repositories = null
             val storage = makeRepositories().also { repositories = it }
+            window = FeedWindow()
+            reading = false
+            images.evictAll()
+            gridAuthor = null
+            grid = emptyList()
+            mutableContent.value = ContentState(sort = storage.posts.sort)
             val profile = storage.profiles.loadCurrent()
             if (profile != null) {
                 check(verifyProfile(profile)) { "The saved profile has an invalid signature." }
@@ -131,7 +166,8 @@ class PeersApplication(
             mutableState.value = profile?.let { ProfileState.Ready(it) } ?: ProfileState.NeedsProfile()
             if (profile != null) {
                 refreshConnectionCount()
-                reloadContent()
+                // A feed read failure is recoverable without reopening the identity or database.
+                runCatching { reloadContent() }
                 syncEngine.start(checkNotNull(currentProfile), identity())
             }
         } catch (error: Exception) {
@@ -206,7 +242,7 @@ class PeersApplication(
     }
 
     private fun storage(): ApplicationRepositories = checkNotNull(repositories) { "The database is unavailable." }
-    private fun syncData() = SyncDataService(storage())
+    private fun syncData() = SyncDataService(storage(), clock)
     private fun <T> syncRead(action: () -> T): T? = try { action() } catch (error: Exception) {
         mutableContent.value = mutableContent.value.copy(error = error.message ?: "Could not prepare sync data.")
         null
@@ -255,7 +291,7 @@ class PeersApplication(
     }
 
     @Synchronized
-    fun createPost(description: String, images: List<ByteArray>): Post = contentAction {
+    fun createPost(description: String, images: List<ByteArray>, createdAt: Long? = null): Post = contentAction {
         val signer = identity()
         require(images.size in 1..nl.kasperwolsink.peers.application.domain.MAX_POST_IMAGES) { "Choose between one and five pictures." }
         if (!TextLimit.DESCRIPTION.accepts(description)) {
@@ -263,16 +299,17 @@ class PeersApplication(
         }
         val preparedImages = images.map { ImagePolicy.prepare(it, ImagePolicy.Frame.POST) }
         val post = signer.post(description.trimInput(), preparedImages,
-            checkNotNull(currentProfile).postVisibility, clock.now())
+            checkNotNull(currentProfile).postVisibility, createdAt ?: clock.now())
         try {
             post.images.zip(preparedImages).forEach { (image, data) -> storage().posts.saveImage(image, data) }
-            storage().posts.save(post)
+            storage().posts.save(post, post.createdAt)
         } catch (error: Exception) {
             runCatching { storage().posts.removeUnusedImages() }
             throw error
         }
-        reloadContent()
+        // The post is durable. A failed refresh must never ask the composer to save it again.
         syncEngine.requestSync(SyncReason.LOCAL_DATA_CHANGED)
+        runCatching { reloadContent() }
         post
     }
 
@@ -293,7 +330,7 @@ class PeersApplication(
     fun toggleLike(postId: UUID): Boolean = contentAction {
         val signer = identity()
         requirePost(postId)
-        val previous = storage().interactions.loadLikes().firstOrNull {
+        val previous = storage().interactions.loadLikes(postId).firstOrNull {
             it.postId == postId && it.profileId == signer.profileId
         }
         val liked = previous?.isLiked != true
@@ -303,7 +340,7 @@ class PeersApplication(
         liked
     }
 
-    private fun requirePost(id: UUID): Post = mutableContent.value.posts.firstOrNull { it.id == id }
+    private fun requirePost(id: UUID): Post = storage().posts.row(id)?.post?.takeIf(::visible)
         ?: throw ContentRejected(ContentRejection.NOT_FOUND, "Post not found.")
 
     @Synchronized
@@ -322,7 +359,7 @@ class PeersApplication(
     @Synchronized
     fun deleteComment(id: UUID): Unit = contentAction {
         val signer = identity()
-        val comment = mutableContent.value.commentsByPost.values.flatten().firstOrNull { it.id == id }
+        val comment = storage().interactions.comment(id)?.also { requirePost(it.postId) }
             ?: throw ContentRejected(ContentRejection.NOT_FOUND, "Comment not found.")
         if (comment.authorId != signer.profileId) throw ContentRejected(ContentRejection.NOT_AUTHOR,
             "Only the author can delete this comment.")
@@ -334,7 +371,7 @@ class PeersApplication(
     }
 
     @Synchronized
-    fun reloadContent(): Unit = contentAction {
+    fun reloadContent(): Unit = feedAction(FeedRequest.Refresh) {
         val profile = checkNotNull(currentProfile) { "Create a profile first." }
         val storage = storage()
         val profiles = storage.profiles.loadProfiles().associateBy { it.id }
@@ -343,26 +380,273 @@ class PeersApplication(
         val adjacency = ConnectionGraph.adjacency(profiles, connections)
         val photos = storage.photos.loadPhotos().mapNotNull { photo ->
             val author = profiles[photo.profileId]
-            storage.photos.loadImage(photo.profileId)?.takeIf { author != null && verifyPhoto(photo, author, it) }
+            val cached = mutableGraph.value.profilePhotos[photo.profileId]?.takeIf { PostImage(photo.imageHash).matches(it) }
+            (cached ?: storage.photos.loadImage(photo.profileId))?.takeIf { author != null && verifyPhoto(photo, author, it) }
                 ?.let { photo.profileId to it }
         }.toMap()
         mutableGraph.value = GraphState(profiles, photos, reachability.distances.filterValues { it == 1 }.keys,
             profiles.keys.associateWith { adjacency[it].orEmpty() }, reachability.distances, reachability.introducers)
-        val posts = storage.posts.loadPosts().filter { post ->
-            profiles[post.posterId]?.let { author ->
-                ContentVisibility.permits(post, reachability.distances[post.posterId]) && verifyPost(post, author)
-            } == true
+        reconcile()
+    }
+
+    private fun visible(post: Post): Boolean {
+        val graph = mutableGraph.value
+        val author = graph.profiles[post.posterId] ?: return false
+        return ContentVisibility.permits(post, graph.distances[post.posterId]) && verifyPost(post, author)
+    }
+
+    // Advance past rejected rows too. A short physical page is the only end marker.
+    private fun page(sort: FeedSort, after: FeedRow?, count: Int, author: String? = null): List<FeedRow> {
+        val result = mutableListOf<FeedRow>()
+        var cursor = after
+        while (result.size < count) {
+            val limit = minOf(10, count - result.size)
+            val rows = storage().posts.page(sort, cursor, limit, author)
+            for (row in rows) if (visible(row.post)) result.add(row)
+            if (rows.size < limit) break
+            cursor = rows.last()
         }
-        val postIds = posts.map { it.id }.toSet()
-        val images = posts.flatMap { post -> post.images.mapNotNull { image -> storage.posts.loadImage(image)?.let { image to it } } }.toMap()
-        val likes = storage.interactions.loadLikes().filter { it.postId in postIds }
-        mutableContent.value = ContentState(
-            posts = posts, postImages = images,
-            commentsByPost = storage.interactions.loadComments().filter { it.postId in postIds }.groupBy { it.postId },
-            likeCounts = likes.filter { it.isLiked }.groupingBy { it.postId }.eachCount(),
-            likedPostIds = likes.filter { it.profileId == profile.id && it.isLiked }.map { it.postId }.toSet(),
-        )
-        storage.posts.removeUnusedImages()
+        return result
+    }
+
+    @Synchronized
+    fun profilePosts(id: String): List<Post> {
+        if (gridAuthor != id) {
+            grid = page(FeedSort.CREATED, null, Int.MAX_VALUE, id).map { it.post }
+            gridAuthor = id
+        }
+        return grid
+    }
+
+    @Synchronized
+    fun closeGrid(id: String) {
+        if (gridAuthor == id) {
+            gridAuthor = null
+            grid = emptyList()
+        }
+    }
+
+    @Synchronized
+    fun image(image: PostImage): ByteArray? = images.get(image)
+        ?: storage().posts.loadImage(image)?.also { images.put(image, it) }
+
+    @Synchronized
+    fun trackReading(value: Boolean) {
+        if (!value && mutableContent.value.hasNewPosts) showNewPosts() else reading = value
+    }
+
+    @Synchronized
+    fun retryFeed() {
+        when (val request = mutableContent.value.feedFailure?.request) {
+            FeedRequest.Refresh, null -> reloadContent()
+            FeedRequest.More -> more()
+            is FeedRequest.Reset -> resetFeed(request.sort)
+            is FeedRequest.Detail -> showDetail(request.id)
+        }
+    }
+
+    @Synchronized
+    fun dismissFeedFailure() {
+        mutableContent.value = mutableContent.value.copy(feedFailure = null)
+    }
+
+    private inline fun feedAction(request: FeedRequest, action: () -> Unit) {
+        try {
+            action()
+            val state = mutableContent.value
+            val pending = state.feedFailure?.request
+            // A reset replaces the entire timeline. Detail navigation is independent.
+            val resolved = pending == request ||
+                (request is FeedRequest.Reset && (pending == FeedRequest.More || pending is FeedRequest.Reset)) ||
+                (request is FeedRequest.Detail && pending is FeedRequest.Detail)
+            if (resolved || state.error != null) {
+                mutableContent.value = state.copy(error = null, feedFailure = if (resolved) null else state.feedFailure)
+            }
+        } catch (error: Exception) {
+            val failure = FeedFailure(request, error.message ?: "Could not load posts.")
+            mutableContent.value = mutableContent.value.copy(feedFailure = failure)
+            throw error
+        }
+    }
+
+    @Synchronized
+    fun showNewPosts() {
+        resetFeed(mutableContent.value.sort)
+    }
+
+    @Synchronized
+    fun showDetail(id: UUID?) {
+        if (window.detailId == id) {
+            if (mutableContent.value.feedFailure?.request is FeedRequest.Detail) dismissFeedFailure()
+            return
+        }
+        feedAction(FeedRequest.Detail(id)) { publish(window.copy(detailId = id)) }
+    }
+
+    @Synchronized
+    fun sortFeed(sort: FeedSort) {
+        if (sort != mutableContent.value.sort) resetFeed(sort)
+    }
+
+    private fun resetFeed(sort: FeedSort) {
+        feedAction(FeedRequest.Reset(sort)) {
+            val first = page(sort, null, 10)
+            publish(window.copy(rows = first, capacity = 10), sort, pending = false, reset = true)
+        }
+    }
+
+    @Synchronized
+    fun more(expectedTail: UUID? = null, generation: Long? = null) {
+        val current = mutableContent.value
+        val tail = window.rows.lastOrNull()
+        if (generation != null && (current.feedGeneration != generation || tail?.post?.id != expectedTail)) return
+        feedAction(FeedRequest.More) {
+            val next = page(current.sort, tail, 10)
+            if (next.isEmpty()) return@feedAction
+            val rows = window.rows + next
+            publish(window.copy(rows = rows, capacity = rows.size))
+        }
+    }
+
+    @Synchronized
+    fun feedSnapshot() = window.rows
+
+    private fun reconcile() {
+        val old = window.distances.orEmpty()
+        val repo = storage().posts
+        val interactions = storage().interactions
+        val distances = mutableGraph.value.distances
+        val sort = mutableContent.value.sort
+        val order = compareByDescending<FeedRow> { it.time(sort) }.thenByDescending { it.post.id.toString() }
+        val changed = (old.keys + distances.keys).filter { old[it] != distances[it] }
+        val deleted = interactions.deletedPosts
+        val structural = window.distances == null || deleted.isNotEmpty() || changed.isNotEmpty() || repo.inserted.isNotEmpty()
+        if (!structural) {
+            if (interactions.changedInteractions.isNotEmpty() || repo.mediaRevision != mutableContent.value.mediaRevision) {
+                publish(window)
+            }
+            return
+        }
+        val feed = window.rows.toMutableList()
+        val tail = feed.lastOrNull()
+        var capacity = window.capacity
+        val author = gridAuthor?.takeUnless { it in changed }
+        var candidateGrid = when {
+            author == null -> emptyList()
+            deleted.isEmpty() -> grid
+            else -> grid.filterNot { it.id in deleted }
+        }
+        if (deleted.isNotEmpty() || changed.isNotEmpty()) {
+            feed.removeAll { it.post.id in deleted || (it.post.posterId in changed && !visible(it.post)) }
+        }
+
+        // While reading, freeze the loaded prefix. The cursor still admits older
+        // arrivals. A single flag represents any number of rows above that cursor.
+        var pending = mutableContent.value.hasNewPosts
+        fun merge(row: FeedRow) {
+            if (tail == null || order.compare(row, tail) > 0) return
+            val index = feed.binarySearch(row, order)
+            if (index >= 0) return
+            if (reading) {
+                pending = true
+                return
+            }
+            feed.add(-index - 1, row)
+            if (index == -1) capacity = 10
+            if (feed.size > capacity) feed.subList(capacity, feed.size).clear()
+        }
+        if (tail != null || author != null) {
+            for (id in repo.inserted) {
+                if (pending && author == null) break
+                val row = repo.row(id) ?: continue
+                if (!visible(row.post)) continue
+                merge(row)
+                if (row.post.posterId == author) {
+                    val index = candidateGrid.binarySearch(row.post, compareByDescending<Post> { it.createdAt }
+                        .thenByDescending { it.id.toString() })
+                    if (index < 0) candidateGrid = candidateGrid.toMutableList().apply { add(-index - 1, row.post) }
+                }
+            }
+        }
+        if (tail != null && !reading) {
+            for (author in changed) {
+                val distance = distances[author] ?: continue
+                if (distance >= (old[author] ?: Int.MAX_VALUE)) continue
+                var cursor: FeedRow? = null
+                while (true) {
+                    val batch = repo.page(sort, cursor, 10, author)
+                    for (row in batch) if (visible(row.post)) merge(row)
+                    if (batch.size < 10 || order.compare(batch.last(), tail) >= 0 ||
+                        (feed.size == capacity && order.compare(batch.last(), feed.last()) >= 0)) break
+                    cursor = batch.last()
+                }
+            }
+        }
+        if (feed.size < capacity) feed.addAll(page(sort, feed.lastOrNull(), capacity - feed.size))
+        if (reading && (changed.isNotEmpty() || (pending && deleted.isNotEmpty()))) {
+            pending = hasDeferredRows(feed, sort)
+        }
+        if (deleted.isNotEmpty()) repo.removeUnusedImages()
+        publish(window.copy(rows = feed, capacity = capacity, distances = distances),
+            structural = true, pending = pending && feed.isNotEmpty(),
+            nextGrid = candidateGrid, nextAuthor = author)
+        repo.inserted.clear()
+        deleted.clear()
+    }
+
+    // A deletion or access change may remove the last deferred post. Stop at
+    // the first difference and never read beyond the currently loaded prefix.
+    private fun hasDeferredRows(feed: List<FeedRow>, sort: FeedSort): Boolean {
+        var offset = 0
+        while (offset < feed.size) {
+            val batch = page(sort, feed.getOrNull(offset - 1), minOf(10, feed.size - offset))
+            if (batch.isEmpty()) break
+            for (row in batch) {
+                if (row.post.id != feed[offset].post.id) return true
+                offset++
+            }
+        }
+        return false
+    }
+
+    private fun publish(
+        candidate: FeedWindow, sort: FeedSort = mutableContent.value.sort, structural: Boolean = false,
+        pending: Boolean = mutableContent.value.hasNewPosts, reset: Boolean = false,
+        nextGrid: List<Post> = grid, nextAuthor: String? = gridAuthor,
+    ) {
+        val feed = candidate.rows
+        val previous = mutableContent.value
+        val interactions = storage().interactions
+        val detail = candidate.detailId?.let { storage().posts.row(it)?.post?.takeIf(::visible) }
+        val ids = feed.mapTo(mutableSetOf()) { it.post.id }
+        detail?.let { ids.add(it.id) }
+        val comments = previous.commentsByPost.filterKeys { it in ids }.toMutableMap()
+        val counts = previous.likeCounts.filterKeys { it in ids }.toMutableMap()
+        val liked = previous.likedPostIds.intersect(ids).toMutableSet()
+        for (id in ids) {
+            if (id in comments && id !in interactions.changedInteractions) continue
+            comments[id] = interactions.loadComments(id)
+            val likes = interactions.loadLikes(id).filter { it.isLiked }
+            counts[id] = likes.size
+            if (likes.any { it.profileId == currentProfile?.id }) liked.add(id) else liked.remove(id)
+        }
+        val posts = if (feed.size == previous.posts.size && feed.indices.all { feed[it].post === previous.posts[it] }) {
+            previous.posts
+        } else feed.map { it.post }
+        val next = previous.copy(posts = posts, sort = sort, detail = detail,
+            mediaRevision = storage().posts.mediaRevision,
+            hasNewPosts = pending, feedGeneration = previous.feedGeneration + (if (reset) 1 else 0),
+            revision = previous.revision + (if (structural) 1 else 0), commentsByPost = comments,
+            likeCounts = counts, likedPostIds = liked, error = null)
+
+        // The preference write is the last fallible step. No reader sees a partial page.
+        if (sort != previous.sort) storage().posts.sort = sort
+        window = candidate
+        grid = nextGrid
+        gridAuthor = nextAuthor
+        if (reset || feed.isEmpty()) reading = false
+        interactions.changedInteractions.clear()
+        mutableContent.value = next
     }
 
     @Synchronized

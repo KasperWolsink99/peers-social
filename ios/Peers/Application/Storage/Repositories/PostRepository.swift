@@ -10,6 +10,37 @@ final class PostRepository: PostRepositoryProtocol {
         self.imageDirectory = imageDirectory
     }
 
+    private(set) var mediaRevision = 0
+    var inserted = Set<UUID>()
+
+    func loadSort() throws -> FeedSort {
+        let state = DatabaseSchema.AppState.self
+        guard let row = try database.pluck(state.table.filter(state.key == "feedSort")) else { return .received }
+        return FeedSort(rawValue: row[state.value]) ?? .received
+    }
+
+    func saveSort(_ sort: FeedSort) throws {
+        let state = DatabaseSchema.AppState.self
+        try database.run(state.table.insert(or: .replace, state.key <- "feedSort", state.value <- sort.rawValue))
+    }
+
+    func row(_ id: UUID) throws -> FeedRow? {
+        try rows(DatabaseSchema.Posts.table.filter(DatabaseSchema.Posts.id == id.uuidString)).first
+    }
+
+    func page(sort: FeedSort, after: FeedRow?, limit: Int, author: ProfileID?) throws -> [FeedRow] {
+        let posts = DatabaseSchema.Posts.self
+        let time = sort == .received ? posts.receivedAt : posts.createdAt
+        var query = posts.table
+        if let author { query = query.filter(posts.posterId == author) }
+        if let after {
+            let column = sort == .received ? "receivedAt" : "createdAt"
+            query = query.filter(SQLite.Expression<Bool>("(\(column), id) < (?, ?)",
+                [after.time(sort).timeIntervalSince1970, after.post.id.uuidString]))
+        }
+        return try rows(query.order(time.desc, posts.id.desc).limit(limit))
+    }
+
     func loadPosts() throws -> [Post] {
         try loadPosts(query: DatabaseSchema.Posts.table.order(DatabaseSchema.Posts.createdAt.desc))
     }
@@ -24,6 +55,10 @@ final class PostRepository: PostRepositoryProtocol {
     }
 
     private func loadPosts(query: Table) throws -> [Post] {
+        try rows(query).map(\.post)
+    }
+
+    private func rows(_ query: Table) throws -> [FeedRow] {
         try database.prepare(query).map { row in
             guard
                 let id = UUID(uuidString: row[DatabaseSchema.Posts.id])
@@ -34,7 +69,7 @@ final class PostRepository: PostRepositoryProtocol {
             guard let visibility = PostVisibility(rawValue: Int(row[DatabaseSchema.Posts.postVisibility])) else {
                 throw PostRepositoryError.invalidVisibility
             }
-            return Post(
+            let post = Post(
                 id: id,
                 posterId: row[DatabaseSchema.Posts.posterId],
                 description: row[DatabaseSchema.Posts.description],
@@ -44,10 +79,11 @@ final class PostRepository: PostRepositoryProtocol {
                 formatVersion: Int(row[DatabaseSchema.Posts.formatVersion]),
                 signature: Data(row[DatabaseSchema.Posts.signature].bytes)
             )
+            return FeedRow(post: post, receivedAt: Date(timeIntervalSince1970: row[DatabaseSchema.Posts.receivedAt]))
         }
     }
 
-    func save(_ post: Post) throws {
+    func save(_ post: Post, receivedAt: Date) throws {
         let postId = post.id.uuidString
         let table = DatabaseSchema.Posts.table
         let values: [Setter] = [
@@ -60,11 +96,18 @@ final class PostRepository: PostRepositoryProtocol {
             DatabaseSchema.Posts.signature <- Blob(bytes: [UInt8](post.signature))
         ]
 
-        try database.run(table.upsert(
-            [DatabaseSchema.Posts.id <- postId] + values,
-            onConflictOf: DatabaseSchema.Posts.id,
-            set: values
-        ))
+        try database.transaction {
+            try database.run(table.upsert(
+                [DatabaseSchema.Posts.id <- postId,
+                 DatabaseSchema.Posts.receivedAt <- receivedAt.timeIntervalSince1970] + values,
+                onConflictOf: DatabaseSchema.Posts.id, set: values
+            ))
+            try database.run("DELETE FROM postFiles WHERE postId = ?", postId)
+            for image in post.images {
+                try database.run("INSERT OR IGNORE INTO postFiles VALUES (?, ?)", postId, image.fileName)
+            }
+        }
+        inserted.insert(post.id)
     }
 
     // Separate from published images: feed refreshes prune unreferenced files.
@@ -92,7 +135,7 @@ final class PostRepository: PostRepositoryProtocol {
 
     func removeUnusedImages() throws {
         guard FileManager.default.fileExists(atPath: imageDirectory.path) else { return }
-        let used = Set(try loadPosts().flatMap { $0.images.map(\.fileName) })
+        let used = Set(try database.prepare("SELECT DISTINCT name FROM postFiles").compactMap { $0[0] as? String })
         for file in try FileManager.default.contentsOfDirectory(at: imageDirectory,
                                                                includingPropertiesForKeys: nil) {
             guard file.lastPathComponent.count == 64, file.lastPathComponent.allSatisfy(\.isHexDigit),
@@ -110,12 +153,25 @@ final class PostRepository: PostRepositoryProtocol {
             withIntermediateDirectories: true
         )
         try data.write(to: directory.appendingPathComponent(image.fileName), options: .atomic)
+        mediaRevision += 1
         let staged = staging.appendingPathComponent(image.fileName)
         if FileManager.default.fileExists(atPath: staged.path) { try FileManager.default.removeItem(at: staged) }
     }
 
     func loadImage(_ image: PostImage) throws -> Data? {
-        let fileURL = imageDirectory.appendingPathComponent(image.fileName)
+        try Self.read(image, in: imageDirectory)
+    }
+
+    func loadDisplayImage(_ image: PostImage) async throws -> Data? {
+        // Only immutable file inputs cross the actor boundary, never the SQLite connection.
+        let directory = imageDirectory
+        return try await Task.detached(priority: .userInitiated) {
+            try Self.read(image, in: directory)
+        }.value
+    }
+
+    private static func read(_ image: PostImage, in directory: URL) throws -> Data? {
+        let fileURL = directory.appendingPathComponent(image.fileName)
 
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             return nil

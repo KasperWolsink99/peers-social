@@ -87,11 +87,14 @@ class AndroidLauncher:
         if "Error:" in result.stdout or "Error:" in result.stderr:
             raise RuntimeError(f"Android activity did not start:\n{result.stdout}\n{result.stderr}")
 
-    def restart(self) -> None:
+    def restart(self, *, missing_image: bytes | None = None) -> None:
         """Restart the process while preserving this test's database, key, port, and logs."""
         if self._namespace is None or self._port is None:
             raise RuntimeError("No running Android test instance")
         self._adb("shell", "am", "force-stop", self.bundle_id)
+        if missing_image is not None:
+            self._adb("shell", "run-as", self.bundle_id, "rm",
+                      f"no_backup/PeersHTTPTests/{self._namespace}/Images/{missing_image.hex()}")
         self._launch()
 
     def stop(self) -> None:

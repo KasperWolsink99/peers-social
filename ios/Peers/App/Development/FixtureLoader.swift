@@ -63,7 +63,7 @@ enum FixtureLoader {
                 createdAt: Date(timeIntervalSince1970: 1_735_646_400 + Double(index * 86_400))
             )
             try postRepository.saveImage(imageData, for: post.images[0])
-            try postRepository.save(post)
+            try postRepository.save(post, receivedAt: Date())
             posts.append(post)
         }
 

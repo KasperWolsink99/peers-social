@@ -3,13 +3,21 @@ import SQLite
 
 final class InteractionRepository: InteractionRepositoryProtocol {
     private let database: Connection
+#if DEBUG
+    var beforeFeedCommentRead: (() throws -> Void)?
+#endif
 
     init(database: Connection) {
         self.database = database
     }
 
-    func loadLikes() throws -> [Like] {
-        try database.prepare(DatabaseSchema.Likes.table).map { row in
+    var deletedPosts = Set<UUID>()
+    var changedInteractions = Set<UUID>()
+
+    func loadLikes(postId: UUID?) throws -> [Like] {
+        var query = DatabaseSchema.Likes.table
+        if let postId { query = query.filter(DatabaseSchema.Likes.postId == postId.uuidString) }
+        return try database.prepare(query).map { row in
             guard
                 let postId = UUID(uuidString: row[DatabaseSchema.Likes.postId])
             else {
@@ -27,21 +35,37 @@ final class InteractionRepository: InteractionRepositoryProtocol {
     }
 
     func save(_ like: Like) throws {
-        try database.run(DatabaseSchema.Likes.table.insert(
-            or: .replace,
-            DatabaseSchema.Likes.postId <- like.postId.uuidString,
-            DatabaseSchema.Likes.profileId <- like.profileId,
-            DatabaseSchema.Likes.isLiked <- like.isLiked,
-            DatabaseSchema.Likes.sequence <- Int64(like.sequence),
-            DatabaseSchema.Likes.formatVersion <- Int64(like.formatVersion),
-            DatabaseSchema.Likes.signature <- Blob(bytes: [UInt8](like.signature))
-        ))
+        guard let sequence = Int64(exactly: like.sequence) else {
+            throw InteractionRepositoryError.invalidSequence
+        }
+        try database.run("""
+            INSERT INTO likes (postId, profileId, isLiked, sequence, formatVersion, signature)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(postId, profileId) DO UPDATE SET
+                isLiked = excluded.isLiked, sequence = excluded.sequence,
+                formatVersion = excluded.formatVersion, signature = excluded.signature
+            WHERE excluded.sequence > likes.sequence
+            """, like.postId.uuidString, like.profileId, Int64(like.isLiked ? 1 : 0),
+            sequence, Int64(like.formatVersion), Blob(bytes: [UInt8](like.signature)))
+        guard database.changes > 0 else { return }
+        changedInteractions.insert(like.postId)
     }
 
-    func loadComments() throws -> [Comment] {
-        try database.prepare(
-            DatabaseSchema.Comments.table.order(DatabaseSchema.Comments.createdAt.asc)
-        ).map { row in
+    func comment(_ id: UUID) throws -> Comment? {
+        try comments(DatabaseSchema.Comments.table.filter(DatabaseSchema.Comments.id == id.uuidString)).first
+    }
+
+    func loadComments(postId: UUID?) throws -> [Comment] {
+#if DEBUG
+        if postId != nil { try beforeFeedCommentRead?() }
+#endif
+        var query = DatabaseSchema.Comments.table
+        if let postId { query = query.filter(DatabaseSchema.Comments.postId == postId.uuidString) }
+        return try comments(query.order(DatabaseSchema.Comments.createdAt.asc))
+    }
+
+    private func comments(_ query: Table) throws -> [Comment] {
+        try database.prepare(query).map { row in
             guard
                 let id = UUID(uuidString: row[DatabaseSchema.Comments.id]),
                 let postId = UUID(uuidString: row[DatabaseSchema.Comments.postId])
@@ -72,6 +96,7 @@ final class InteractionRepository: InteractionRepositoryProtocol {
             DatabaseSchema.Comments.formatVersion <- Int64(comment.formatVersion),
             DatabaseSchema.Comments.signature <- Blob(bytes: [UInt8](comment.signature))
         ))
+        changedInteractions.insert(comment.postId)
     }
 
     func applyDeletion(_ tombstone: DeletionTombstone) throws {
@@ -87,16 +112,20 @@ final class InteractionRepository: InteractionRepositoryProtocol {
                 DatabaseSchema.Deletions.signature <- Blob(bytes: [UInt8](tombstone.signature))
             ))
             if tombstone.entityKind == .post {
-                try database.run(DatabaseSchema.Posts.table.filter(
+                let count = try database.run(DatabaseSchema.Posts.table.filter(
                     DatabaseSchema.Posts.id == tombstone.entityId.uuidString &&
                     DatabaseSchema.Posts.posterId == tombstone.authorId
                 ).delete())
+                if count > 0 { deletedPosts.insert(tombstone.entityId) }
                 return
             }
             let comment = DatabaseSchema.Comments.table.filter(
                 DatabaseSchema.Comments.id == tombstone.entityId.uuidString &&
                 DatabaseSchema.Comments.authorId == tombstone.authorId
             )
+            if let row = try database.pluck(comment), let id = UUID(uuidString: row[DatabaseSchema.Comments.postId]) {
+                changedInteractions.insert(id)
+            }
             try database.run(comment.delete())
         }
     }
@@ -120,8 +149,12 @@ final class InteractionRepository: InteractionRepositoryProtocol {
 
 enum InteractionRepositoryError: LocalizedError {
     case invalidIdentifier
+    case invalidSequence
 
     var errorDescription: String? {
-        "A saved interaction has an invalid identifier."
+        switch self {
+        case .invalidIdentifier: return "A saved interaction has an invalid identifier."
+        case .invalidSequence: return "The like sequence exceeds the storage limit."
+        }
     }
 }

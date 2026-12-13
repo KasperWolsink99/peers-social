@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
 import nl.kasperwolsink.peers.application.api.ApplicationRepositories
+import nl.kasperwolsink.peers.application.api.InteractionRepository
 import nl.kasperwolsink.peers.application.api.ProfileRepository
 import nl.kasperwolsink.peers.application.api.ProfilePhotoRepository
 import nl.kasperwolsink.peers.application.domain.PostVisibility
@@ -15,7 +16,10 @@ import android.database.Cursor
 import nl.kasperwolsink.peers.application.sync.SyncMetadataStore
 
 object SQLiteRepositories {
-    fun open(directory: File): ApplicationRepositories {
+    fun open(
+        directory: File,
+        decorateInteractions: (InteractionRepository) -> InteractionRepository = { it },
+    ): ApplicationRepositories {
         check(directory.isDirectory || directory.mkdirs()) { "Could not create database directory." }
         val database = SQLiteDatabase.openOrCreateDatabase(File(directory, "peers.sqlite"), null)
         try {
@@ -42,7 +46,7 @@ object SQLiteRepositories {
             return ApplicationRepositories(SQLiteProfileRepository(database),
                 SQLiteProfilePhotoRepository(database, File(directory, "ProfilePhotos")),
                 SQLitePostRepository(database, File(directory, "Images")),
-                SQLiteInteractionRepository(database), SQLiteConnectionRepository(database),
+                decorateInteractions(SQLiteInteractionRepository(database)), SQLiteConnectionRepository(database),
                 SQLiteSyncMetadataStore(database), database::close)
         } catch (error: Exception) {
             database.close()

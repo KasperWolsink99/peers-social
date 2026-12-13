@@ -53,9 +53,8 @@ def test_multiple_posts_appear_exactly_once(app, photo_bytes):
     feed = app.get_feed()
     assert len(feed) == 3
     assert {post["id"]: post for post in feed} == {post["id"]: post for post in created}
-    # Ties are allowed: the contract doesn't specify ordering between equal times.
-    dates = [post["createdAt"] for post in feed]
-    assert dates == sorted(dates, reverse=True)
+    keys = [(post["createdAt"], post["id"]) for post in feed]
+    assert keys == sorted(keys, reverse=True)
 
 
 @pytest.mark.parametrize("visibility", [1, 2])

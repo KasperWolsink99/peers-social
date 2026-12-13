@@ -4,10 +4,12 @@ import android.content.Context
 import android.content.Intent
 import nl.kasperwolsink.peers.app.development.SocketTestTransport
 import nl.kasperwolsink.peers.application.sync.*
+import nl.kasperwolsink.peers.application.api.InteractionRepository
 import java.io.File
 import java.util.UUID
 import nl.kasperwolsink.peers.app.development.TestHTTPRouter
 import nl.kasperwolsink.peers.app.development.TestHTTPServer
+import nl.kasperwolsink.peers.application.domain.Comment
 import nl.kasperwolsink.peers.application.domain.PrivateKeyStore
 import nl.kasperwolsink.peers.application.storage.readAtomic
 import nl.kasperwolsink.peers.application.storage.writeAtomic
@@ -36,12 +38,25 @@ internal object VariantComposition {
         val timing = SyncTiming(interval("PEERS_TEST_SYNC_DEBOUNCE", 5.0),
             interval("PEERS_TEST_SYNC_MAXIMUM_WAIT", 30.0), interval("PEERS_TEST_SYNC_FALLBACK", 900.0),
             interval("PEERS_TEST_SYNC_INACTIVITY", 30.0))
+        // The isolated marker also lets a scenario fail the first read after a restart.
+        val failure = File(directory, "fail-next-feed-read")
         val application = AppComposition.create(directory, object : PrivateKeyStore {
             override fun load(): ByteArray? = readAtomic(File(directory, "identity.key"))
             override fun save(seed: ByteArray) = writeAtomic(File(directory, "identity.key"), seed)
-        }, transport = transport, timing = timing)
+        }, transport = transport, timing = timing) { repository ->
+            object : InteractionRepository by repository {
+                override fun loadComments(postId: UUID?): List<Comment> {
+                    if (postId != null && failure.exists() && failure.delete()) {
+                        throw java.io.IOException("Injected feed read failure")
+                    }
+                    return repository.loadComments(postId)
+                }
+            }
+        }
         try {
-            val server = TestHTTPServer(port, TestHTTPRouter(application, UUID.randomUUID().toString(), if (transport is SocketTestTransport) "socket" else "disabled"))
+            val router = TestHTTPRouter(application, UUID.randomUUID().toString(), failure,
+                if (transport is SocketTestTransport) "socket" else "disabled")
+            val server = TestHTTPServer(port, router)
             server.start()
             return AppRuntime(application, server)
         } catch (error: Exception) {

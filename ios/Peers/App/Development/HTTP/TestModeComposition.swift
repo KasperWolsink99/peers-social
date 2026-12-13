@@ -5,6 +5,7 @@ struct TestModeConfiguration {
     let port: UInt16
     let runID = UUID().uuidString
     let directory: URL
+    var feedFailure: URL { directory.appendingPathComponent("fail-next-feed-read") }
     let socket: SocketTransportConfiguration?
     let syncTiming: SyncTiming
     let syncEvents = TestSyncEvents()
@@ -83,13 +84,22 @@ enum TestModeComposition {
             clock: clock,
             makeRepositories: {
                 let database = try DatabaseManager(directory: directory).connection
+                let interactions = InteractionRepository(database: database)
+                interactions.beforeFeedCommentRead = {
+                    let marker = configuration.feedFailure
+                    if FileManager.default.fileExists(atPath: marker.path) {
+                        try FileManager.default.removeItem(at: marker)
+                        throw NSError(domain: "PeersTestMode", code: 5,
+                                      userInfo: [NSLocalizedDescriptionKey: "Injected feed read failure"])
+                    }
+                }
                 return ApplicationRepositories(
                     profiles: ProfileRepository(database: database),
                     posts: PostRepository(database: database, imageDirectory:
                         directory.appendingPathComponent("Images", isDirectory: true)),
                     photos: ProfilePhotoRepository(database: database, imageDirectory:
                         directory.appendingPathComponent("ProfilePhotos", isDirectory: true)),
-                    interactions: InteractionRepository(database: database),
+                    interactions: interactions,
                     connections: ConnectionRepository(database: database))
             })
     }

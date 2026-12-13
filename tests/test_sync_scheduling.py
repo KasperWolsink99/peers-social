@@ -37,9 +37,12 @@ def assert_quiet(apps, cursors, duration):
 
 
 @pytest.mark.parametrize("sync_timing", [dict(debounce=0.5, maximum_wait=3, fallback=120)], indirect=True)
-def test_local_change_syncs_without_manual_request(peer_apps, photo_bytes):
+@pytest.mark.parametrize("fail_refresh", [False, True])
+def test_local_change_syncs_without_manual_request(peer_apps, photo_bytes, fail_refresh):
     alice, bob, _ = connected(peer_apps)
     after = cursor(alice)
+    if fail_refresh:
+        alice.feed_window("failNextRead")
     post = alice.create_post("Automatic update", photo_bytes)
     wait_post(bob, post)
     assert [event["reason"] for event in starts(alice, after)] == ["localDataChanged"]

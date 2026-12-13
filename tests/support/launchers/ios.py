@@ -59,10 +59,15 @@ class IOSLauncher:
                      f"--stderr={log_directory / 'app.stderr.log'}",
                      self.device, self.bundle_id, env=self._environment)
 
-    def restart(self) -> None:
+    def restart(self, *, missing_image: bytes | None = None) -> None:
         """Restart the process while preserving this test's database, key, port, and logs."""
         if self._namespace is None or self._environment is None:
             raise RuntimeError("No running iOS test instance")
+        if missing_image is not None:
+            self._simctl("terminate", self.device, self.bundle_id)
+            container = Path(self._simctl("get_app_container", self.device, self.bundle_id, "data").stdout.strip())
+            directory = container / "Library" / "Application Support" / "PeersHTTPTests" / self._namespace
+            (directory / "Images" / missing_image.hex()).unlink()
         self._launch()
 
     def stop(self) -> None:

@@ -66,7 +66,9 @@ sync endpoints below intentionally expose signed bundle fields.
 | POST | `/profile` | Create the local profile; 201 on success, 409 if one already exists |
 | POST | `/profile/visibility` | Set the default for future posts with `{"postVisibility":1}` or `{"postVisibility":2}` and return the updated profile (200) |
 | POST | `/posts` | Create a signed post using the current identity; 201 on success |
-| GET | `/feed` | Reload persisted application data and return the visible posts |
+| GET | `/feed` | Return the currently loaded visible posts with image bytes |
+| POST | `/test/feed` | Read or extend the native feed window, or change the device sort |
+| POST | `/test/posts` | Create a signed post at a specified local clock time for deterministic scenarios |
 | GET | `/peers` | Discovered peers, incoming approval, last successful sync dates and error |
 | POST | `/peers/connect` | Request a connection or sync with an existing connected peer; 202 |
 | POST | `/peers/respond` | Accept/reject the matching incoming connection request; 202 |
@@ -110,7 +112,45 @@ Version 4 post signatures include the hop limit as a big-endian UInt64 between
 the description and the image count. Signed records contain the ordered list of `{"hash":"..."}` references.
 Sync inventories advertise available hashes and bundles pair each `hash` with its `data`.
 These operations require a profile; otherwise they return 409 `profile_required`.
-The feed's ordering is the application's ordering.
+The feed initially contains up to ten visible posts. Its default order is recently
+received. The device remembers a switch to recently created. Both orders use
+descending time, then descending canonical UUID. Own posts use creation time for
+both keys. A peer post gets a local receipt time only on its first successful save.
+Receipt time stays outside signatures, inventories and synchronization records.
+
+POST `/test/feed` accepts `{"action":"snapshot"}` to inspect the loaded window.
+The response contains `sort`, `hasNewPosts`, `canRetry` and `posts`. Each row contains `id`,
+`createdAt` and `receivedAt` (Unix milliseconds), plus the visible `likeCount`
+and `commentCount`. The adapter checks that cursor rows match the published
+post IDs in order. No photo bytes are read.
+
+| Action | Behavior |
+| --- | --- |
+| `more` | Append up to ten visible posts after the current cursor. Native lists request this page near the last three cards. |
+| `received`, `created` | Select an order. Switching loads the first ten and clears the notification. |
+| `reading` | Simulate scrolling away from the top. New posts that would shift the loaded cards set `hasNewPosts`. Older posts are available through normal pagination. |
+| `showNew` | Simulate tapping “New posts ↑” to load the first ten and clear the notification. |
+| `top` | Simulate scrolling back to the top. Refresh the first ten if new posts are waiting. |
+| `failNextRead` | Fail the next per-post comment read once. The marker is scoped to the isolated Debug instance and survives a restart. |
+| `retry` | Repeat the failed feed operation using the latest committed cursor, or refresh from storage after a startup or reconciliation failure. |
+| `dismiss` | Clear the pending retry and its message without changing the visible feed. |
+
+A failed page or sort request returns HTTP 500 (`application_error`). Use
+`snapshot` to inspect the unchanged feed before retrying. The visible posts,
+their interactions, the cursor, and the selected order advance together after
+a successful read. A startup feed error leaves the profile ready for retry.
+`canRetry` reflects the same failure state as the native retry control. A successful
+background refresh preserves a pending page or sort retry. A saved post returns
+HTTP 201 even if the subsequent feed read fails. Retrying refreshes the feed
+without creating another post.
+
+Deletions and access revocations take effect immediately, even while reading.
+The notification carries no count. Once a reader returns to the top, new arrivals
+at the head appear automatically.
+
+POST `/test/posts` uses the same payload and production signing path as `/posts`
+with an additional required integer `createdAt` in Unix milliseconds. This lets
+tests exercise equal timestamps and delayed deliveries without sleeps.
 
 A healthy new instance responds to GET `/health` with:
 

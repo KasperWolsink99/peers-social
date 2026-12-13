@@ -21,7 +21,9 @@ struct ProfilePostDetail: View {
                 .padding(.vertical, 18)
             }
         }
-        .onChange(of: appState.posts.contains { $0.id == post.id }) { exists in
+        .onAppear { appState.showDetail(post.id) }
+        .onDisappear { appState.showDetail(nil) }
+        .onChange(of: appState.visible(post.id)) { exists in
             if !exists { dismiss() }
         }
         .navigationTitle("Post")

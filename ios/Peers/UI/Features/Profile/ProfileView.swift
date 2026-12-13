@@ -9,9 +9,7 @@ struct ProfileView: View {
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
 
-    private var posts: [Post] {
-        appState.posts.filter { $0.posterId == profile.id }
-    }
+    @State private var posts: [Post] = []
 
     private var isCurrentProfile: Bool {
         profile.id == currentProfile.id
@@ -48,7 +46,7 @@ struct ProfileView: View {
                                     )
                                 } label: {
                                     PostGridThumbnail(
-                                        imageData: post.images.first.flatMap { appState.postImages[$0.hash] },
+                                        picture: post.images[0], appState: appState,
                                         description: post.description
                                     )
                                 }
@@ -61,6 +59,8 @@ struct ProfileView: View {
                 .padding(.bottom, 24)
             }
         }
+        .onDisappear { appState.closeGrid(profile.id) }
+        .task(id: appState.postRevision) { posts = appState.profilePosts(profile.id) }
         .navigationTitle(isCurrentProfile ? "Profile" : profile.name)
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -106,6 +106,7 @@ struct ProfileView: View {
                 }
             }
         }
+        .overlay(alignment: .bottom) { FeedRetryBanner(appState: appState) }
         .sheet(isPresented: $isCreatingPost) {
             CreatePostView(errorMessage: appState.postErrorMessage) { description, imageData in
                 appState.savePost(

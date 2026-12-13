@@ -154,15 +154,7 @@ struct PostCard: View {
     private func picture(_ image: PostImage, index: Int) -> some View {
         Color.secondary.opacity(0.12)
             .overlay {
-                if let data = appState.postImages[image.hash], let decoded = UIImage(data: data) {
-                    Image(uiImage: decoded)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    Image(systemName: "photo")
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
-                }
+                LazyPostPicture(picture: image, appState: appState)
             }
             .clipped()
             .accessibilityLabel("Picture \(index + 1) of \(post.images.count)")

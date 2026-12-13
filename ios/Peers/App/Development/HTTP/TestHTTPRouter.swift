@@ -17,7 +17,7 @@ final class TestHTTPRouter {
         do {
             let allowed: [String: [String]] = [
                 "/health": ["GET"], "/profile": ["GET", "POST"], "/profile/visibility": ["POST"],
-                "/posts": ["POST"], "/feed": ["GET"], "/peers": ["GET"],
+                "/posts": ["POST"], "/test/posts": ["POST"], "/test/feed": ["POST"], "/feed": ["GET"], "/peers": ["GET"],
                 "/peers/connect": ["POST"], "/peers/respond": ["POST"], "/sync": ["POST"],
                 "/posts/delete": ["POST"], "/comments": ["POST"],
                 "/comments/delete": ["POST"], "/likes/toggle": ["POST"],
@@ -95,7 +95,7 @@ final class TestHTTPRouter {
                 }
                 try checkOperationError()
                 return try .json(ProfileEnvelope(profile: ProfileDTO(profile)), status: 201)
-            case ("POST", "/posts"):
+            case ("POST", "/posts"), ("POST", "/test/posts"):
                 let profile = try requireProfile()
                 let input: CreatePost = try decode(request)
                 guard (1...Post.maximumImages).contains(input.imagesBase64.count) else {
@@ -105,17 +105,21 @@ final class TestHTTPRouter {
                 guard TextLimit.description.accepts(input.description) else {
                     throw failure(400, "invalid_description", "Description is too long.")
                 }
+                var time: Date?
+                if request.path == "/test/posts" {
+                    let timestamp: TestTimestamp = try decode(request)
+                    time = Date(timeIntervalSince1970: Double(timestamp.createdAt) / 1000)
+                }
                 guard application.savePost(description: input.description, imageData: input.imagesBase64,
-                                           posterId: profile.id),
-                      let post = application.posts.first else {
+                                           posterId: profile.id, createdAt: time),
+                      let post = application.lastCreated else {
                     throw failure(application.postErrorMessage == ImagePolicy.invalidMessage ? 400 : 500, application.postErrorMessage == ImagePolicy.invalidMessage ? "invalid_image" : "post_creation_failed", application.postErrorMessage ?? "The application could not create the post.")
                 }
-                // savePost inserts the newly created post at the front, synchronously.
-                return try .json(PostEnvelope(post: PostDTO(post, imageData: application.postImages)), status: 201)
+                return try .json(PostEnvelope(post: PostDTO(post, image: application.testImage)), status: 201)
             case ("POST", "/posts/delete"):
                 let profile = try requireProfile()
                 let input: EntityID = try decode(request)
-                guard let post = application.posts.first(where: { $0.id == input.id }) else {
+                guard let post = application.visiblePost(input.id) else {
                     throw failure(404, "not_found", "Post not found.")
                 }
                 guard post.posterId == profile.id else {
@@ -128,7 +132,7 @@ final class TestHTTPRouter {
             case ("POST", "/comments"):
                 let profile = try requireProfile()
                 let input: CreateComment = try decode(request)
-                guard application.posts.contains(where: { $0.id == input.postId }) else {
+                guard application.visiblePost(input.postId) != nil else {
                     throw failure(404, "not_found", "Post not found.")
                 }
                 application.clearPostError()
@@ -141,8 +145,7 @@ final class TestHTTPRouter {
             case ("POST", "/comments/delete"):
                 let profile = try requireProfile()
                 let input: EntityID = try decode(request)
-                guard let comment = application.commentsByPost.values.flatMap({ $0 })
-                    .first(where: { $0.id == input.id }) else {
+                guard let comment = try application.testComment(input.id) else {
                     throw failure(404, "not_found", "Comment not found.")
                 }
                 guard comment.authorId == profile.id else {
@@ -155,13 +158,13 @@ final class TestHTTPRouter {
             case ("POST", "/likes/toggle"):
                 let profile = try requireProfile()
                 let input: EntityID = try decode(request)
-                guard application.posts.contains(where: { $0.id == input.id }) else {
+                guard application.visiblePost(input.id) != nil else {
                     throw failure(404, "not_found", "Post not found.")
                 }
                 application.clearPostError()
-                application.toggleLike(postId: input.id, profileId: profile.id)
+                let liked = application.toggleLike(postId: input.id, profileId: profile.id)
                 try checkOperationError()
-                return try .json(["liked": application.likedPostIds.contains(input.id)])
+                return try .json(["liked": liked])
             case ("GET", "/test/storage"):
                 _ = try requireProfile()
                 return try .json(application.testStorageSnapshot())
@@ -190,13 +193,43 @@ final class TestHTTPRouter {
                 }
                 try checkOperationError()
                 return try .json(["applied": true])
+            case ("POST", "/test/feed"):
+                _ = try requireProfile()
+                let input: FeedInput = try decode(request)
+                application.clearPostError()
+                let previousFailure = application.feedFailureID
+                switch input.action {
+                case .snapshot: break
+                case .failNextRead: try Data().write(to: configuration.feedFailure, options: .atomic)
+                case .retry: application.retryFeed()
+                case .dismiss: application.dismissFeedFailure()
+                case .more: application.more()
+                case .reading: application.trackReading(true)
+                case .top: application.trackReading(false)
+                case .showNew: application.showNewPosts()
+                case .received: application.sortFeed(.received)
+                case .created: application.sortFeed(.created)
+                }
+                try checkFeedError(since: previousFailure)
+                guard application.feed.map({ $0.post.id }) == application.posts.map(\.id) else {
+                    throw failure(500, "application_error", "Cursor and visible posts disagree.")
+                }
+                let entries = application.feed.map { row in
+                    let id = row.post.id
+                    return FeedSnapshot.Entry(id: id, createdAt: row.post.createdAt, receivedAt: row.receivedAt,
+                                              likeCount: application.likeCounts[id] ?? 0,
+                                              commentCount: application.commentsByPost[id]?.count ?? 0)
+                }
+                return try .json(FeedSnapshot(sort: application.feedSort, hasNewPosts: application.hasNewPosts,
+                                              canRetry: application.feedFailureMessage != nil, posts: entries))
             case ("GET", "/feed"):
                 _ = try requireProfile()
                 application.clearPostError()
+                let previousFailure = application.feedFailureID
                 application.reloadPosts()
-                try checkOperationError()
+                try checkFeedError(since: previousFailure)
                 return try .json(FeedEnvelope(posts: application.posts.map {
-                    PostDTO($0, imageData: application.postImages)
+                    PostDTO($0, image: application.testImage)
                 }))
             default:
                 throw failure(404, "not_found", "No endpoint exists at this path.")
@@ -244,6 +277,13 @@ final class TestHTTPRouter {
             throw failure(409, "profile_required", "Create a profile first.")
         }
         return profile
+    }
+
+    private func checkFeedError(since previousFailure: UUID?) throws {
+        try checkOperationError()
+        if application.feedFailureID != previousFailure, let message = application.feedFailureMessage {
+            throw failure(500, "application_error", message)
+        }
     }
 
     private func checkOperationError() throws {
@@ -333,17 +373,35 @@ private struct PostDTO: Encodable {
     let images: [ImageDTO]
     let createdAt: Date
 
-    init(_ post: Post, imageData: [Data: Data]) {
+    init(_ post: Post, image: (PostImage) -> Data?) {
         id = post.id
         posterId = post.posterId
         description = post.description
         postVisibility = post.postVisibility
-        images = post.images.map { ImageDTO(hash: $0.hash, imageBase64: imageData[$0.hash]) }
+        images = post.images.map { ImageDTO(hash: $0.hash, imageBase64: image($0)) }
         createdAt = post.createdAt
     }
 }
 
 private struct ProfileEnvelope: Encodable { let profile: ProfileDTO }
+private struct TestTimestamp: Decodable { let createdAt: Int64 }
+private struct FeedInput: Decodable {
+    enum Action: String, Decodable { case snapshot, more, received, created, reading, top, showNew, failNextRead, retry, dismiss }
+    let action: Action
+}
+private struct FeedSnapshot: Encodable {
+    struct Entry: Encodable {
+        let id: UUID
+        let createdAt: Date
+        let receivedAt: Date
+        let likeCount: Int
+        let commentCount: Int
+    }
+    let sort: FeedSort
+    let hasNewPosts: Bool
+    let canRetry: Bool
+    let posts: [Entry]
+}
 private struct PostEnvelope: Encodable { let post: PostDTO }
 private struct FeedEnvelope: Encodable { let posts: [PostDTO] }
 private struct ConnectPeer: Decodable { let endpointId: String }

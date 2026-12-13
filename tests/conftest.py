@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import ExitStack, contextmanager
 from io import BytesIO
 from pathlib import Path
+import base64
 import math
 import socket
 import time
@@ -192,6 +193,7 @@ def running_peers(pytestconfig, tmp_path, request, seen_runs, sync_timing, count
                 "PEERS_TEST_SYNC_" + key.upper(): str(value) for key, value in sync_timing.items()
             }}
         )) for launcher, endpoint in zip(launchers, ("alice", "bob", "charlie"))]
+        request.node.peer_launchers = dict(zip(clients, launchers, strict=True))
         yield (*clients, relay)
 
 
@@ -199,6 +201,18 @@ def running_peers(pytestconfig, tmp_path, request, seen_runs, sync_timing, count
 def peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
     with running_peers(pytestconfig, tmp_path, request, seen_runs, sync_timing, 2) as peers:
         yield peers
+
+
+@pytest.fixture
+def restart_without_image(peer_apps, request, pytestconfig, tmp_path, seen_runs):
+    """Simulate loss of a published file inside this scenario's isolated namespace."""
+    def restart(client, image_hash):
+        digest = base64.b64decode(image_hash, validate=True)
+        assert len(digest) == 32
+        request.node.peer_launchers[client].restart(missing_image=digest)
+        wait_for_ready(client, pytestconfig.getoption("--startup-timeout"), tmp_path, seen_runs,
+                       transport="socket", profile_state="ready")
+    return restart
 
 
 @pytest.fixture

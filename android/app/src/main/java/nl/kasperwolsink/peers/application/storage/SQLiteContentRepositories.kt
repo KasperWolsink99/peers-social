@@ -1,6 +1,8 @@
 package nl.kasperwolsink.peers.application.storage
 
 import com.google.gson.Gson
+import nl.kasperwolsink.peers.application.api.FeedRow
+import nl.kasperwolsink.peers.application.api.FeedSort
 import nl.kasperwolsink.peers.application.domain.PostImage
 import android.content.ContentValues
 import android.database.Cursor
@@ -21,12 +23,21 @@ internal fun createContentSchema(database: SQLiteDatabase) {
     database.execSQL("""CREATE TABLE IF NOT EXISTS posts (
         id TEXT PRIMARY KEY NOT NULL, poster_id TEXT NOT NULL REFERENCES profiles(id),
         description TEXT NOT NULL, post_visibility INTEGER NOT NULL CHECK(post_visibility IN (1, 2)),
-        images TEXT NOT NULL,
+        images TEXT NOT NULL, received_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL, format_version INTEGER NOT NULL, signature BLOB NOT NULL)""")
+    for (column in listOf("received_at", "created_at")) {
+        database.execSQL("CREATE INDEX IF NOT EXISTS feed_$column ON posts($column DESC, id DESC)")
+        database.execSQL("CREATE INDEX IF NOT EXISTS author_$column ON posts(poster_id, $column DESC, id DESC)")
+    }
+    database.execSQL("CREATE TABLE IF NOT EXISTS feed_settings (id INTEGER PRIMARY KEY, sort TEXT NOT NULL)")
+    database.execSQL("""CREATE TABLE IF NOT EXISTS post_files (
+        post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE, name TEXT NOT NULL,
+        PRIMARY KEY(post_id, name))""")
     database.execSQL("""CREATE TABLE IF NOT EXISTS comments (
         id TEXT PRIMARY KEY NOT NULL, post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
         author_id TEXT NOT NULL REFERENCES profiles(id), body TEXT NOT NULL,
         created_at INTEGER NOT NULL, format_version INTEGER NOT NULL, signature BLOB NOT NULL)""")
+    database.execSQL("CREATE INDEX IF NOT EXISTS comments_post ON comments(post_id)")
     database.execSQL("""CREATE TABLE IF NOT EXISTS likes (
         post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
         profile_id TEXT NOT NULL REFERENCES profiles(id), is_liked INTEGER NOT NULL,
@@ -61,14 +72,50 @@ internal class SQLitePostRepository(
 ) : PostRepository {
     private val gson = Gson()
 
-    override fun loadPosts(): List<Post> = database.rows("SELECT * FROM posts ORDER BY created_at DESC, rowid DESC") {
+    override var mediaRevision = 0L
+        private set
+    override val inserted = mutableSetOf<UUID>()
+    override var sort: FeedSort
+        get() = database.rawQuery("SELECT sort FROM feed_settings WHERE id=1", null).use {
+            if (it.moveToFirst()) FeedSort.valueOf(it.getString(0)) else FeedSort.RECEIVED
+        }
+        set(value) = database.execSQL("INSERT OR REPLACE INTO feed_settings VALUES (1, ?)", arrayOf(value.name))
+
+    override fun loadPosts() = database.rows("SELECT * FROM posts ORDER BY created_at DESC, rowid DESC", ::decode)
+
+    override fun row(id: UUID): FeedRow? =
+        database.rawQuery("SELECT * FROM posts WHERE id=?", arrayOf(id.storageId())).use {
+            if (it.moveToFirst()) FeedRow(decode(it), it.number("received_at")) else null
+        }
+
+    override fun page(sort: FeedSort, after: FeedRow?, limit: Int, author: String?): List<FeedRow> {
+        val column = if (sort == FeedSort.RECEIVED) "received_at" else "created_at"
+        val args = mutableListOf<String>()
+        val sql = buildString {
+            append("SELECT * FROM posts WHERE 1")
+            if (author != null) {
+                append(" AND poster_id=?")
+                args.add(author)
+            }
+            if (after != null) {
+                append(" AND ($column, id) < (?, ?)")
+                args.add(after.time(sort).toString())
+                args.add(after.post.id.storageId())
+            }
+            append(" ORDER BY $column DESC, id DESC LIMIT $limit")
+        }
+        return database.rawQuery(sql, args.toTypedArray()).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(FeedRow(decode(cursor), cursor.number("received_at"))) }
+        }
+    }
+
+    private fun decode(it: Cursor) =
         Post(it.uuid("id"), it.string("poster_id"), it.string("description"),
             PostVisibility.fromValue(it.number("post_visibility").toInt()),
             gson.fromJson(it.string("images"), Array<PostImage>::class.java).toList(),
             it.number("created_at"), it.number("format_version").toInt(), it.bytes("signature"))
-    }
 
-    override fun save(post: Post) {
+    override fun save(post: Post, receivedAt: Long) {
         database.transaction {
             if (!database.isDeleted(DeletedEntityKind.POST, post.id, post.posterId)) {
                 val values = ContentValues().apply {
@@ -80,15 +127,25 @@ internal class SQLitePostRepository(
                 }
                 // Preserve comments and likes on a repeated write; REPLACE would cascade.
                 if (database.update("posts", values, "id = ?", arrayOf(post.id.storageId())) == 0) {
+                    values.put("received_at", receivedAt)
                     database.insertOrThrow("posts", null, values)
+                }
+                database.delete("post_files", "post_id=?", arrayOf(post.id.storageId()))
+                for (image in post.images) {
+                    database.execSQL("INSERT OR IGNORE INTO post_files VALUES (?, ?)",
+                        arrayOf(post.id.storageId(), image.fileName))
                 }
             }
         }
+        inserted.add(post.id)
     }
 
     override fun saveImage(image: PostImage, data: ByteArray) {
         require(image.matches(data))
-        if (loadImage(image) == null) writeAtomic(File(directory, image.fileName), data)
+        if (loadImage(image) == null) {
+            writeAtomic(File(directory, image.fileName), data)
+            mediaRevision++
+        }
         AtomicFile(File(staging, image.fileName)).delete()
     }
 
@@ -110,7 +167,7 @@ internal class SQLitePostRepository(
 
     override fun removeUnusedImages() {
         if (!directory.exists()) return
-        val used = loadPosts().flatMap { it.images.map { image -> image.fileName } }.toSet()
+        val used = database.rows("SELECT DISTINCT name FROM post_files") { it.getString(0) }.toSet()
         val files = checkNotNull(directory.listFiles()) { "Could not list post images." }
         for (file in files) {
             val name = file.name.removeSuffix(".bak").removeSuffix(".new")
@@ -124,11 +181,23 @@ internal class SQLitePostRepository(
 }
 
 internal class SQLiteInteractionRepository(private val database: SQLiteDatabase) : InteractionRepository {
-    override fun loadComments(): List<Comment> = database.rows("SELECT * FROM comments ORDER BY created_at ASC, rowid ASC") {
+    override val deletedPosts = mutableSetOf<UUID>()
+    override val changedInteractions = mutableSetOf<UUID>()
+    private fun postFilter(id: UUID?) = if (id == null) "" else "WHERE post_id='${id.storageId()}'"
+
+    override fun comment(id: UUID): Comment? =
+        database.rawQuery("SELECT * FROM comments WHERE id=?", arrayOf(id.storageId())).use {
+            if (it.moveToFirst()) decodeComment(it) else null
+        }
+
+    override fun loadComments(postId: UUID?) = database.rows(
+        "SELECT * FROM comments ${postFilter(postId)} ORDER BY created_at ASC, rowid ASC", ::decodeComment)
+
+    private fun decodeComment(it: Cursor) =
         Comment(it.uuid("id"), it.uuid("post_id"), it.string("author_id"), it.string("body"),
             it.number("created_at"), it.number("format_version").toInt(), it.bytes("signature"))
-    }
-    override fun loadLikes(): List<Like> = database.rows("SELECT * FROM likes ORDER BY rowid") {
+
+    override fun loadLikes(postId: UUID?): List<Like> = database.rows("SELECT * FROM likes ${postFilter(postId)} ORDER BY rowid") {
         Like(it.uuid("post_id"), it.string("profile_id"), it.number("is_liked") != 0L,
             it.number("sequence"), it.number("format_version").toInt(), it.bytes("signature"))
     }
@@ -149,6 +218,7 @@ internal class SQLiteInteractionRepository(private val database: SQLiteDatabase)
                 check(database.insertWithOnConflict("comments", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
             }
         }
+        changedInteractions.add(comment.postId)
     }
     override fun save(like: Like) {
         database.transaction {
@@ -163,6 +233,7 @@ internal class SQLiteInteractionRepository(private val database: SQLiteDatabase)
                 check(database.insertWithOnConflict("likes", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
             }
         }
+        changedInteractions.add(like.postId)
     }
     override fun applyDeletion(deletion: DeletionTombstone) {
         database.transaction {
@@ -179,8 +250,13 @@ internal class SQLiteInteractionRepository(private val database: SQLiteDatabase)
                 }
                 check(database.insertWithOnConflict("deletions", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
                 if (deletion.entityKind == DeletedEntityKind.POST) {
-                    database.delete("posts", "id = ? AND poster_id = ?", arrayOf(deletion.entityId.storageId(), deletion.authorId))
+                    if (database.delete("posts", "id = ? AND poster_id = ?", arrayOf(deletion.entityId.storageId(), deletion.authorId)) > 0) {
+                        deletedPosts.add(deletion.entityId)
+                    }
                 } else {
+                    database.rawQuery("SELECT post_id FROM comments WHERE id=?", arrayOf(deletion.entityId.storageId())).use {
+                        if (it.moveToFirst()) changedInteractions.add(it.uuid("post_id"))
+                    }
                     database.delete("comments", "id = ? AND author_id = ?", arrayOf(deletion.entityId.storageId(), deletion.authorId))
                 }
             }

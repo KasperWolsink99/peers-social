@@ -23,6 +23,7 @@ enum DatabaseSchema {
         static let description = SQLite.Expression<String>("description")
         static let postVisibility = SQLite.Expression<Int64>("postVisibility")
         static let images = SQLite.Expression<Blob>("images")
+        static let receivedAt = SQLite.Expression<Double>("receivedAt")
         static let createdAt = SQLite.Expression<Double>("createdAt")
         static let formatVersion = SQLite.Expression<Int64>("formatVersion")
         static let signature = SQLite.Expression<Blob>("signature")
@@ -124,11 +125,22 @@ final class DatabaseManager {
             table.column(DatabaseSchema.Posts.description)
             table.column(DatabaseSchema.Posts.postVisibility)
             table.column(DatabaseSchema.Posts.images)
+            table.column(DatabaseSchema.Posts.receivedAt)
             table.column(DatabaseSchema.Posts.createdAt)
             table.column(DatabaseSchema.Posts.formatVersion)
             table.column(DatabaseSchema.Posts.signature)
         })
 
+        for column in ["receivedAt", "createdAt"] {
+            try connection.execute("CREATE INDEX IF NOT EXISTS feed_\(column) ON posts(\(column) DESC, id DESC)")
+            try connection.execute("CREATE INDEX IF NOT EXISTS author_\(column) ON posts(posterId, \(column) DESC, id DESC)")
+        }
+        try connection.execute("""
+            CREATE TABLE IF NOT EXISTS postFiles (
+                postId TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, PRIMARY KEY(postId, name)
+            )
+            """)
         try connection.run(DatabaseSchema.ProfilePhotos.table.create(ifNotExists: true) { table in
             table.column(DatabaseSchema.ProfilePhotos.profileId, primaryKey: true)
             table.column(DatabaseSchema.ProfilePhotos.imageHash)

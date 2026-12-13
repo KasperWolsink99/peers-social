@@ -13,13 +13,59 @@ enum ProfileState {
 @MainActor
 final class PeersApplication: ObservableObject {
     @Published private(set) var profileState: ProfileState = .loading
-    @Published private(set) var posts: [Post] = []
     @Published private(set) var profiles: [ProfileID: Profile] = [:]
-    @Published private(set) var postImages: [Data: Data] = [:]
+    // Swift arrays and dictionaries share their storage until a candidate changes.
+    // Publishing one value keeps the cursor, visible cards and interactions together.
+    private struct FeedWindow {
+        var sort: FeedSort = .received
+        var rows: [FeedRow] = []
+        var posts: [Post] = []
+        var capacity = 10
+        var distances: [ProfileID: Int]?
+        var hasNewPosts = false
+        var generation = 0
+        var postRevision = 0
+        var mediaRevision = 0
+        var detailID: UUID?
+        var gridAuthor: ProfileID?
+        var grid: [Post] = []
+        var likeCounts: [UUID: Int] = [:]
+        var likedPostIds: Set<UUID> = []
+        var commentsByPost: [UUID: [Comment]] = [:]
+    }
+
+    private enum FeedRequest: Equatable {
+        case refresh, more, reset(FeedSort), detail(UUID?)
+    }
+    private struct FeedFailure {
+        let id = UUID()
+        let request: FeedRequest
+        let message: String
+    }
+    @Published private var feedFailure: FeedFailure?
+    var feedFailureID: UUID? { feedFailure?.id }
+    var feedFailureMessage: String? { feedFailure?.message }
+    var paginationFailed: Bool { feedFailure?.request == .more }
+    @Published private var window = FeedWindow()
+    var feed: [FeedRow] { window.rows }
+    var posts: [Post] { window.posts }
+    var feedSort: FeedSort { window.sort }
+    var hasNewPosts: Bool { window.hasNewPosts }
+    var feedGeneration: Int { window.generation }
+    var postRevision: Int { window.postRevision }
+    var mediaRevision: Int { window.mediaRevision }
+    var likeCounts: [UUID: Int] { window.likeCounts }
+    var likedPostIds: Set<UUID> { window.likedPostIds }
+    var commentsByPost: [UUID: [Comment]] { window.commentsByPost }
+    private(set) var lastCreated: Post?
+    private var reading = false
+    private let images: NSCache<NSData, NSData> = {
+        let cache = NSCache<NSData, NSData>()
+        cache.totalCostLimit = 12 * 1024 * 1024
+        cache.countLimit = 32
+        return cache
+    }()
     @Published private(set) var profilePhotoData: [ProfileID: Data] = [:]
-    @Published private(set) var likeCounts: [UUID: Int] = [:]
-    @Published private(set) var likedPostIds: Set<UUID> = []
-    @Published private(set) var commentsByPost: [UUID: [Comment]] = [:]
     @Published private(set) var connectedProfileIds: Set<ProfileID> = []
     @Published private(set) var connectionIdsByProfile: [ProfileID: Set<ProfileID>] = [:]
     @Published private(set) var profileDistances: [ProfileID: Int] = [:]
@@ -42,7 +88,6 @@ final class PeersApplication: ObservableObject {
     private let identityService: IdentityService
     private var entityFactory: SignedEntityFactory?
     private var syncDataService: SyncDataService?
-    private var likeSequences: [UUID: UInt64] = [:]
 
     init(syncEngine: SyncEngine, identityService: IdentityService,
          clock: ApplicationClock,
@@ -238,7 +283,7 @@ final class PeersApplication: ObservableObject {
     }
 
     @discardableResult
-    func savePost(description: String, imageData: [Data], posterId: ProfileID) -> Bool {
+    func savePost(description: String, imageData: [Data], posterId: ProfileID, createdAt: Date? = nil) -> Bool {
         guard let postRepository, let entityFactory, let currentProfile else {
             postErrorMessage = "The database or signing key is unavailable."
             return false
@@ -252,22 +297,28 @@ final class PeersApplication: ObservableObject {
             let imageData = try imageData.map { try ImagePolicy.prepare($0, frame: .post) }
             let post = try entityFactory.post(
                 description: description.trimmedInput,
-                imageData: imageData, postVisibility: currentProfile.postVisibility, createdAt: clock.now
+                imageData: imageData, postVisibility: currentProfile.postVisibility, createdAt: createdAt ?? clock.now
             )
             guard post.posterId == posterId else { throw IdentityError.missingPrivateKey }
             do {
                 for (image, data) in zip(post.images, imageData) {
                     try postRepository.saveImage(data, for: image)
                 }
-                try postRepository.save(post)
+                try postRepository.save(post, receivedAt: post.createdAt)
             } catch {
                 try? postRepository.removeUnusedImages()
                 throw error
             }
-            for (image, data) in zip(post.images, imageData) { postImages[image.hash] = data }
-            posts.insert(post, at: 0)
+            // The post is durable. Only the feed refresh can still need a retry.
+            lastCreated = post
             postErrorMessage = nil
             syncEngine.requestSync(.localDataChanged)
+            do {
+                try reconcile()
+                completeFeedRequest(.refresh)
+            } catch {
+                feedFailure = FeedFailure(request: .refresh, message: error.localizedDescription)
+            }
             return true
         } catch {
             postErrorMessage = error.localizedDescription
@@ -283,34 +334,36 @@ final class PeersApplication: ObservableObject {
         postErrorMessage = nil
     }
 
-    func toggleLike(postId: UUID, profileId: ProfileID) {
+    @discardableResult
+    func toggleLike(postId: UUID, profileId: ProfileID) -> Bool {
         guard let interactionRepository, let entityFactory else {
             postErrorMessage = "The database or signing key is unavailable."
-            return
+            return false
         }
 
-        guard posts.contains(where: { $0.id == postId }) else { return }
-        let shouldLike = !likedPostIds.contains(postId)
+        guard visiblePost(postId) != nil else { return false }
         do {
+            // A comment can exist in memory even when this post's likes were never loaded.
+            let likes = try interactionRepository.loadLikes(postId: postId)
+            let previous = likes.first { $0.profileId == profileId }
+            let shouldLike = previous?.isLiked != true
             let like = try entityFactory.like(
-                postId: postId,
-                isLiked: shouldLike,
-                sequence: likeSequences[postId, default: 0] + 1
+                postId: postId, isLiked: shouldLike, sequence: (previous?.sequence ?? 0) + 1
             )
             guard like.profileId == profileId else { throw IdentityError.missingPrivateKey }
             try interactionRepository.save(like)
-            likeSequences[postId] = like.sequence
-            if shouldLike {
-                likedPostIds.insert(postId)
-                likeCounts[postId, default: 0] += 1
-            } else {
-                likedPostIds.remove(postId)
-                likeCounts[postId] = max(0, likeCounts[postId, default: 0] - 1)
+            if posts.contains(where: { $0.id == postId }) || window.detailID == postId {
+                var next = window
+                next.likeCounts[postId] = likes.filter { $0.profileId != profileId && $0.isLiked }.count + (shouldLike ? 1 : 0)
+                if shouldLike { next.likedPostIds.insert(postId) } else { next.likedPostIds.remove(postId) }
+                window = next
             }
             postErrorMessage = nil
             syncEngine.requestSync(.localDataChanged)
+            return shouldLike
         } catch {
             postErrorMessage = error.localizedDescription
+            return false
         }
     }
 
@@ -321,7 +374,7 @@ final class PeersApplication: ObservableObject {
             return false
         }
 
-        guard posts.contains(where: { $0.id == postId }) else { return false }
+        guard visiblePost(postId) != nil else { return false }
         let trimmedBody = body.trimmedInput
         guard TextLimit.comment.acceptsSigned(trimmedBody) else { return false }
 
@@ -329,7 +382,7 @@ final class PeersApplication: ObservableObject {
             let comment = try entityFactory.comment(postId: postId, body: trimmedBody, createdAt: clock.now)
             guard comment.authorId == authorId else { throw IdentityError.missingPrivateKey }
             try interactionRepository.addComment(comment)
-            commentsByPost[postId, default: []].append(comment)
+            window.commentsByPost[postId, default: []].append(comment)
             postErrorMessage = nil
             syncEngine.requestSync(.localDataChanged)
             return true
@@ -341,21 +394,14 @@ final class PeersApplication: ObservableObject {
 
     func deletePost(_ post: Post) {
         guard post.posterId == currentProfile?.id,
-              let interactionRepository, let postRepository, let entityFactory else { return }
+              let interactionRepository, let entityFactory else { return }
         do {
             try interactionRepository.applyDeletion(
                 try entityFactory.deletion(for: post, deletedAt: clock.now)
             )
-            posts.removeAll { $0.id == post.id }
-            let used = Set(posts.flatMap { $0.images.map(\.hash) })
-            postImages = postImages.filter { used.contains($0.key) }
-            commentsByPost.removeValue(forKey: post.id)
-            likeCounts.removeValue(forKey: post.id)
-            likedPostIds.remove(post.id)
-            likeSequences.removeValue(forKey: post.id)
+            try reconcile()
             postErrorMessage = nil
             syncEngine.requestSync(.localDataChanged)
-            try postRepository.removeUnusedImages()
         } catch {
             postErrorMessage = error.localizedDescription
         }
@@ -367,7 +413,7 @@ final class PeersApplication: ObservableObject {
 
         do {
             try interactionRepository.applyDeletion(try entityFactory.deletion(for: comment, deletedAt: clock.now))
-            commentsByPost[comment.postId]?.removeAll { $0.id == comment.id }
+            window.commentsByPost[comment.postId]?.removeAll { $0.id == comment.id }
             postErrorMessage = nil
             syncEngine.requestSync(.localDataChanged)
         } catch {
@@ -385,6 +431,16 @@ final class PeersApplication: ObservableObject {
 
     func importTestBundle(_ bundle: NearbySyncBundle) -> Bool {
         receiveNearbySyncBundle(bundle)
+    }
+
+    func testImage(_ image: PostImage) -> Data? {
+        try? postRepository?.loadImage(image)
+    }
+
+    func testComment(_ id: UUID) throws -> Comment? {
+        guard let comment = try interactionRepository?.comment(id),
+              visiblePost(comment.postId) != nil else { return nil }
+        return comment
     }
 
     func testInventory() throws -> NearbySyncInventory {
@@ -453,7 +509,11 @@ final class PeersApplication: ObservableObject {
             postRepository = repositories.posts
             interactionRepository = repositories.interactions
             connectionRepository = repositories.connections
-            syncDataService = SyncDataService(repositories: repositories)
+            window = FeedWindow(sort: try repositories.posts.loadSort())
+            feedFailure = nil
+            reading = false
+            images.removeAllObjects()
+            syncDataService = SyncDataService(repositories: repositories, clock: clock)
             loadProfile()
         } catch {
             profileRepository = nil
@@ -514,8 +574,11 @@ final class PeersApplication: ObservableObject {
         do {
             var loaded: [ProfileID: Data] = [:]
             for photo in try profilePhotoRepository.loadPhotos() {
+                let cached = profilePhotoData[photo.profileId].flatMap {
+                    PostImage(hash: photo.imageHash).matches($0) ? $0 : nil
+                }
                 guard let author = profiles[photo.profileId],
-                      let data = try profilePhotoRepository.loadImage(profileId: photo.profileId),
+                      let data = try cached ?? profilePhotoRepository.loadImage(profileId: photo.profileId),
                       SignedEntityVerifier.verify(photo, author: author, imageData: data)
                 else { continue }
                 loaded[photo.profileId] = data
@@ -527,7 +590,7 @@ final class PeersApplication: ObservableObject {
     }
 
     private func loadPosts() {
-        guard let postRepository, let connectionRepository else {
+        guard postRepository != nil, let connectionRepository else {
             postErrorMessage = "The database is unavailable."
             return
         }
@@ -548,55 +611,257 @@ final class PeersApplication: ObservableObject {
             profileDistances = distances
             profileIntroducers = reachability.introducers
             connectedProfileIds = Set(distances.filter { $0.value == 1 }.map(\.key))
-            let loadedPosts = try postRepository.loadPosts().filter { post in
-                guard let author = profiles[post.posterId],
-                      SignedEntityVerifier.verify(post, author: author) else { return false }
-                return ContentVisibility.permits(post: post, distance: distances[post.posterId])
-            }
-            var loadedImages: [Data: Data] = [:]
-
-            for post in loadedPosts {
-                for image in post.images {
-                    if let data = try postRepository.loadImage(image) { loadedImages[image.hash] = data }
-                }
-            }
-
-            posts = loadedPosts
-            postImages = loadedImages
+            try reconcile()
+            completeFeedRequest(.refresh)
             postErrorMessage = nil
-            loadInteractions()
-            try postRepository.removeUnusedImages()
         } catch {
-            postErrorMessage = error.localizedDescription
+            feedFailure = FeedFailure(request: .refresh, message: error.localizedDescription)
         }
     }
 
-    private func loadInteractions() {
-        guard let interactionRepository else { return }
+    private func visible(_ post: Post) -> Bool {
+        guard let author = profiles[post.posterId] else { return false }
+        return ContentVisibility.permits(post: post, distance: profileDistances[post.posterId])
+            && SignedEntityVerifier.verify(post, author: author)
+    }
 
-        do {
-            let visibleIds = Set(posts.map(\.id))
-            let likes = try interactionRepository.loadLikes().filter { visibleIds.contains($0.postId) }
-            likeCounts = Dictionary(grouping: likes.filter(\.isLiked), by: \.postId).mapValues(\.count)
-            if case .ready(let profile) = profileState {
-                likeSequences = Dictionary(
-                    uniqueKeysWithValues: likes.lazy
-                        .filter { $0.profileId == profile.id }
-                        .map { ($0.postId, $0.sequence) }
-                )
-                likedPostIds = Set(likes.lazy.filter { $0.profileId == profile.id && $0.isLiked }.map(\.postId))
-            } else {
-                likeSequences = [:]
-                likedPostIds = []
+    func visiblePost(_ id: UUID) -> Post? {
+        guard let post = try? postRepository?.row(id)?.post, visible(post) else { return nil }
+        return post
+    }
+
+    func image(_ image: PostImage) async -> Data? {
+        if let data = images.object(forKey: image.hash as NSData) { return data as Data }
+        guard let data = try? await postRepository?.loadDisplayImage(image), !Task.isCancelled else { return nil }
+        images.setObject(data as NSData, forKey: image.hash as NSData, cost: data.count)
+        return data
+    }
+
+    func profilePosts(_ id: ProfileID) -> [Post] {
+        if window.gridAuthor != id {
+            do {
+                var next = window
+                next.grid = try page(.created, after: nil, count: .max, author: id).map(\.post)
+                next.gridAuthor = id
+                window = next
+            } catch {
+                postErrorMessage = error.localizedDescription
+                return []
             }
-
-            commentsByPost = Dictionary(
-                grouping: try interactionRepository.loadComments().filter { visibleIds.contains($0.postId) },
-                by: \.postId
-            )
-        } catch {
-            postErrorMessage = error.localizedDescription
         }
+        return window.grid
+    }
+
+    func closeGrid(_ id: ProfileID) {
+        if window.gridAuthor == id {
+            var next = window
+            next.gridAuthor = nil
+            next.grid = []
+            window = next
+        }
+    }
+
+    // Rejected rows advance the physical cursor without consuming visible slots.
+    private func page(_ sort: FeedSort, after: FeedRow?, count: Int, author: ProfileID? = nil) throws -> [FeedRow] {
+        guard let postRepository else { return [] }
+        var result: [FeedRow] = []
+        var cursor = after
+        while result.count < count {
+            let limit = min(10, count - result.count)
+            let rows = try postRepository.page(sort: sort, after: cursor, limit: limit, author: author)
+            for row in rows where visible(row.post) { result.append(row) }
+            if rows.count < limit { break }
+            cursor = rows.last
+        }
+        return result
+    }
+
+    func trackReading(_ value: Bool) {
+        if !value && hasNewPosts { showNewPosts() } else { reading = value }
+    }
+
+    func showNewPosts() { performFeedRequest(.reset(feedSort)) }
+
+    func sortFeed(_ sort: FeedSort) {
+        if sort != feedSort { performFeedRequest(.reset(sort)) }
+    }
+
+    func more() { performFeedRequest(.more) }
+
+    func showDetail(_ id: UUID?) { performFeedRequest(.detail(id)) }
+
+    func retryFeed() {
+        performFeedRequest(feedFailure?.request ?? .refresh)
+    }
+
+    func dismissFeedFailure() { feedFailure = nil }
+
+    private func completeFeedRequest(_ request: FeedRequest) {
+        guard let pending = feedFailure?.request else { return }
+        switch (request, pending) {
+        case (.reset, .more), (.reset, .reset), (.detail, .detail), (.refresh, .refresh), (.more, .more):
+            feedFailure = nil
+        default: break
+        }
+    }
+
+    private func performFeedRequest(_ request: FeedRequest) {
+        do {
+            var next = window
+            switch request {
+            case .refresh:
+                loadPosts()
+                return
+            case .reset(let sort):
+                next.rows = try page(sort, after: nil, count: 10)
+                next.sort = sort
+                next.capacity = 10
+                next.hasNewPosts = false
+                next.generation += 1
+            case .more:
+                let extra = try page(feedSort, after: feed.last, count: 10)
+                if !extra.isEmpty {
+                    next.rows.append(contentsOf: extra)
+                    next.capacity = next.rows.count
+                }
+            case .detail(let id):
+                next.detailID = id
+            }
+            try publish(next)
+            completeFeedRequest(request)
+            postErrorMessage = nil
+        } catch {
+            feedFailure = FeedFailure(request: request, message: error.localizedDescription)
+        }
+    }
+
+    private func newer(_ a: FeedRow, _ b: FeedRow) -> Bool {
+        if a.time(feedSort) == b.time(feedSort) { return a.post.id.uuidString > b.post.id.uuidString }
+        return a.time(feedSort) > b.time(feedSort)
+    }
+
+    private func merge(_ row: FeedRow, through tail: FeedRow, into next: inout FeedWindow) {
+        guard !newer(tail, row) else { return }
+        var low = 0, high = next.rows.count
+        while low < high {
+            let mid = (low + high) / 2
+            if newer(next.rows[mid], row) { low = mid + 1 } else { high = mid }
+        }
+        if low < next.rows.count && next.rows[low].post.id == row.post.id { return }
+        if reading {
+            next.hasNewPosts = true
+            return
+        }
+        next.rows.insert(row, at: low)
+        if low == 0 { next.capacity = 10 }
+        if next.rows.count > next.capacity { next.rows.removeLast(next.rows.count - next.capacity) }
+    }
+
+    private func reconcile() throws {
+        guard let postRepository, let interactionRepository else { return }
+        let previous = window.distances ?? [:]
+        let changed = Set(previous.keys).union(profileDistances.keys).filter { previous[$0] != profileDistances[$0] }
+        let deleted = interactionRepository.deletedPosts
+        let structural = window.distances == nil || !deleted.isEmpty || !changed.isEmpty || !postRepository.inserted.isEmpty
+        guard structural || !interactionRepository.changedInteractions.isEmpty ||
+                mediaRevision != postRepository.mediaRevision else { return }
+        var next = window
+        next.distances = profileDistances
+        next.mediaRevision = postRepository.mediaRevision
+        let tail = feed.last
+        if let author = next.gridAuthor, changed.contains(author) {
+            next.gridAuthor = nil
+            next.grid = []
+        }
+        if !deleted.isEmpty { next.grid.removeAll { deleted.contains($0.id) } }
+        if !deleted.isEmpty || !changed.isEmpty {
+            next.rows.removeAll { deleted.contains($0.post.id) || (changed.contains($0.post.posterId) && !visible($0.post)) }
+        }
+        // Freeze the loaded prefix while reading. Older arrivals remain reachable
+        // through the cursor. One flag covers every arrival above that cursor.
+        if tail != nil || next.gridAuthor != nil {
+            for id in postRepository.inserted {
+                if next.hasNewPosts && next.gridAuthor == nil { break }
+                guard let row = try postRepository.row(id), visible(row.post) else { continue }
+                if let tail { merge(row, through: tail, into: &next) }
+                if row.post.posterId == next.gridAuthor {
+                    let index = next.grid.firstIndex {
+                        $0.createdAt < row.post.createdAt ||
+                            ($0.createdAt == row.post.createdAt && $0.id.uuidString <= id.uuidString)
+                    } ?? next.grid.count
+                    if index == next.grid.count || next.grid[index].id != id { next.grid.insert(row.post, at: index) }
+                }
+            }
+        }
+        if let tail, !reading {
+            for author in changed {
+                guard let distance = profileDistances[author], distance < (previous[author] ?? .max) else { continue }
+                var cursor: FeedRow?
+                while true {
+                    let batch = try postRepository.page(sort: feedSort, after: cursor, limit: 10, author: author)
+                    for row in batch where visible(row.post) { merge(row, through: tail, into: &next) }
+                    guard batch.count == 10, let last = batch.last, newer(last, tail) else { break }
+                    if next.rows.count == next.capacity, let end = next.rows.last, !newer(last, end) { break }
+                    cursor = last
+                }
+            }
+        }
+        if next.rows.count < next.capacity && (tail == nil || structural) {
+            let extra = try page(feedSort, after: next.rows.last, count: next.capacity - next.rows.count)
+            next.rows.append(contentsOf: extra)
+        }
+        if reading && (!changed.isEmpty || (next.hasNewPosts && !deleted.isEmpty)) {
+            next.hasNewPosts = try hasDeferredRows(next.rows)
+        }
+        if next.rows.isEmpty { next.hasNewPosts = false }
+        if structural { next.postRevision += 1 }
+        if !deleted.isEmpty { try postRepository.removeUnusedImages() }
+        try publish(next)
+        postRepository.inserted.removeAll()
+        interactionRepository.deletedPosts.removeAll()
+    }
+
+    // A deletion or access change may remove the final deferred post. Stop
+    // at the first difference, keeping at most one comparison page in memory.
+    private func hasDeferredRows(_ feed: [FeedRow]) throws -> Bool {
+        var offset = 0
+        while offset < feed.count {
+            let cursor = offset == 0 ? nil : feed[offset - 1]
+            let batch = try page(feedSort, after: cursor, count: min(10, feed.count - offset))
+            if batch.isEmpty { break }
+            for row in batch {
+                if row.post.id != feed[offset].post.id { return true }
+                offset += 1
+            }
+        }
+        return false
+    }
+
+    private func publish(_ candidate: FeedWindow) throws {
+        guard let interactionRepository, let postRepository else { throw ApplicationError.invalidCurrentProfile }
+        var next = candidate
+        if !posts.lazy.map(\.id).elementsEqual(next.rows.lazy.map { $0.post.id }) {
+            next.posts = next.rows.map(\.post)
+        }
+        var ids = Set(next.posts.map(\.id))
+        if let id = next.detailID, let row = try postRepository.row(id), visible(row.post) { ids.insert(id) }
+        for id in Set(commentsByPost.keys).subtracting(ids) {
+            next.commentsByPost[id] = nil
+            next.likeCounts[id] = nil
+            next.likedPostIds.remove(id)
+        }
+        for id in ids where commentsByPost[id] == nil || interactionRepository.changedInteractions.contains(id) {
+            let likes = try interactionRepository.loadLikes(postId: id)
+            let mine = likes.first { $0.profileId == currentProfile?.id }
+            next.likeCounts[id] = likes.filter(\.isLiked).count
+            if mine?.isLiked == true { next.likedPostIds.insert(id) } else { next.likedPostIds.remove(id) }
+            next.commentsByPost[id] = try interactionRepository.loadComments(postId: id)
+        }
+        // Persist the order only after all fallible reads have succeeded.
+        if next.sort != feedSort { try postRepository.saveSort(next.sort) }
+        if next.generation != feedGeneration || next.rows.isEmpty { reading = false }
+        interactionRepository.changedInteractions.removeAll()
+        window = next
     }
 
     private func saveNearbyConnection(profile: Profile,

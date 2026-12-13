@@ -18,7 +18,20 @@ final class AppState: ObservableObject {
     var profileState: ProfileState { application.profileState }
     var posts: [Post] { application.posts }
     var profiles: [ProfileID: Profile] { application.profiles }
-    var postImages: [Data: Data] { application.postImages }
+    var feedSort: FeedSort { application.feedSort }
+    var mediaRevision: Int { application.mediaRevision }
+    var postRevision: Int { application.postRevision }
+    func sortFeed(_ sort: FeedSort) { application.sortFeed(sort) }
+    var hasNewPosts: Bool { application.hasNewPosts }
+    var feedGeneration: Int { application.feedGeneration }
+    func setReading(_ reading: Bool) { application.trackReading(reading) }
+    func showNewPosts() { application.showNewPosts() }
+    func more() { application.more() }
+    func image(_ image: PostImage) async -> Data? { await application.image(image) }
+    func profilePosts(_ id: ProfileID) -> [Post] { application.profilePosts(id) }
+    func closeGrid(_ id: ProfileID) { application.closeGrid(id) }
+    func showDetail(_ id: UUID?) { application.showDetail(id) }
+    func visible(_ id: UUID) -> Bool { application.visiblePost(id) != nil }
     var profilePhotoData: [ProfileID: Data] { application.profilePhotoData }
     var likeCounts: [UUID: Int] { application.likeCounts }
     var likedPostIds: Set<UUID> { application.likedPostIds }
@@ -86,6 +99,11 @@ final class AppState: ObservableObject {
     func savePost(description: String, imageData: [Data], posterId: ProfileID) -> Bool {
         application.savePost(description: description, imageData: imageData, posterId: posterId)
     }
+
+    var feedFailureMessage: String? { application.feedFailureMessage }
+    var paginationFailed: Bool { application.paginationFailed }
+    func retryFeed() { application.retryFeed() }
+    func dismissFeedFailure() { application.dismissFeedFailure() }
 
     func reloadPosts() {
         application.reloadPosts()

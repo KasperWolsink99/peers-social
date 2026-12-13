@@ -1,10 +1,11 @@
 package nl.kasperwolsink.peers.application.sync
 
 import nl.kasperwolsink.peers.application.api.ApplicationRepositories
+import nl.kasperwolsink.peers.application.api.ApplicationClock
 import nl.kasperwolsink.peers.application.domain.*
 
 /** Storage reconciliation shared by peer exchanges and Debug bundle diagnostics. */
-class SyncDataService(private val repositories: ApplicationRepositories) {
+class SyncDataService(private val repositories: ApplicationRepositories, private val clock: ApplicationClock) {
     private fun profiles() = repositories.profiles.loadProfiles().associateBy { it.id }
 
     fun makeInventory(scope: InventoryScope): SyncInventory {
@@ -197,9 +198,9 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
             deletions[key] = deletion.sequence
         }
         val images = bundle.images.associate { PostImage(it.hash) to it.data }
-        val storedPosts = repositories.posts.loadPosts()
-        val savedSignatures = storedPosts.associate { it.id to it.signature }.toMutableMap()
         val interactionIds = (bundle.likes.map { it.postId } + bundle.comments.map { it.postId }).toSet()
+        val storedPosts = (interactionIds + bundle.posts.map { it.id }).mapNotNull { repositories.posts.row(it)?.post }
+        val savedSignatures = storedPosts.associate { it.id to it.signature }.toMutableMap()
         val acceptedPostIds = storedPosts.filter { post ->
             post.id in interactionIds && ContentVisibility.permits(post, distances[post.posterId]) &&
                 profiles[post.posterId]?.let { verifyPost(post, it) } == true
@@ -221,10 +222,13 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
                 val bytes = images[image] ?: if (useStaging) repositories.posts.stagedImage(image) else null
                 if (bytes != null) repositories.posts.saveImage(image, bytes)
             }
-            if (savedSignatures.put(post.id, post.signature) == null) repositories.posts.save(post)
+            if (savedSignatures.put(post.id, post.signature) == null) {
+                repositories.posts.save(post, if (post.posterId == currentProfile.id) post.createdAt else clock.now())
+            }
             acceptedPostIds.add(post.id)
         }
-        val likes = repositories.interactions.loadLikes().associateBy { SyncInventory.likeKey(it) }.toMutableMap()
+        val likes = bundle.likes.map { it.postId }.toSet().flatMap { repositories.interactions.loadLikes(it) }
+            .associateBy { SyncInventory.likeKey(it) }.toMutableMap()
         for (like in bundle.likes) {
             if (like.postId !in acceptedPostIds) continue
             val author = profiles[like.profileId] ?: continue
@@ -233,14 +237,12 @@ class SyncDataService(private val repositories: ApplicationRepositories) {
             repositories.interactions.save(like)
             likes[key] = like
         }
-        val comments = repositories.interactions.loadComments().map { it.id }.toMutableSet()
         for (comment in bundle.comments) {
-            if (comment.postId !in acceptedPostIds || comment.id in comments ||
+            if (comment.postId !in acceptedPostIds || repositories.interactions.comment(comment.id) != null ||
                 SyncInventory.deletionKey(DeletedEntityKind.COMMENT, comment.id, comment.authorId) in deletions) continue
             val author = profiles[comment.authorId] ?: continue
             if (!verifyComment(comment, author)) continue
             repositories.interactions.save(comment)
-            comments.add(comment.id)
         }
     }
 }

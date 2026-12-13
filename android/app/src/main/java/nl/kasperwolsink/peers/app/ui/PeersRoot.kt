@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -50,6 +51,11 @@ fun PeersRoot(app: PeersApplication) {
     var connectionsId by rememberSaveable { mutableStateOf<String?>(null) }
     var postId by rememberSaveable { mutableStateOf<String?>(null) }
     var commentsId by rememberSaveable { mutableStateOf<String?>(null) }
+    val feedState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(postId, commentsId) {
+        val detail = (postId ?: commentsId)?.let(UUID::fromString)
+        withContext(Dispatchers.IO) { runCatching { app.showDetail(detail) } }
+    }
     var form by rememberSaveable { mutableStateOf<String?>(null) }
     var deletePostId by rememberSaveable { mutableStateOf<String?>(null) }
     val current = (profileState as? ProfileState.Ready)?.profile
@@ -129,17 +135,50 @@ fun PeersRoot(app: PeersApplication) {
                             onSend = { body, success -> val id = UUID.fromString(commentsId); perform({ app.addComment(id, body) }, success) },
                             onDelete = { id -> perform({ app.deleteComment(id) }, {}) })
                         postId != null -> {
-                            val post = content.posts.firstOrNull { it.id.toString() == postId }
+                            val post = content.detail?.takeIf { it.id.toString() == postId }
                             if (post == null) EmptyState("Post unavailable", "This post is no longer available.")
-                            else FeedScreen(listOf(post), content, graph, state.profile.id, busy, openProfile, openComments,
+                            else FeedScreen(app, listOf(post), content, graph, state.profile.id, busy, openProfile, openComments,
                                 { id -> perform({ app.toggleLike(id) }, {}) }, { deletePostId = it.toString() }, {}, showHeading = false)
                         }
                         connectionsId != null -> ConnectionsScreen(connectionsId!!, graph, openProfile)
-                        profileId != null || tab == 2 -> ProfileScreen(shownProfile, state.profile, content, graph, busy, openPost,
+                        profileId != null || tab == 2 -> ProfileScreen(app, shownProfile, state.profile, content, graph, busy, openPost,
                             { rememberRoute(); connectionsId = shownProfile.id }, { form = "post" })
                         tab == 1 -> NearbyScreen(peers, graph, busy, openProfile) { endpoint -> perform({ app.requestNearbyConnection(endpoint) }, {}) }
-                        else -> FeedScreen(content.posts.sortedByDescending { it.createdAt }, content, graph, state.profile.id, busy, openProfile, openComments,
-                            { id -> perform({ app.toggleLike(id) }, {}) }, { deletePostId = it.toString() }, { form = "post" })
+                        else -> {
+                            FeedScreen(app, content.posts, content, graph, state.profile.id, busy, openProfile, openComments,
+                                { id -> perform({ app.toggleLike(id) }, {}) }, { deletePostId = it.toString() },
+                                { form = "post" }, state = feedState,
+                                onSort = { order -> perform({ app.sortFeed(order) }, {}) })
+                            if (content.hasNewPosts) {
+                                ElevatedButton(
+                                    onClick = { perform({ app.showNewPosts() }, {}) },
+                                    enabled = !busy,
+                                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                                ) {
+                                    Text("New posts ↑")
+                                }
+                            }
+                        }
+                    }
+                    if (content.feedFailure != null || commentsId != null || postId != null ||
+                        (tab == 0 && profileId == null && connectionsId == null)) {
+                        (content.feedFailure?.message ?: content.error)?.let { message ->
+                            Snackbar(
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
+                                dismissAction = {
+                                    if (content.feedFailure != null) {
+                                        IconButton(onClick = { app.dismissFeedFailure() }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Dismiss")
+                                        }
+                                    }
+                                },
+                                action = {
+                                    TextButton(enabled = !busy, onClick = { perform({ app.retryFeed() }, {}) }) {
+                                        Text("Try Again", color = MaterialTheme.colorScheme.inversePrimary)
+                                    }
+                                },
+                            ) { Text(message) }
+                        }
                     }
                     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }

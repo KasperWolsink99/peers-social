@@ -54,6 +54,16 @@ class AppClient:
         })
         return self.expect(response, 201)["post"]
 
+    def create_post_at(self, description: str, image: bytes, timestamp: int) -> dict:
+        response = self.request("POST", "/test/posts", json={
+            "description": description, "createdAt": timestamp,
+            "imagesBase64": [base64.b64encode(image).decode("ascii")],
+        })
+        return self.expect(response, 201)["post"]
+
+    def feed_window(self, action: str = "snapshot") -> dict:
+        return self.expect(self.request("POST", "/test/feed", json={"action": action}), 200)
+
     def get_feed(self) -> list[dict]:
         return self.expect(self.request("GET", "/feed"), 200)["posts"]
 

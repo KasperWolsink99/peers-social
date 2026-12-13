@@ -9,7 +9,10 @@ final class SyncDataService {
     private let interactionRepository: InteractionRepositoryProtocol
     private let connectionRepository: ConnectionRepositoryProtocol
 
-    init(repositories: ApplicationRepositories) {
+    private let clock: ApplicationClock
+
+    init(repositories: ApplicationRepositories, clock: ApplicationClock) {
+        self.clock = clock
         profileRepository = repositories.profiles
         postRepository = repositories.posts
         profilePhotoRepository = repositories.photos
@@ -281,9 +284,9 @@ final class SyncDataService {
         let imageMap = bundle.images.reduce(into: [Data: Data]()) { result, image in
             result[image.hash] = image.data
         }
-        let storedPosts = try postRepository.loadPosts()
-        var savedSignatures = Dictionary(uniqueKeysWithValues: storedPosts.map { ($0.id, $0.signature) })
         let interactionIds = Set(bundle.likes.map(\.postId) + bundle.comments.map(\.postId))
+        let storedPosts = try interactionIds.union(bundle.posts.map(\.id)).compactMap { try postRepository.row($0)?.post }
+        var savedSignatures = Dictionary(uniqueKeysWithValues: storedPosts.map { ($0.id, $0.signature) })
         var acceptedPostIds = Set(storedPosts.filter { post in
             guard interactionIds.contains(post.id), let author = profileMap[post.posterId] else { return false }
             return ContentVisibility.permits(post: post, distance: distances[post.posterId]) &&
@@ -310,13 +313,17 @@ final class SyncDataService {
                 }
             }
             if savedSignatures[post.id] == nil {
-                try postRepository.save(post)
+                let receipt = Date(timeIntervalSince1970: (clock.now.timeIntervalSince1970 * 1000).rounded() / 1000)
+                try postRepository.save(post, receivedAt: post.posterId == currentProfile.id ? post.createdAt : receipt)
                 savedSignatures[post.id] = post.signature
             }
             acceptedPostIds.insert(post.id)
         }
+        let existingLikes = try Set(bundle.likes.map(\.postId)).flatMap {
+            try interactionRepository.loadLikes(postId: $0)
+        }
         var savedLikes = Dictionary(
-            uniqueKeysWithValues: try interactionRepository.loadLikes().map {
+            uniqueKeysWithValues: existingLikes.map {
                 ("\($0.postId.uuidString):\($0.profileId)", $0)
             }
         )
@@ -328,14 +335,12 @@ final class SyncDataService {
             try interactionRepository.save(like)
             savedLikes[key] = like
         }
-        var savedCommentIds = Set(try interactionRepository.loadComments().map(\.id))
         for comment in bundle.comments where acceptedPostIds.contains(comment.postId) {
-            guard !savedCommentIds.contains(comment.id),
+            guard try interactionRepository.comment(comment.id) == nil,
                   savedDeletions["comment:\(comment.id.uuidString):\(comment.authorId)"] == nil,
                   let author = profileMap[comment.authorId],
                   SignedEntityVerifier.verify(comment, author: author) else { continue }
             try interactionRepository.addComment(comment)
-            savedCommentIds.insert(comment.id)
         }
     }
 }

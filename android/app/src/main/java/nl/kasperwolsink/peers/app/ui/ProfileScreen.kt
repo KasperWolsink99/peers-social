@@ -9,7 +9,9 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -19,9 +21,15 @@ import nl.kasperwolsink.peers.application.domain.*
 import java.util.UUID
 
 @Composable
-fun ProfileScreen(profile: Profile, current: Profile, content: ContentState, graph: GraphState, busy: Boolean, onPost: (UUID) -> Unit,
+fun ProfileScreen(app: PeersApplication, profile: Profile, current: Profile, content: ContentState, graph: GraphState, busy: Boolean, onPost: (UUID) -> Unit,
                   onConnections: () -> Unit, onCreate: () -> Unit) {
-    val posts = content.posts.filter { it.posterId == profile.id }.sortedByDescending { it.createdAt }
+    var posts by remember(profile.id) { mutableStateOf(emptyList<Post>()) }
+    DisposableEffect(profile.id) {
+        onDispose { app.closeGrid(profile.id) }
+    }
+    LaunchedEffect(profile.id, content.revision) {
+        posts = withContext(Dispatchers.IO) { app.profilePosts(profile.id) }
+    }
     val own = profile.id == current.id
     val visible = own || profile.id in graph.distances
     LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -49,7 +57,7 @@ fun ProfileScreen(profile: Profile, current: Profile, content: ContentState, gra
             EmptyState("No Posts Yet", if (own) "Share your first moment to start your profile grid." else "${profile.name} has no posts visible to you.", if (own) "Create your first post" else null, onCreate)
         }
         else items(posts, key = { it.id.toString() }) { post ->
-            Photo(post.images.firstOrNull()?.let { content.postImages[it] }, post.description.ifEmpty { "Open post" }, Modifier.fillMaxWidth().aspectRatio(ImagePolicy.Frame.POST.aspectRatio).clickable { onPost(post.id) })
+            PostPhoto(app, content.mediaRevision, post.images.first(), post.description.ifEmpty { "Open post" }, Modifier.fillMaxWidth().aspectRatio(ImagePolicy.Frame.POST.aspectRatio).clickable { onPost(post.id) })
         }
     }
 }

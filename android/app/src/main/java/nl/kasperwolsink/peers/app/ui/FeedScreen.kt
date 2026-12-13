@@ -7,6 +7,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import nl.kasperwolsink.peers.application.domain.PostImage
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
@@ -35,20 +40,54 @@ import java.util.Date
 private fun date(time: Long): String = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(time))
 
 @Composable
-fun FeedScreen(posts: List<Post>, content: ContentState, graph: GraphState, currentId: String, busy: Boolean,
+fun FeedScreen(app: PeersApplication, posts: List<Post>, content: ContentState, graph: GraphState, currentId: String, busy: Boolean,
                onProfile: (String) -> Unit, onComments: (UUID) -> Unit, onLike: (UUID) -> Unit, onDelete: (UUID) -> Unit,
-               onCreate: () -> Unit, showHeading: Boolean = true) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+               onCreate: () -> Unit, showHeading: Boolean = true,
+               state: LazyListState = rememberLazyListState(), onSort: (FeedSort) -> Unit = {}) {
+    if (showHeading) {
+        var generation by remember(state) { mutableLongStateOf(content.feedGeneration) }
+        LaunchedEffect(state) {
+            snapshotFlow { state.canScrollBackward }.collect { reading ->
+                withContext(Dispatchers.IO) { runCatching { app.trackReading(reading) } }
+            }
+        }
+        LaunchedEffect(state, posts.lastOrNull()?.id, content.feedGeneration, content.revision) {
+            if (generation != content.feedGeneration) {
+                state.scrollToItem(0)
+                generation = content.feedGeneration
+            }
+            snapshotFlow {
+                val last = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                posts.size >= 10 && last >= posts.size - 2
+            }.collect { nearEnd ->
+                if (nearEnd) withContext(Dispatchers.IO) {
+                    runCatching { app.more(posts.lastOrNull()?.id, content.feedGeneration) }
+                }
+            }
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         if (showHeading && posts.isNotEmpty()) item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("YOUR CIRCLE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                    Text("Latest moments", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    var expanded by remember { mutableStateOf(false) }
+                    Box {
+                        TextButton(onClick = { expanded = true }) {
+                            Text(content.sort.title + " ▾", style = MaterialTheme.typography.titleMedium)
+                        }
+                        DropdownMenu(expanded, { expanded = false }) {
+                            FeedSort.entries.forEach { sort ->
+                                DropdownMenuItem(text = { Text(sort.title) }, enabled = !busy, onClick = {
+                                    expanded = false
+                                    if (sort != content.sort) onSort(sort)
+                                })
+                            }
+                        }
+                    }
                 }
-
             }
         }
-        content.error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
         if (posts.isEmpty()) item { EmptyState("Start the conversation", "Share a moment and give your nearby peers something to talk about.", "Share your first post", onCreate) }
         items(posts, key = { it.id.toString() }) { post ->
             val author = graph.profiles[post.posterId]
@@ -68,7 +107,7 @@ fun FeedScreen(posts: List<Post>, content: ContentState, graph: GraphState, curr
                         }
                     }
                 }
-                PostGallery(post, content)
+                PostGallery(post, app, content.mediaRevision)
                 Text(date(post.createdAt), modifier = Modifier.align(Alignment.End).padding(top = 10.dp, end = 16.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val introducers = graph.introducers[post.posterId].orEmpty().mapNotNull { graph.profiles[it]?.name }
                 if (introducers.isNotEmpty()) Text("Connected through ${introducers.take(2).joinToString(" and ")}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -94,14 +133,23 @@ fun FeedScreen(posts: List<Post>, content: ContentState, graph: GraphState, curr
 }
 
 @Composable
-private fun PostGallery(post: Post, content: ContentState) {
+fun PostPhoto(app: PeersApplication, revision: Long, image: PostImage, description: String, modifier: Modifier) {
+    var data by remember(image) { mutableStateOf<ByteArray?>(null) }
+    LaunchedEffect(image, revision) {
+        if (data == null) data = withContext(Dispatchers.IO) { runCatching { app.image(image) }.getOrNull() }
+    }
+    Photo(data, description, modifier)
+}
+
+@Composable
+private fun PostGallery(post: Post, app: PeersApplication, revision: Long) {
     if (post.images.size == 1) {
-        Photo(content.postImages[post.images[0]], "Post picture", Modifier.fillMaxWidth().aspectRatio(ImagePolicy.Frame.POST.aspectRatio))
+        PostPhoto(app, revision, post.images[0], "Post picture", Modifier.fillMaxWidth().aspectRatio(ImagePolicy.Frame.POST.aspectRatio))
     } else {
         val pager = rememberPagerState(pageCount = { post.images.size })
         Box(Modifier.fillMaxWidth()) {
             HorizontalPager(state = pager) { index ->
-                Photo(content.postImages[post.images[index]], "Picture ${index + 1} of ${post.images.size}",
+                PostPhoto(app, revision, post.images[index], "Picture ${index + 1} of ${post.images.size}",
                     Modifier.fillMaxWidth().aspectRatio(ImagePolicy.Frame.POST.aspectRatio))
             }
             Text("${pager.currentPage + 1} / ${post.images.size}",
@@ -118,7 +166,7 @@ fun CommentsScreen(postId: UUID, content: ContentState, graph: GraphState, curre
                    onProfile: (String) -> Unit, onSend: (String, () -> Unit) -> Unit, onDelete: (UUID) -> Unit) {
     var body by rememberSaveable(postId.toString()) { mutableStateOf("") }
     val comments = content.commentsByPost[postId].orEmpty().sortedBy { it.createdAt }
-    if (content.posts.none { it.id == postId }) { EmptyState("Post unavailable", "This post is no longer available."); return }
+    if (content.detail?.id != postId && content.posts.none { it.id == postId }) { EmptyState("Post unavailable", "This post is no longer available."); return }
     Column(Modifier.fillMaxSize().imePadding()) {
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (comments.isEmpty()) item { EmptyState("No comments yet", "Be the first to start a conversation.") }

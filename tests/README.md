@@ -14,6 +14,23 @@ hashes, excessive picture counts, missing bytes, or corrupt bytes must not
 create a partial post. These scenarios exercise application behavior through the
 HTTP adapter; picture selection and gallery gestures are not covered by UI tests.
 
+Feed scenarios cover tied timestamps across cursor boundaries, deletion and
+backfill, operations outside the window, order changes and restart, delayed
+peer delivery, duplicate imports, repair of missing media after restart, and
+isolation of receipt times from sync. They also cover toggling an existing like
+after commenting on an unloaded post, holding arrivals while reading, refreshing
+by button or return to top, and removing the final pending post.
+One-shot read failures exercise startup recovery, appending a page, switching
+sort order, and revealing pending posts by button or return to top. The scenarios
+check that a failed read preserves the prior window and saved sort and that a
+retry loads the intended posts, likes, and comments, including when the last
+visible post is deleted before retrying pagination. They also cover a successful
+post save followed by a failed refresh, retry availability across unrelated reads,
+and requesting a page again after dismissing its error. The automatic sync
+scenario also checks delivery to a peer when the sender's feed refresh fails.
+The Debug adapter exercises the application window. Native scroll anchoring,
+image eviction and gesture behavior still need device inspection.
+
 ## Run both platforms
 
 ```sh

@@ -1,5 +1,6 @@
 package nl.kasperwolsink.peers.application.api
 
+import java.util.UUID
 import nl.kasperwolsink.peers.application.domain.Profile
 import nl.kasperwolsink.peers.application.domain.ProfilePhoto
 import nl.kasperwolsink.peers.application.domain.Post
@@ -28,9 +29,23 @@ interface ConnectionRepository {
     fun save(connection: ProfileConnection)
 }
 
+enum class FeedSort(val title: String) {
+    RECEIVED("Recently received"), CREATED("Recently created")
+}
+
+// Device metadata stays outside the signed and serialized Post.
+data class FeedRow(val post: Post, val receivedAt: Long) {
+    fun time(sort: FeedSort) = if (sort == FeedSort.RECEIVED) receivedAt else post.createdAt
+}
+
 interface PostRepository {
+    val mediaRevision: Long
+    var sort: FeedSort
+    val inserted: MutableSet<UUID>
+    fun row(id: UUID): FeedRow?
+    fun page(sort: FeedSort, after: FeedRow?, limit: Int, author: String? = null): List<FeedRow>
     fun loadPosts(): List<Post>
-    fun save(post: Post)
+    fun save(post: Post, receivedAt: Long)
     fun saveImage(image: PostImage, data: ByteArray)
     fun loadImage(image: PostImage): ByteArray?
     fun stageImage(image: PostImage, data: ByteArray)
@@ -39,8 +54,11 @@ interface PostRepository {
 }
 
 interface InteractionRepository {
-    fun loadComments(): List<Comment>
-    fun loadLikes(): List<Like>
+    val deletedPosts: MutableSet<UUID>
+    val changedInteractions: MutableSet<UUID>
+    fun comment(id: UUID): Comment?
+    fun loadComments(postId: UUID? = null): List<Comment>
+    fun loadLikes(postId: UUID? = null): List<Like>
     fun loadDeletions(): List<DeletionTombstone>
     fun save(comment: Comment)
     fun save(like: Like)

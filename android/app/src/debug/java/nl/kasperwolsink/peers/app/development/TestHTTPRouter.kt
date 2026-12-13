@@ -9,6 +9,7 @@ import com.google.gson.Strictness
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.Base64
+import nl.kasperwolsink.peers.application.api.FeedSort
 import nl.kasperwolsink.peers.application.api.PeersApplication
 import nl.kasperwolsink.peers.application.api.ProfileAlreadyExists
 import nl.kasperwolsink.peers.application.api.ProfileState
@@ -29,7 +30,12 @@ internal class HTTPFailure(val status: Int, val code: String, override val messa
 internal data class HTTPRequest(val method: String, val path: String, val headers: Map<String, String>, val body: ByteArray)
 internal data class HTTPResponse(val status: Int, val body: Any, val headers: Map<String, String> = emptyMap())
 
-internal class TestHTTPRouter(private val application: PeersApplication, private val runID: String, private val peerTransport: String = "disabled") {
+internal class TestHTTPRouter(
+    private val application: PeersApplication,
+    private val runID: String,
+    private val feedFailure: java.io.File,
+    private val peerTransport: String = "disabled",
+) {
     private val gson = GsonBuilder().setStrictness(Strictness.STRICT).create()
     fun encode(response: HTTPResponse): ByteArray = gson.toJson(response.body).toByteArray(Charsets.UTF_8)
     fun failure(error: HTTPFailure) = HTTPResponse(error.status,
@@ -41,7 +47,7 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
             "/profile" -> listOf("GET", "POST")
             "/profile/visibility" -> listOf("POST")
             "/feed", "/test/storage", "/peers", "/test/sync/inventory", "/test/sync/events" -> listOf("GET")
-            "/peers/connect", "/peers/respond", "/sync", "/test/sync/export", "/test/sync/import", "/posts", "/posts/delete", "/comments", "/comments/delete", "/likes/toggle", "/test/images" -> listOf("POST")
+            "/peers/connect", "/peers/respond", "/sync", "/test/sync/export", "/test/sync/import", "/posts", "/test/feed", "/test/posts", "/posts/delete", "/comments", "/comments/delete", "/likes/toggle", "/test/images" -> listOf("POST")
             else -> throw HTTPFailure(404, "not_found", "No endpoint exists at this path.")
         }
         if (request.method !in methods) {
@@ -195,22 +201,58 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
                     if (!application.importSyncBundle(bundle)) throw HTTPFailure(500, "sync_failed", "Could not apply bundle.")
                     HTTPResponse(200, mapOf("applied" to true))
                 }
+                "/test/feed" -> {
+                    val action = decode(request) { it.string("action", true)!! }
+                    when (action) {
+                        "snapshot" -> Unit
+                        "failNextRead" -> feedFailure.createNewFile()
+                        "retry" -> application.retryFeed()
+                        "dismiss" -> application.dismissFeedFailure()
+                        "more" -> application.more()
+                        "reading" -> application.trackReading(true)
+                        "top" -> application.trackReading(false)
+                        "showNew" -> application.showNewPosts()
+                        "received" -> application.sortFeed(FeedSort.RECEIVED)
+                        "created" -> application.sortFeed(FeedSort.CREATED)
+                        else -> throw HTTPFailure(400, "invalid_json", "Unknown feed action.")
+                    }
+                    synchronized(application) {
+                        val state = application.contentState.value
+                        val rows = application.feedSnapshot()
+                        check(rows.map { it.post.id } == state.posts.map { it.id })
+                        HTTPResponse(200, mapOf("sort" to state.sort.name.lowercase(),
+                            "hasNewPosts" to state.hasNewPosts,
+                            "canRetry" to (state.feedFailure != null),
+                            "posts" to rows.map {
+                                val id = it.post.id
+                                mapOf("id" to id.dto(), "createdAt" to it.post.createdAt, "receivedAt" to it.receivedAt,
+                                    "likeCount" to (state.likeCounts[id] ?: 0),
+                                    "commentCount" to state.commentsByPost[id].orEmpty().size)
+                            }))
+                    }
+                }
                 "/feed" -> {
                     application.reloadContent()
                     val state = application.contentState.value
-                    HTTPResponse(200, mapOf("posts" to state.posts.map { dto(it, state.postImages) }))
+                    HTTPResponse(200, mapOf("posts" to state.posts.map(::feedDto)))
                 }
-                "/posts" -> {
-                    val (description, images) = decode(request) { fields ->
+                "/posts", "/test/posts" -> {
+                    val (description, images, time) = decode(request) { fields ->
                         val values = fields.get("imagesBase64")
                         require(values != null && values.isJsonArray && values.asJsonArray.size() in 1..MAX_POST_IMAGES)
-                        fields.string("description", required = true)!! to values.asJsonArray.map { value ->
+                        val createdAt = if (request.path == "/test/posts") {
+                            val timestamp = fields.getAsJsonPrimitive("createdAt")
+                            require(timestamp.isNumber)
+                            timestamp.asBigDecimal.longValueExact()
+                        } else null
+                        val pictures = values.asJsonArray.map { value ->
                             val item = JsonObject().apply { add("imageBase64", value) }
                             item.image()!!
                         }
+                        Triple(fields.string("description", required = true)!!, pictures, createdAt)
                     }
-                    val post = application.createPost(description, images)
-                    HTTPResponse(201, mapOf("post" to dto(post, application.contentState.value.postImages)))
+                    val post = application.createPost(description, images, time)
+                    HTTPResponse(201, mapOf("post" to feedDto(post)))
                 }
                 "/comments" -> {
                     val (postId, body) = decode(request) { it.uuid("postId") to it.string("body", required = true)!! }
@@ -279,6 +321,10 @@ internal class TestHTTPRouter(private val application: PeersApplication, private
 
     private fun UUID.dto() = toString().uppercase(Locale.ROOT)
     private fun ByteArray.base64() = Base64.getEncoder().encodeToString(this)
+    private fun feedDto(post: Post) = dto(post, post.images.mapNotNull { image ->
+        application.image(image)?.let { image to it }
+    }.toMap())
+
     private fun dto(post: Post, data: Map<PostImage, ByteArray>): Map<String, Any> = with(post) {
         mapOf("id" to id.dto(), "posterId" to posterId, "description" to description,
             "postVisibility" to postVisibility.value,

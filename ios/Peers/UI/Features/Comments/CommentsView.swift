@@ -63,7 +63,7 @@ struct CommentsView: View {
             } message: {
                 Text("This cannot be undone.")
             }
-            .onChange(of: appState.posts.contains { $0.id == post.id }) { exists in
+            .onChange(of: appState.visible(post.id)) { exists in
                 if !exists { dismiss() }
             }
             .navigationTitle("Comments")
