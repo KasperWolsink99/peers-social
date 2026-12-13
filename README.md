@@ -41,6 +41,68 @@ The two-hop limit applies to reachability, introductions and profile photos.
 Peers can still exchange signed graph records beyond that range to establish
 relationships and verify authorship.
 
+## Build Peers
+
+Run from a Git checkout with the release tags fetched. Android requires JDK 17
+and the Android command-line SDK with platform 35 and build tools installed.
+Set `ANDROID_HOME` if the SDK is outside the usual locations. iOS requires
+macOS and full Xcode with the iOS SDK. No running device is required.
+
+```sh
+./scripts/build.sh                     # Debug builds for both platforms
+./scripts/build.sh --android --release # Unsigned release APK and AAB
+./scripts/build.sh --ios --release     # Unsigned iOS device archive
+./scripts/build.sh --release --signed  # Distribution builds for both
+```
+
+`./scripts/build-android.sh` and `./scripts/build-ios.sh` select one platform.
+Add `--clean` to clean native build products first. The scripts leave previous
+versions in `dist/`, print the resulting paths and sizes, and never install,
+run tests or upload a build.
+
+| Options | Android | iOS |
+| --- | --- | --- |
+| Default | Debug APK | Simulator app |
+| `--release` | Unsigned APK and AAB | Unsigned device archive |
+| `--release --signed` | Signed APK and AAB | Signed archive and App Store Connect IPA |
+
+Outputs live in `dist/<platform>/<debug-or-release>/`. Unsigned artifacts
+cannot be installed directly. The signed APK can be installed directly.
+The IPA is for App Store Connect, including TestFlight.
+
+### Versions from Git
+
+Both build and test scripts use the same Git metadata. Tag the first stable
+release `v1.0.0`. A tag on HEAD takes precedence, otherwise the highest reachable
+`vMAJOR.MINOR.PATCH` tag supplies the numeric version. Before the first tag
+the version is `0.0.0`. The build number is `git rev-list --count HEAD`.
+Publish from a single advancing history, since parallel branches and rebuilds
+can reuse build numbers. Signed builds require a full checkout.
+
+The display version appears in artifact names and is embedded in the Android
+`peers_display_version` string resource and the iOS `PeersDisplayVersion` key.
+For example, five commits after `v1.0.0` it is `1.0.0-dev.5+abc1234`. Before
+the first tag it is `0.0.0-dev+abc1234`. Local changes append `-dirty`.
+Release builds work on untagged and modified checkouts. Direct Gradle and
+Xcode builds without the scripts default to version `0.0.0`, build 1.
+
+### Signing
+
+For `./scripts/build-android.sh --release --signed`, provide these environment
+variables through your shell or secret manager. Keep the keystore and passwords
+outside the repository and back them up securely.
+
+- `PEERS_KEYSTORE` is the absolute path to the signing keystore.
+- `PEERS_STORE_PASSWORD` unlocks the keystore.
+- `PEERS_KEY_ALIAS` selects the signing key.
+- `PEERS_KEY_PASSWORD` unlocks that key.
+
+For `./scripts/build-ios.sh --release --signed`, configure an Apple Developer
+account in Xcode with distribution access to the project's team. Automatic
+signing can update provisioning profiles. Export preserves the Git-derived
+version and build number. Before App Store submission, supply the missing
+1024×1024 iOS icon in the AppIcon asset catalog.
+
 ## Shared tests
 
 The [Debug HTTP adapter](docs/test-http-api.md) exposes application operations

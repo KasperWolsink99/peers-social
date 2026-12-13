@@ -248,7 +248,8 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 0.0.0;
+				PEERS_DISPLAY_VERSION = "0.0.0-dev";
 				PRODUCT_BUNDLE_IDENTIFIER = nl.kasperwolsink.peers;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
@@ -280,7 +281,8 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 0.0.0;
+				PEERS_DISPLAY_VERSION = "0.0.0-dev";
 				PRODUCT_BUNDLE_IDENTIFIER = nl.kasperwolsink.peers;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";

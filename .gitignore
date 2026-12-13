@@ -17,3 +17,10 @@ __pycache__/
 android/.gradle/
 android/.kotlin/
 android/local.properties
+
+# Packaged apps and local signing material
+/dist/
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
