@@ -38,6 +38,20 @@ def end_after(seconds: float) -> float:
     return end if phase is None else min(end, phase.end)
 
 
+@contextmanager
+def polling_until(end: float, seconds: float):
+    """Nested HTTP reads share the poll deadline, even across multiple requests."""
+    outer = _current.get()
+    if outer is not None and outer.end <= end:
+        yield
+        return
+    token = _current.set(Phase(end, f"Polling exceeded {seconds:g}s during a read"))
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
 def cap(seconds: float) -> float:
     phase = _current.get()
     if phase is None:

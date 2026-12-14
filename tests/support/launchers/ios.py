@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import uuid
 
+from support import deadline
 from support.cleanup import Cleanup
 
 
@@ -27,9 +28,9 @@ class IOSLauncher:
         self._log_directory: Path | None = None
 
     @staticmethod
-    def _simctl(*arguments: str, env: dict | None = None, check: bool = True, timeout: float = 30):
+    def _simctl(*arguments: str, env: dict | None = None, check: bool = True, timeout: float | None = None):
         result = subprocess.run(["xcrun", "simctl", *arguments], env=env, capture_output=True,
-                                text=True, timeout=timeout)
+                                text=True, timeout=deadline.cap(30) if timeout is None else timeout)
         if check and result.returncode:
             raise RuntimeError(f"simctl {' '.join(arguments)} failed:\n{result.stderr}\n{result.stdout}")
         return result

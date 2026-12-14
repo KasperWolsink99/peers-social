@@ -68,3 +68,22 @@ def test_polling_stops_at_remaining_budget(clock):
             client.wait_until(read, bool, timeout=15)
     read.assert_called_once()
     client.time.sleep.assert_called_once_with(pytest.approx(0.02))
+
+
+def test_poll_reads_share_shorter_deadline_and_restore_case_budget(clock, monkeypatch):
+    app = client.AppClient("http://localhost")
+    request = Mock()
+    monkeypatch.setattr(app.session, "request", request)
+
+    def read():
+        app.request("GET", "/peers")
+        clock(2)
+        return app.request("GET", "/feed")
+
+    try:
+        with deadline.Budget(90).phase("call"):
+            client.wait_until(read, bool, timeout=3)
+            app.request("GET", "/health")
+            assert [call.kwargs["timeout"] for call in request.call_args_list] == [3, 1, 30]
+    finally:
+        app.close()

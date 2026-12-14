@@ -120,7 +120,8 @@ def wait_until(read, predicate, *, timeout: float = 15):
     end = deadline.end_after(timeout)
     last = None
     while time.monotonic() < end:
-        last = read()
+        with deadline.polling_until(end, timeout):
+            last = read()
         if predicate(last):
             return last
         time.sleep(min(0.05, max(0, end - time.monotonic())))
