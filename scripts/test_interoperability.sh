@@ -91,7 +91,6 @@ HELP
     esac
 done
 export PEERS_TEST_VENV="${PEERS_TEST_VENV:-$project_root/tests/.venv-interoperability}"
-export PEERS_TEST_DEVICE_COUNT=1
 PEERS_INTEROPERABILITY_STAGE=android PEERS_TEST_AFTER_SETUP="$runner" \
     "$project_root/scripts/test-ios.sh" ${ios_args[@]+"${ios_args[@]}"} -- ${pytest_args[@]+"${pytest_args[@]}"} &
 active_pid=$!

@@ -4,12 +4,13 @@ set -Eeuo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: ./scripts/test.sh [--infrastructure] [--android] [--ios] [--interoperability | --single-device] [-- pytest options]
+Usage: ./scripts/test.sh [--infrastructure] [--android] [--ios] [--interoperability] [--single-device | --two-device | --three-device] [-- pytest options]
 
 By default, checks the Python infrastructure once, then runs Android and iOS
 concurrently, followed by interoperability. Suite flags select only those suites.
 Use --infrastructure alone to run without mobile SDKs or devices.
-Use --single-device for one-device app scenarios only, including restarts.
+Use --single-device, --two-device or --three-device to select cases by device count.
+Each selected platform prepares only that many devices. Mixed runs require --interoperability.
 Additional arguments are forwarded to each selected platform script.
 Each platform uses its own Python environment and devices. Tests within each
 platform suite run serially. Requires the prerequisites of the selected scripts.
@@ -20,6 +21,8 @@ Examples:
   ./scripts/test.sh --android
   ./scripts/test.sh --ios
   ./scripts/test.sh --single-device --android
+  ./scripts/test.sh --two-device --ios
+  ./scripts/test.sh --three-device
   ./scripts/test.sh -- -k profiles
 
 For platform-specific device selection or setup options when running both,
@@ -31,12 +34,10 @@ run_infrastructure=0
 run_android=0
 run_ios=0
 run_interoperability=0
-single_device=0
 suite_args=()
 while (($#)); do
     case "$1" in
         --help|-h) usage; exit 0 ;;
-        --single-device) single_device=1; suite_args+=("$1"); shift ;;
         --infrastructure) run_infrastructure=1; shift ;;
         --android) run_android=1; shift ;;
         --ios) run_ios=1; shift ;;
@@ -45,23 +46,29 @@ while (($#)); do
         *) suite_args+=("$1"); shift ;;
     esac
 done
-if [[ "$single_device" == 1 && ( "$run_interoperability" == 1 || "$run_infrastructure" == 1 ) ]]; then
-    echo 'ERROR: --single-device conflicts with --interoperability and --infrastructure.' >&2
+project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$project_root"
+source scripts/lib/test-selection.sh
+read_device_selection ${suite_args[@]+"${suite_args[@]}"}
+if [[ -n "$device_selection" && "$run_infrastructure" == 1 ]]; then
+    echo "ERROR: $device_selection conflicts with --infrastructure." >&2
+    exit 2
+fi
+if [[ -n "$device_selection" && "$device_selection" != --two-device && "$run_interoperability" == 1 ]]; then
+    echo "ERROR: $device_selection conflicts with --interoperability." >&2
     exit 2
 fi
 default_run=0
 if [[ "$run_infrastructure" == 0 && "$run_android" == 0 && "$run_ios" == 0 && "$run_interoperability" == 0 ]]; then
     run_android=1
     run_ios=1
-    if [[ "$single_device" == 0 ]]; then
+    if [[ -z "$device_selection" ]]; then
         default_run=1
         run_infrastructure=1
         run_interoperability=1
     fi
 fi
 
-project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$project_root"
 android_pid=""
 ios_pid=""
 interoperability_pid=""

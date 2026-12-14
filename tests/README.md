@@ -41,6 +41,10 @@ image eviction and gesture behavior still need device inspection.
 ./scripts/test.sh --ios     # Full iOS suite only
 ./scripts/test.sh --single-device # One Android emulator and one iOS simulator
 ./scripts/test.sh --android --single-device # One Android device only
+./scripts/test.sh --two-device # Android pairs and iOS pairs
+./scripts/test.sh --android --two-device # Two Android devices only
+./scripts/test.sh --three-device # Android triples and iOS triples
+./scripts/test.sh --ios --three-device # Three iOS simulators only
 ./scripts/test.sh --ios --single-device -- -k profiles # One simulator, filtered
 ./scripts/test.sh --interoperability # Two-device iOS–Android communication only
 ./scripts/test.sh -- -k profiles # Filter both suites
@@ -57,12 +61,20 @@ Explicit suite flags select only those suites. For example,
 `./scripts/test.sh --infrastructure --ios` runs the checks before iOS.
 The platform and interoperability scripts exclude the infrastructure directory.
 
-Pass `--single-device` before `--` to prepare just one device per selected
-platform. This runs only application cases that use one device, including
-startup and process restarts. It excludes device-free checks, peer scenarios
-and the interoperability run. Both platform scripts accept the same flag
-and allow an explicit `--device`. Peer device options and interoperability
-conflict with this mode.
+Choose one of `--single-device`, `--two-device` or `--three-device` before
+`--` to run only scenarios requiring exactly that many devices. The runner
+prepares that number per selected platform. Single-device runs include startup
+and restart cases. Two-device runs exclude three-device propagation scenarios.
+The same flags work with the individual platform scripts and direct pytest.
+When supplying existing devices, use `--device` for the first, `--peer-device`
+for the second and `--third-device` for the third.
+
+Device-count flags skip infrastructure and default to both same-platform suites.
+Use `--interoperability` explicitly to run a mixed iOS–Android pair. It can be
+combined with `--two-device` and an explicit platform flag to run both that
+platform's pair scenarios and the mixed pair. The iOS option
+`--skip-onward-propagation` still includes local cases and conflicts with
+`--three-device`.
 
 Pytest groups cases by fixture dependencies, preserving collection order
 within each group. Each platform starts with single-device cases that reuse

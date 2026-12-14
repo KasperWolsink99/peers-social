@@ -5,13 +5,13 @@ set -Eeuo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: ./scripts/test-android.sh [--single-device] [--device ADB_SERIAL] [--peer-device ADB_SERIAL] [--third-device ADB_SERIAL] [--accept-sdk-licenses] [pytest options]
+Usage: ./scripts/test-android.sh [--single-device | --two-device | --three-device] [--device ADB_SERIAL] [--peer-device ADB_SERIAL] [--third-device ADB_SERIAL] [--accept-sdk-licenses] [pytest options]
 
 Prepares Python and Android SDK packages, starts three dedicated emulators,
 installs the Debug APK, runs the suite and stops the dedicated slots.
 Device options select already-online emulators or phones instead.
 
-Use --single-device to prepare one device and run only one-device app scenarios.
+Select exactly one, two or three devices with --single-device, --two-device or --three-device.
 Requires Python 3.11+, JDK 17 (jenv supported), and Android SDK command-line tools.
 On macOS: brew install --cask android-commandlinetools
 First-time SDK license acceptance: add --accept-sdk-licenses, or run sdkmanager --licenses.
@@ -23,12 +23,10 @@ requested_device=""
 requested_peer_device=""
 requested_third_device=""
 accept_licenses=0
-single_device=0
 pytest_args=()
 while (($#)); do
     case "$1" in
         -h|--help) usage; exit 0 ;;
-        --single-device) single_device=1; pytest_args+=("$1"); shift ;;
         --device)
             if (($# < 2)) || [[ -z "$2" ]]; then
                 printf 'ERROR: --device requires an ADB serial.\n' >&2; exit 2
@@ -46,20 +44,15 @@ while (($#)); do
         *) pytest_args+=("$1"); shift ;;
     esac
 done
-if [[ "$single_device" == 1 ]]; then
-    if [[ -n "$requested_peer_device" || -n "$requested_third_device" || -n "${PEERS_TEST_AFTER_SETUP:-}" ]]; then
-        echo 'ERROR: --single-device cannot be combined with peer devices or interoperability.' >&2
-        exit 2
-    fi
-    PEERS_TEST_DEVICE_COUNT=1
-fi
-
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$project_root"
 step="prerequisite checks"
 logs=""
 test_platform=android
 source scripts/lib/test-slots.sh
+source scripts/lib/test-selection.sh
+read_device_selection ${pytest_args[@]+"${pytest_args[@]}"}
+platform_device_count
 active_pid=""
 started_at=$SECONDS
 progress() { printf '\n[%s] %s\n' "$(date '+%H:%M:%S')" "$*"; }
@@ -130,7 +123,9 @@ packages=()
 [[ -d "$sdk/platform-tools" ]] || packages+=(platform-tools)
 [[ -d "$sdk/platforms/android-35" ]] || packages+=('platforms;android-35')
 [[ -d "$sdk/build-tools/35.0.0" ]] || packages+=('build-tools;35.0.0')
-if [[ -z "$requested_device" ]] || { [[ "${PEERS_TEST_DEVICE_COUNT:-3}" != 1 ]] && [[ -z "$requested_peer_device" || -z "$requested_third_device" ]]; }; then
+if [[ -z "$requested_device" ]] ||
+   [[ "$device_count" -ge 2 && -z "$requested_peer_device" ]] ||
+   [[ "$device_count" -eq 3 && -z "$requested_third_device" ]]; then
     case "$(uname -m)" in
         arm64|aarch64) abi=arm64-v8a ;;
         x86_64) abi=x86_64 ;;
@@ -148,10 +143,10 @@ fi
 command -v adb >/dev/null || fail 'SDK platform-tools installation is incomplete.'
 
 step="device setup"
-progress "[3/6] Selecting and preparing ${PEERS_TEST_DEVICE_COUNT:-3} Android devices..."
+progress "[3/6] Selecting and preparing $device_count Android device(s)..."
 run_logged 'ADB startup' "$logs/adb.log" adb start-server
 requested=("$requested_device" "$requested_peer_device" "$requested_third_device")
-start_slots "${requested[@]:0:${PEERS_TEST_DEVICE_COUNT:-3}}"
+start_slots "${requested[@]:0:device_count}"
 
 step="Python setup"
 progress '[4/6] Preparing shared Python environment...'

@@ -29,6 +29,8 @@ def pytest_addoption(parser):
     group = parser.getgroup("peers")
     group.addoption("--single-device", action="store_true",
                     help="Run only single-device application scenarios, including restarts")
+    group.addoption("--two-device", action="store_true", help="Run only two-device scenarios")
+    group.addoption("--three-device", action="store_true", help="Run only three-device scenarios")
     group.addoption("--interoperability", action="store_true",
                     help="Select only two-device communication scenarios")
     group.addoption("--platform", choices=["ios", "android"], default="ios")
@@ -103,16 +105,26 @@ def device_group(item):
 
 
 def pytest_collection_modifyitems(config, items):
-    single = config.getoption("--single-device")
-    mixed = config.getoption("--interoperability")
-    if single and mixed:
-        raise pytest.UsageError("--single-device conflicts with --interoperability")
+    modes = {
+        "--single-device": (DeviceGroup.REUSABLE, DeviceGroup.FRESH),
+        "--two-device": (DeviceGroup.PAIR,),
+        "--three-device": (DeviceGroup.TRIPLE,),
+    }
+    selected = [flag for flag in modes if config.getoption(flag)]
+    if len(selected) > 1:
+        raise pytest.UsageError(f"{selected[0]} conflicts with {selected[1]}")
+    mode = selected[0] if selected else None
+    if config.getoption("--interoperability"):
+        if mode and mode != "--two-device":
+            raise pytest.UsageError(f"{mode} conflicts with --interoperability")
+        mode = "--two-device"
+    if mode == "--three-device" and config.getoption("--skip-onward-propagation"):
+        raise pytest.UsageError("--three-device conflicts with --skip-onward-propagation")
     groups = {group: [] for group in DeviceGroup}
     deselected = []
     for item in items:
         group = device_group(item)
-        if ((single and group not in (DeviceGroup.REUSABLE, DeviceGroup.FRESH))
-                or (mixed and group != DeviceGroup.PAIR)):
+        if mode and group not in modes[mode]:
             deselected.append(item)
         else:
             groups[group].append(item)
