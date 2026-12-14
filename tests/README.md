@@ -37,9 +37,30 @@ image eviction and gesture behavior still need device inspection.
 ./scripts/test.sh           # Android and iOS suites, then interoperability
 ./scripts/test.sh --android # Full Android suite only
 ./scripts/test.sh --ios     # Full iOS suite only
+./scripts/test.sh --single-device # One Android emulator and one iOS simulator
+./scripts/test.sh --android --single-device # One Android device only
+./scripts/test.sh --ios --single-device -- -k profiles # One simulator, filtered
 ./scripts/test.sh --interoperability # Two-device iOS–Android communication only
 ./scripts/test.sh -- -k profiles # Filter both suites
 ```
+
+Pass `--single-device` before `--` to prepare just one device per selected
+platform. This runs only application cases that use one device, including
+startup and process restarts. It excludes device-free checks, peer scenarios
+and the interoperability run. Both platform scripts accept the same flag
+and allow an explicit `--device`. Peer device options and interoperability
+conflict with this mode.
+
+Pytest groups cases by fixture dependencies, preserving collection order
+within each group. Device-free checks run first, followed by single-device
+cases that reuse the app, fresh launches and restarts, two-device cases,
+then three-device cases. This keeps local cases together so switching to
+peers does not repeatedly discard the reusable app.
+
+Verbose runs print a timing line after each case with the platform, case name,
+total seconds and separate setup, call and teardown times. These durations
+exclude device boot, building and installation. Add `-- --durations=15` for
+a summary of the slowest phases at the end of the run.
 
 With no options, all tests run on each platform, including two- and three-device
 scenarios. Tests within each platform run serially on that platform's devices.
@@ -305,7 +326,7 @@ simulators. To select specific devices and run only peer scenarios:
 ./scripts/test-ios.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
 ```
 
-The script requires at least two devices. It boots and installs on both
+Peer scenarios require at least two devices. The runner boots and installs on both
 and shuts down the automatic slots. When invoking pytest directly without a
 second device, `test_peer_sync.py` scenarios skip; local tests use disabled transport. `test_relay.py` exercises the relay protocol
 without any simulator. Each multi-app scenario owns a fresh relay

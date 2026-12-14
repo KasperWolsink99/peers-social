@@ -5,12 +5,13 @@ set -Eeuo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: ./scripts/test-android.sh [--device ADB_SERIAL] [--peer-device ADB_SERIAL] [--third-device ADB_SERIAL] [--accept-sdk-licenses] [pytest options]
+Usage: ./scripts/test-android.sh [--single-device] [--device ADB_SERIAL] [--peer-device ADB_SERIAL] [--third-device ADB_SERIAL] [--accept-sdk-licenses] [pytest options]
 
 Prepares Python and Android SDK packages, starts three dedicated emulators,
 installs the Debug APK, runs the suite and stops the dedicated slots.
 Device options select already-online emulators or phones instead.
 
+Use --single-device to prepare one device and run only one-device app scenarios.
 Requires Python 3.11+, JDK 17 (jenv supported), and Android SDK command-line tools.
 On macOS: brew install --cask android-commandlinetools
 First-time SDK license acceptance: add --accept-sdk-licenses, or run sdkmanager --licenses.
@@ -22,10 +23,12 @@ requested_device=""
 requested_peer_device=""
 requested_third_device=""
 accept_licenses=0
+single_device=0
 pytest_args=()
 while (($#)); do
     case "$1" in
         -h|--help) usage; exit 0 ;;
+        --single-device) single_device=1; pytest_args+=("$1"); shift ;;
         --device)
             if (($# < 2)) || [[ -z "$2" ]]; then
                 printf 'ERROR: --device requires an ADB serial.\n' >&2; exit 2
@@ -43,6 +46,14 @@ while (($#)); do
         *) pytest_args+=("$1"); shift ;;
     esac
 done
+if [[ "$single_device" == 1 ]]; then
+    if [[ -n "$requested_peer_device" || -n "$requested_third_device" || -n "${PEERS_TEST_AFTER_SETUP:-}" ]]; then
+        echo 'ERROR: --single-device cannot be combined with peer devices or interoperability.' >&2
+        exit 2
+    fi
+    PEERS_TEST_DEVICE_COUNT=1
+fi
+
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$project_root"
 step="prerequisite checks"
@@ -171,8 +182,9 @@ if [[ -n "${PEERS_TEST_AFTER_SETUP:-}" ]]; then
 fi
 
 step="shared application tests"
-progress '[6/6] Running the full shared suite on three Android devices...'
+progress "[6/6] Running shared tests on ${#devices[@]} Android device(s)..."
+if ((${#devices[@]} >= 2)); then pytest_args+=(--android-peer-device "${devices[1]}"); fi
+if ((${#devices[@]} >= 3)); then pytest_args+=(--android-third-device "${devices[2]}"); fi
 "$python" -u -m pytest -c tests/pyproject.toml tests \
     -v --tb=short ${pytest_args[@]+"${pytest_args[@]}"} \
-    --platform android --android-device "${devices[0]}" \
-    --android-peer-device "${devices[1]}" --android-third-device "${devices[2]}" 2>&1 | tee "$logs/pytest.log"
+    --platform android --android-device "${devices[0]}" 2>&1 | tee "$logs/pytest.log"

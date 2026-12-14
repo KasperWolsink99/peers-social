@@ -3,6 +3,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from contextvars import copy_context
+from enum import IntEnum
 from functools import partial
 from threading import Lock
 from io import BytesIO
@@ -26,6 +27,8 @@ from support.relay import PeerRelay
 
 def pytest_addoption(parser):
     group = parser.getgroup("peers")
+    group.addoption("--single-device", action="store_true",
+                    help="Run only single-device application scenarios, including restarts")
     group.addoption("--interoperability", action="store_true",
                     help="Select only two-device communication scenarios")
     group.addoption("--platform", choices=["ios", "android"], default="ios")
@@ -76,16 +79,61 @@ def pytest_runtest_teardown(item):
         return (yield)
 
 
+class DeviceGroup(IntEnum):
+    NO_DEVICE = 0
+    REUSABLE = 1
+    FRESH = 2
+    PAIR = 3
+    TRIPLE = 4
+
+
+def device_group(item):
+    # fixturenames includes indirect dependencies. A peer fixture takes priority
+    # even if a helper also requests a single-device fixture.
+    fixtures = item.fixturenames
+    if "three_peer_apps" in fixtures:
+        return DeviceGroup.TRIPLE
+    if "peer_apps" in fixtures:
+        return DeviceGroup.PAIR
+    if "app" not in fixtures:
+        return DeviceGroup.NO_DEVICE
+    if "restart_app" in fixtures or "fresh_launch" in fixtures:
+        return DeviceGroup.FRESH
+    return DeviceGroup.REUSABLE
+
+
 def pytest_collection_modifyitems(config, items):
-    if not config.getoption("--interoperability"):
-        return
-    selected, deselected = [], []
+    single = config.getoption("--single-device")
+    mixed = config.getoption("--interoperability")
+    if single and mixed:
+        raise pytest.UsageError("--single-device conflicts with --interoperability")
+    groups = {group: [] for group in DeviceGroup}
+    deselected = []
     for item in items:
-        fixtures = item.fixturenames
-        target = selected if "peer_apps" in fixtures and "three_peer_apps" not in fixtures else deselected
-        target.append(item)
-    items[:] = selected
-    config.hook.pytest_deselected(items=deselected)
+        group = device_group(item)
+        if ((single and group not in (DeviceGroup.REUSABLE, DeviceGroup.FRESH))
+                or (mixed and group != DeviceGroup.PAIR)):
+            deselected.append(item)
+        else:
+            groups[group].append(item)
+    items[:] = [item for group in groups.values() for item in group]
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+
+
+_timings = pytest.StashKey[dict[str, float]]()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item):
+    result = yield
+    reporter = item.config.pluginmanager.getplugin("terminalreporter")
+    phases = item.stash.get(_timings, {})
+    if reporter and item.config.getoption("verbose") > 0 and phases:
+        platform = "mixed" if item.config.getoption("--interoperability") else item.config.getoption("--platform")
+        parts = ", ".join(f"{name} {duration:.2f}s" for name, duration in phases.items())
+        reporter.write_line(f"  [{platform}] {item.name}  {sum(phases.values()):.2f}s ({parts})")
+    return result
 
 
 @pytest.fixture(scope="session")
@@ -182,6 +230,7 @@ def wait_for_ready(client, timeout, tmp_path, seen_runs, *, transport="disabled"
 def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
+    item.stash.setdefault(_timings, {})[report.when] = report.duration
     if report.failed and hasattr(item, "reused_process"):
         item.reused_process.failed = True
     directory = getattr(item, "peers_log_directory", None)
@@ -255,7 +304,7 @@ def fresh_launch():
 @pytest.fixture
 def app(launcher, pytestconfig, tmp_path, request, seen_runs, single_process):
     request.node.peers_log_directory = tmp_path
-    if {"restart_app", "fresh_launch"}.intersection(request.fixturenames):
+    if device_group(request.node) == DeviceGroup.FRESH:
         single_process.stop()
         with running_app(launcher, pytestconfig, tmp_path, seen_runs) as client:
             yield client

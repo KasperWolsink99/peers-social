@@ -16,7 +16,7 @@ def clock(monkeypatch):
 
     monkeypatch.setattr(deadline, "monotonic", lambda: now[0])
     monkeypatch.setattr(deadline, "_alarm", lambda *_: nullcontext())
-    monkeypatch.setattr(client, "time", Mock(monotonic=deadline.monotonic, sleep=advance))
+    monkeypatch.setattr(client, "time", Mock(monotonic=deadline.monotonic, sleep=Mock(side_effect=advance)))
     return advance
 
 

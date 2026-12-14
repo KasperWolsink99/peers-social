@@ -4,7 +4,7 @@ set -Eeuo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: ./scripts/test-ios.sh [--device SIMULATOR_UDID] [--peer-device SIMULATOR_UDID] [--third-device SIMULATOR_UDID]
+Usage: ./scripts/test-ios.sh [--single-device] [--device SIMULATOR_UDID] [--peer-device SIMULATOR_UDID] [--third-device SIMULATOR_UDID]
                          [--skip-onward-propagation] [pytest options]
 
 Sets up Python, starts three dedicated iOS simulators, builds and installs
@@ -18,6 +18,7 @@ Examples:
   ./scripts/test-ios.sh --device YOUR_SIMULATOR_UDID -x
   ./scripts/test-ios.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
 
+Use --single-device to prepare one device and run only one-device app scenarios.
 Requires macOS, full Xcode with an installed iOS simulator runtime, and Python 3.11+.
 Uses the selected simulator's Peers installation; do not interact with it during tests.
 HELP
@@ -27,10 +28,12 @@ requested_device=""
 requested_peer_device=""
 requested_third_device=""
 skip_onward_propagation=0
+single_device=0
 pytest_args=()
 while (($#)); do
     case "$1" in
         --help|-h) usage; exit 0 ;;
+        --single-device) single_device=1; pytest_args+=("$1"); shift ;;
         --device)
             if (($# < 2)); then printf 'ERROR: --device requires a simulator UDID.\n' >&2; exit 2; fi
             requested_device="$2"; shift 2 ;;
@@ -50,6 +53,14 @@ done
 if [[ "$skip_onward_propagation" == 1 && -n "$requested_third_device" ]]; then
     printf 'ERROR: --third-device conflicts with --skip-onward-propagation.\n' >&2
     exit 2
+fi
+
+if [[ "$single_device" == 1 ]]; then
+    if [[ -n "$requested_peer_device" || -n "$requested_third_device" || -n "${PEERS_TEST_AFTER_SETUP:-}" ]]; then
+        echo 'ERROR: --single-device cannot be combined with peer devices or interoperability.' >&2
+        exit 2
+    fi
+    PEERS_TEST_DEVICE_COUNT=1
 fi
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -174,6 +185,6 @@ if [[ -n "${PEERS_TEST_AFTER_SETUP:-}" ]]; then
 fi
 
 step="HTTP tests"
-progress '[6/7] Running HTTP tests. Each test launches a fresh app instance...'
+progress '[6/7] Running shared HTTP tests...'
 "$python" -u -m pytest -c tests/pyproject.toml tests -v --tb=short \
     ${pytest_args[@]+"${pytest_args[@]}"} --ios-device "$device" 2>&1 | tee "$logs/pytest.log"

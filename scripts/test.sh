@@ -4,11 +4,12 @@ set -Eeuo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: ./scripts/test.sh [--android] [--ios] [--interoperability] [-- pytest options]
+Usage: ./scripts/test.sh [--android] [--ios] [--interoperability | --single-device] [-- pytest options]
 
 Runs the full Android and iOS suites concurrently, then iOS–Android two-device
 communication tests by default. Use --android, --ios, or --interoperability to
 select suites; multiple flags run those suites.
+Use --single-device for one-device app scenarios only, including restarts.
 Additional arguments are forwarded to each selected platform script.
 Each platform uses its own Python environment and devices. Tests within each
 platform suite run serially. Requires the prerequisites of the selected scripts.
@@ -17,6 +18,7 @@ Examples:
   ./scripts/test.sh
   ./scripts/test.sh --android
   ./scripts/test.sh --ios
+  ./scripts/test.sh --single-device --android
   ./scripts/test.sh -- -k profiles
 
 For platform-specific device selection or setup options when running both,
@@ -27,10 +29,12 @@ HELP
 run_android=0
 run_ios=0
 run_interoperability=0
+single_device=0
 suite_args=()
 while (($#)); do
     case "$1" in
         --help|-h) usage; exit 0 ;;
+        --single-device) single_device=1; suite_args+=("$1"); shift ;;
         --android) run_android=1; shift ;;
         --ios) run_ios=1; shift ;;
         --interoperability) run_interoperability=1; shift ;;
@@ -41,7 +45,11 @@ done
 if [[ "$run_android" == 0 && "$run_ios" == 0 && "$run_interoperability" == 0 ]]; then
     run_android=1
     run_ios=1
-    run_interoperability=1
+    if [[ "$single_device" == 0 ]]; then run_interoperability=1; fi
+fi
+if [[ "$single_device" == 1 && "$run_interoperability" == 1 ]]; then
+    echo 'ERROR: --single-device conflicts with --interoperability.' >&2
+    exit 2
 fi
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -82,13 +90,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if [[ "$run_android" == 1 ]]; then
-    printf 'Starting the full Android suite...\n'
+    printf 'Starting the Android suite...\n'
     PEERS_TEST_VENV="$project_root/tests/.venv-android" \
         "$project_root/scripts/test-android.sh" ${suite_args[@]+"${suite_args[@]}"} &
     android_pid=$!
 fi
 if [[ "$run_ios" == 1 ]]; then
-    printf 'Starting the full iOS suite...\n'
+    printf 'Starting the iOS suite...\n'
     PEERS_TEST_VENV="$project_root/tests/.venv-ios" \
         "$project_root/scripts/test-ios.sh" ${suite_args[@]+"${suite_args[@]}"} &
     ios_pid=$!
