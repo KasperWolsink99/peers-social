@@ -204,9 +204,14 @@ The first run needs network access for Python dependencies and Xcode packages.
 
 For running pytest directly, you need a booted iOS simulator with an already-built
 Debug Peers app installed. The pytest launcher does not build/install the app or
-boot simulators; the shell script above performs those steps. Each test restarts
-the app with a fresh UUID data namespace, which the launcher deletes after the test.
-Explicit persistence tests reuse that namespace across process restarts within the test.
+boot simulators; the shell script above performs those steps. Ordinary single-device
+cases reuse the running app with a new HTTP client after `POST /test/reset`
+clears its UUID namespace. A failed case, failed reset or unexpected health
+response forces a fresh launch. Request `fresh_launch` alongside `app` for
+startup assertions. Tests using `restart_app` automatically get a dedicated
+launch and preserve their namespace across restarts. Peer fixtures stop any
+cached single app before starting their own isolated processes. The launcher
+deletes its namespace when it stops the process.
 
 ## Manual install and run
 
@@ -238,7 +243,7 @@ would invalidate another test's state. Concurrent suites must use different
 simulators. The OS allocates an available localhost port before launch; there is
 a short bind handoff window, so a competing process can still cause a startup
 failure. Readiness checks verify API version, disabled transport, unconfigured
-profile state, and a run ID not seen by earlier tests in the session.
+profile state, and a unique run ID for each process launch. Reset must retain that ID.
 
 HTTP calls default to a 30-second timeout, configurable with `--request-timeout`
 for slower devices or emulators. Mutations are not retried. Android debug logs
@@ -247,7 +252,7 @@ diagnose timeouts. Readiness is
 polled against a deadline. The app must remain in the foreground while requests
 run. Startup failures report the latest response and application log tails.
 Failed scenarios attach the simulator app's stdout/stderr logs to pytest output;
-full files live in pytest's per-test temporary directories.
+full files live in the temporary directory of the case that launched the process.
 
 ## Layout and coverage
 

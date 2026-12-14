@@ -4,6 +4,7 @@ from contextlib import ExitStack, contextmanager
 from io import BytesIO
 from pathlib import Path
 import base64
+import logging
 import math
 import socket
 import time
@@ -117,6 +118,7 @@ def wait_for_ready(client, timeout, tmp_path, seen_runs, *, transport="disabled"
                     assert isinstance(run_id, str) and run_id, health
                     assert run_id not in seen_runs, "App reused a prior process run ID"
                     seen_runs.add(run_id)
+                    client.run_id = run_id
                     return health
             elif response.status_code != 503:
                 pytest.fail(f"Unexpected readiness response: {last_status}")
@@ -133,6 +135,8 @@ def wait_for_ready(client, timeout, tmp_path, seen_runs, *, transport="disabled"
 def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
+    if report.failed and hasattr(item, "reused_process"):
+        item.reused_process.failed = True
     directory = getattr(item, "peers_log_directory", None)
     if report.failed and directory is not None:
         report.sections.append(("App logs", f"Directory: {directory}\n{log_tail(directory)}"))
@@ -154,11 +158,70 @@ def gallery():
     return pictures
 
 
+class SingleProcess:
+    """Own the launcher and its logs until a scenario needs a new process."""
+
+    def __init__(self):
+        self.stack = ExitStack()
+        self.client = None
+        self.failed = False
+
+    def stop(self):
+        self.client = None
+        self.failed = False
+        self.stack.close()
+
+    def acquire(self, launcher, config, directory, seen_runs):
+        if self.failed:
+            self.stop()
+        if self.client is not None:
+            try:
+                health = self.client.reset()
+                assert health == {
+                    "apiVersion": 1, "ready": True, "peerTransport": "disabled",
+                    "profileState": "needsProfile", "runID": self.client.run_id,
+                }, health
+            except (requests.RequestException, AssertionError, ValueError) as error:
+                logging.warning("Reset failed in %s, launching a fresh app: %s", self.directory, error)
+                self.stop()
+        if self.client is None:
+            self.directory = directory
+            self.client = self.stack.enter_context(running_app(launcher, config, directory, seen_runs))
+        return self.client
+
+
+@pytest.fixture(scope="session")
+def single_process():
+    process = SingleProcess()
+    try:
+        yield process
+    finally:
+        process.stop()
+
+
 @pytest.fixture
-def app(launcher, pytestconfig, tmp_path, request, seen_runs):
+def fresh_launch():
+    """Request an isolated process for a startup scenario."""
+
+
+@pytest.fixture
+def app(launcher, pytestconfig, tmp_path, request, seen_runs, single_process):
     request.node.peers_log_directory = tmp_path
-    with running_app(launcher, pytestconfig, tmp_path, seen_runs) as client:
+    if {"restart_app", "fresh_launch"}.intersection(request.fixturenames):
+        single_process.stop()
+        with running_app(launcher, pytestconfig, tmp_path, seen_runs) as client:
+            yield client
+        return
+
+    control = single_process.acquire(launcher, pytestconfig, tmp_path, seen_runs)
+    request.node.reused_process = single_process
+    request.node.peers_log_directory = single_process.directory
+    # Keep cookies, headers and other per-test HTTP settings out of the control session.
+    client = AppClient(control.base_url, timeout=control.timeout)
+    try:
         yield client
+    finally:
+        client.close()
 
 
 @pytest.fixture
@@ -198,7 +261,8 @@ def running_peers(pytestconfig, tmp_path, request, seen_runs, sync_timing, count
 
 
 @pytest.fixture
-def peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
+def peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing, single_process):
+    single_process.stop()
     with running_peers(pytestconfig, tmp_path, request, seen_runs, sync_timing, 2) as peers:
         yield peers
 
@@ -216,7 +280,8 @@ def restart_without_image(peer_apps, request, pytestconfig, tmp_path, seen_runs)
 
 
 @pytest.fixture
-def three_peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
+def three_peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing, single_process):
+    single_process.stop()
     if pytestconfig.getoption("--skip-onward-propagation"):
         pytest.skip("Onward-propagation scenarios explicitly disabled")
     with running_peers(pytestconfig, tmp_path, request, seen_runs, sync_timing, 3) as peers:
@@ -224,13 +289,11 @@ def three_peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
 
 
 @pytest.fixture
-def restart_app(request, pytestconfig, tmp_path, seen_runs):
+def restart_app(app, launcher, pytestconfig, tmp_path, seen_runs):
     """Optional launcher capability; HTTP assertions remain platform-independent."""
-    launcher = request.getfixturevalue("launcher")
-    client = request.getfixturevalue("app")
 
     def restart():
         launcher.restart()
-        return wait_for_ready(client, pytestconfig.getoption("--startup-timeout"),
+        return wait_for_ready(app, pytestconfig.getoption("--startup-timeout"),
                               tmp_path, seen_runs, profile_state="ready")
     return restart

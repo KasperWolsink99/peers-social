@@ -34,12 +34,17 @@ console log when reusing a port.
 
 ## Isolation and scope
 
-Every launch creates a fresh UUID-named directory under the app's temporary
-`PeersHTTPTests` directory. The database, post images, profile photos and signing
-key all live there. Sync metadata is in memory. Production data, Keychain entries
-and UserDefaults are not used. The directory is left for temporary-file cleanup;
-relaunching creates a new namespace and does not restore the previous test run.
-There is no reset endpoint or caller-supplied storage path in this version.
+The launcher generates a UUID namespace under the app's `PeersHTTPTests`
+directory. The database, post images, profile photos and signing key live there.
+The launcher preserves the namespace for explicit restarts and removes it when
+it stops the instance. Test mode never accepts a caller-supplied filesystem path.
+
+`POST /test/reset` with JSON `{}` clears the current test namespace, including
+the signing key and any pending feed failure, and reopens empty storage with
+default application state. Success returns HTTP 200 with the same body as
+`GET /health`, unchanged `runID`, disabled transport and `needsProfile`.
+Socket peers reject reset with HTTP 409 (`reset_unavailable`). Discard the
+process if reset fails or times out.
 
 Nearby is replaced with a disabled transport by default. Supplying the complete
 [socket relay configuration](test-socket-transport.md) enables multi-instance

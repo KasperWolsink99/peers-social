@@ -170,7 +170,7 @@ loopback port 8765. It passes these activity extras:
   and nonpositive/nonfinite timing fail startup.
 
 Each ordinary launch gets a fresh storage namespace under `no_backup/PeersHTTPTests`.
-Each process gets a fresh health `runID`. The restart fixture retains its namespace
+Ordinary cases can share a process and health `runID` after `POST /test/reset`. The restart fixture retains its namespace
 while force-stopping/relaunching the process, checking SQLite and identity reload.
 Cleanup removes only that test namespace and owned forward/reverse rules; it never clears the
 package's production data. Interrupted processes may leave isolated test files.
@@ -186,13 +186,13 @@ before mutations. The server binds only to device loopback, bounds headers to
 16 KiB and bodies to 24 MiB, and closes each connection after its response.
 Release source sets contain neither this adapter nor test-intent handling.
 
-App logcat output is written to `app.logcat.log` in pytest's per-test temporary
+App logcat output is written to `app.logcat.log` in the launching case's temporary
 directory and attached to failed scenarios. Startup failures also include the last
 health response. The new `test_profile_survives_process_restart` checks stable
 profile contents/identity, a new process run ID, and duplicate rejection after
 restart. `test_content_and_deletions_survive_process_restart` also checks persisted
 content, images, interactions, tombstones, continuing like sequences and signing
-after restart. Both skip on iOS because that launcher currently always creates fresh storage.
+after restart.
 
 Implementation references: [AGP compatibility](https://developer.android.com/build/releases/agp-8-9-0-release-notes),
 [adb forwarding and activity launch](https://developer.android.com/tools/adb),

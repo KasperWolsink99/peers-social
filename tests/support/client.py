@@ -12,6 +12,7 @@ class AppClient:
     def __init__(self, base_url: str, timeout: float = 30):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.run_id: str | None = None
         self.session = requests.Session()
         self.session.trust_env = False  # Local traffic must not use developer proxies.
         self.session.headers["Connection"] = "close"
@@ -34,6 +35,9 @@ class AppClient:
 
     def health(self) -> dict:
         return self.expect(self.request("GET", "/health"), 200)
+
+    def reset(self) -> dict:
+        return self.expect(self.request("POST", "/test/reset", json={}), 200)
 
     def create_profile(self, username: str = "alice", name: str = "Alice", **fields: Any) -> dict:
         response = self.request("POST", "/profile", json={"username": username, "name": name, **fields})
