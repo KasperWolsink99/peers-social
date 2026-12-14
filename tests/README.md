@@ -245,6 +245,17 @@ a short bind handoff window, so a competing process can still cause a startup
 failure. Readiness checks verify API version, disabled transport, unconfigured
 profile state, and a unique run ID for each process launch. Reset must retain that ID.
 
+Each pytest item has a 90-second wall-clock budget. Override it with a positive
+number of seconds, for example `./scripts/test.sh --ios -- --test-timeout 120`.
+Setup and the test body share one deadline, leaving 20% of the budget (up to
+15 seconds) for teardown. Teardown can also use unused setup and test time.
+Readiness polling, state polling and HTTP requests respect the remaining budget.
+A timeout identifies the blocked pytest phase (`setup`, `call` or `teardown`).
+On the main thread of POSIX runners the suite uses SIGALRM to interrupt blocking
+calls. With an existing real-time timer or without SIGALRM, enforcement relies
+on operation timeouts and phase exit checks. Worker threads and native calls
+that defer Python signal handling can delay cleanup beyond the budget.
+
 HTTP calls default to a 30-second timeout, configurable with `--request-timeout`
 for slower devices or emulators. Mutations are not retried. Android debug logs
 record each request's method, path, response status and handling duration to help
@@ -253,6 +264,11 @@ polled against a deadline. The app must remain in the foreground while requests
 run. Startup failures report the latest response and application log tails.
 Failed scenarios attach the simulator app's stdout/stderr logs to pytest output;
 full files live in the temporary directory of the case that launched the process.
+
+Each app and the relay get up to five seconds each for teardown, capped by
+the remaining test time with a one-second minimum for emergency cleanup.
+Commands share that budget. If an operation fails, teardown still attempts
+independent steps and reports failures together with the device or relay name.
 
 ## Layout and coverage
 
@@ -292,8 +308,10 @@ simulators. To select specific devices and run only peer scenarios:
 The script requires at least two devices. It boots and installs on both
 and shuts down the automatic slots. When invoking pytest directly without a
 second device, `test_peer_sync.py` scenarios skip; local tests use disabled transport. `test_relay.py` exercises the relay protocol
-without any simulator. Each multi-app scenario owns a fresh relay, two application
-namespaces, separate HTTP ports and per-app logs. Run serially.
+without any simulator. Each multi-app scenario owns a fresh relay
+and separate application namespaces, HTTP ports and logs. Peer apps start
+concurrently on distinct devices and shut down concurrently before the relay
+closes. Scenarios still run serially on each set of devices.
 
 See [the socket transport contract](../docs/test-socket-transport.md) for manual
 invocation, framing, lifecycle semantics and Android integration requirements, and
