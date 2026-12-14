@@ -26,7 +26,7 @@ enum ImagePolicy {
 
     private struct Source {
         let source: CGImageSource
-        let size: CGSize
+        let pixelSize: CGSize
         let orientation: Int
 
         init(_ data: Data) throws {
@@ -37,15 +37,21 @@ enum ImagePolicy {
                   width > 0, height > 0 else { throw InvalidImage() }
             self.source = source
             orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-            size = (5...8).contains(orientation) ? CGSize(width: height, height: width)
-                                               : CGSize(width: width, height: height)
+            pixelSize = CGSize(width: width, height: height)
         }
 
         func matches(_ frame: Frame) -> Bool {
-            size == frame.size && orientation == 1 && CGImageSourceGetType(source) as String? == UTType.jpeg.identifier
+            pixelSize == frame.size && CGImageSourceGetType(source) as String? == UTType.jpeg.identifier
+        }
+
+        func canDecodePixels() -> Bool {
+            let options: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
+            return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary) != nil
         }
 
         func decode(for frame: Frame) throws -> CGImage {
+            let size = (5...8).contains(orientation)
+                ? CGSize(width: pixelSize.height, height: pixelSize.width) : pixelSize
             let fill = max(frame.size.width / size.width, frame.size.height / size.height)
             let budget = sqrt(8_000_000 / (size.width * size.height))
             let edge = ceil(max(size.width, size.height) * min(1, fill, budget))
@@ -66,7 +72,7 @@ enum ImagePolicy {
             let source = try Source(data)
             let image = UIImage(cgImage: try source.decode(for: frame))
             // Picker previews are already encoded. Sign exactly the bytes the user saw.
-            if data.count <= maximumBytes && source.matches(frame) { return data }
+            if data.count <= maximumBytes && source.matches(frame) && (0...1).contains(source.orientation) { return data }
 
             let size = frame.size
             let scale = max(size.width / image.size.width, size.height / image.size.height)
@@ -108,6 +114,12 @@ enum ImagePolicy {
 
     static func accepts(_ data: Data, frame: Frame) -> Bool {
         guard data.count <= maximumBytes, let source = try? Source(data), source.matches(frame) else { return false }
-        return (try? source.decode(for: frame)) != nil
+        // Signed images use their stored pixel layout, regardless of EXIF.
+        return source.canDecodePixels()
+    }
+
+    static func storedImage(_ data: Data) -> UIImage? {
+        guard let pixels = UIImage(data: data)?.cgImage else { return nil }
+        return UIImage(cgImage: pixels)
     }
 }

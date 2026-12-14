@@ -37,8 +37,9 @@ object ImagePolicy {
 
     fun prepare(data: ByteArray, frame: Frame): ByteArray {
         // Picker previews are already encoded. Sign exactly the bytes the user saw.
-        if (accepts(data, frame)) return data
-        return prepare(frame) { ByteArrayInputStream(data) }
+        val open = { ByteArrayInputStream(data) }
+        if (accepts(data, frame) && orientation(open) in 0..1) return data
+        return prepare(frame, open)
     }
 
     fun prepare(frame: Frame, open: () -> InputStream): ByteArray {
@@ -104,7 +105,8 @@ object ImagePolicy {
         if (data.size > MAXIMUM_BYTES) return false
         val open = { ByteArrayInputStream(data) }
         return try {
-            if (!bounds(open).matches(frame) || orientation(open) != 1) return false
+            // Signed images use their stored pixel layout, regardless of EXIF.
+            if (!bounds(open).matches(frame)) return false
             val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return false
             bitmap.recycle()
             true

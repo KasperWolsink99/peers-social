@@ -7,6 +7,7 @@ from random import Random
 import pytest
 from PIL import Image
 
+from support.client import wait_until
 from test_peer_sync import prepare, discover, connect, wait_post
 
 
@@ -91,6 +92,50 @@ def test_detailed_photo_is_compressed_to_fit_two_mib(app):
     assert reference.tell() > MAX_BYTES
     post = app.create_post('Detailed photo', png(source))
     checked_jpeg(base64.b64decode(post['images'][0]['imageBase64']))
+
+
+@pytest.mark.parametrize("orientation, expected", [
+    (2, (0, 0, 255)),
+    (3, (0, 255, 0)),
+], ids=["mirror-horizontal", "rotate-180"])
+def test_frame_sized_upload_applies_orientation_before_signing(app, orientation, expected):
+    # A JPEG at the target size still needs its picker transform baked into the pixels.
+    source = Image.new("RGB", POST_SIZE, "red")
+    source.paste("blue", (600, 0, 1200, 750))
+    source.paste("lime", (600, 750, 1200, 1500))
+    exif = Image.Exif()
+    exif[274] = orientation
+    buffer = BytesIO()
+    source.save(buffer, "JPEG", exif=exif)
+    app.create_profile()
+    post = app.create_post("Oriented", buffer.getvalue())
+    image = checked_jpeg(base64.b64decode(post["images"][0]["imageBase64"]))
+    assert image.getpixel((100, 100)) == pytest.approx(expected, abs=5)
+    assert image.getexif().get(274, 1) in (0, 1)
+
+
+def test_post_and_profile_jpegs_without_orientation_sync_unchanged(peer_apps):
+    def untagged_jpeg(size):
+        buffer = BytesIO()
+        Image.new("RGB", size, "orange").save(buffer, "JPEG")
+        data = buffer.getvalue()
+        assert 274 not in checked_jpeg(data, size).getexif()
+        return data
+
+    alice, bob, relay = peer_apps
+    avatar = untagged_jpeg((512, 512))
+    picture = untagged_jpeg(POST_SIZE)
+    author = alice.create_profile(imageBase64=base64.b64encode(avatar).decode())
+    recipient = bob.create_profile(username="bob", name="Bob")
+    post = alice.create_post("No EXIF", picture)
+    assert base64.b64decode(post["images"][0]["imageBase64"]) == picture
+    wait_until(relay.registered, lambda endpoints: endpoints == {"alice", "bob"})
+    discover(alice, bob, relay)
+    connect(alice, bob)
+    wait_post(bob, post)
+    assert author["id"] in bob.inventory()["profilePhotos"]
+    photos = bob.export_bundle(recipient["id"])["profilePhotos"]
+    assert [base64.b64decode(photo["data"]) for photo in photos] == [avatar]
 
 
 def test_compressed_photo_sync_preserves_signed_bytes(peer_apps):

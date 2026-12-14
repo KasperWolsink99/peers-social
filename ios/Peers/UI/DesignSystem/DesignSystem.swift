@@ -37,7 +37,7 @@ struct PeerAvatar: View {
 
     var body: some View {
         Group {
-            if let imageData, let image = UIImage(data: imageData) {
+            if let imageData, let image = ImagePolicy.storedImage(imageData) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
