@@ -15,6 +15,8 @@ import struct
 import threading
 import uuid
 
+from support.cleanup import Cleanup
+
 MAX_FRAME = 1_048_576
 MAX_BUFFER = 8 * MAX_FRAME
 
@@ -76,16 +78,26 @@ class PeerRelay:
         return self
 
     def __exit__(self, *_):
-        try:
-            self._call(self._shutdown())
-        finally:
+        cleanup = Cleanup()
+        with cleanup.attempt("shutdown clients and listener"):
+            timeout = cleanup.timeout(2)
+            self._call(self._shutdown(cleanup), timeout=timeout)
+        with cleanup.attempt("stop event loop"):
             self._loop.call_soon_threadsafe(self._loop.stop)
-            self._thread.join(timeout=10)
+        with cleanup.attempt("join relay thread"):
+            self._thread.join(timeout=cleanup.timeout())
+            if self._thread.is_alive():
+                raise TimeoutError("relay thread still running")
+        cleanup.finish("Relay")
 
-    def _call(self, coroutine):
-        future = asyncio.run_coroutine_threadsafe(coroutine, self._loop)
+    def _call(self, coroutine, *, timeout=10):
         try:
-            return future.result(timeout=10)
+            future = asyncio.run_coroutine_threadsafe(coroutine, self._loop)
+        except Exception:
+            coroutine.close()
+            raise
+        try:
+            return future.result(timeout=timeout)
         except concurrent.futures.TimeoutError:
             future.cancel()
             raise
@@ -333,12 +345,19 @@ class PeerRelay:
             self._emit(link.initiator, type=state, endpoint=link.recipient, link=link.id)
             self._emit(link.recipient, type=state, endpoint=link.initiator, link=link.id)
 
-    async def _shutdown(self):
-        self._server.close()
-        await self._server.wait_closed()
+    async def _shutdown(self, cleanup):
+        with cleanup.attempt("close listener"):
+            self._server.close()
+        # Server.wait_closed() can wait for active connections. Discard buffered
+        # writes first so an unresponsive peer cannot hold up the whole relay.
         for writer in list(self._writers):
-            writer.close()
+            with cleanup.attempt("abort relay connection"):
+                writer.transport.abort()
         tasks = list(self._tasks)
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for result in results:
+            if isinstance(result, Exception):
+                cleanup.errors.append(f"relay client: {result!r}")
+        await self._server.wait_closed()

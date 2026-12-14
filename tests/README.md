@@ -260,6 +260,11 @@ run. Startup failures report the latest response and application log tails.
 Failed scenarios attach the simulator app's stdout/stderr logs to pytest output;
 full files live in pytest's per-test temporary directories.
 
+Each app and the relay get up to five seconds each for teardown, capped by
+the remaining test time with a one-second minimum for emergency cleanup.
+Commands share that budget. If an operation fails, teardown still attempts
+independent steps and reports failures together with the device or relay name.
+
 ## Layout and coverage
 
 ```text
