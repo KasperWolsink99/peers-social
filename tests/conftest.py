@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from contextvars import copy_context
 from functools import partial
@@ -298,6 +298,9 @@ def run_peer_tasks(tasks):
     # that must be cleaned up after another peer failed to start.
     with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
         futures = [pool.submit(copy_context().run, task) for task in tasks]
+        # If the phase alarm interrupts this wait, executor shutdown still joins
+        # the workers before callers can start unwinding their resource stacks.
+        wait(futures)
     errors = [error for future in futures if (error := future.exception()) is not None]
     if len(errors) > 1:
         raise BaseExceptionGroup("Multiple peer operations failed", errors)
