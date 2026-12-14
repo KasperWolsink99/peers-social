@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from contextvars import copy_context
+from functools import partial
+from threading import Lock
 from io import BytesIO
 from pathlib import Path
 import base64
@@ -104,20 +108,27 @@ def log_tail(directory):
     return "\n".join(sections)
 
 
+def available_ports(count):
+    # Keep all reservations bound until every peer has a distinct host port.
+    with ExitStack() as stack:
+        ports = []
+        for _ in range(count):
+            reservation = stack.enter_context(socket.socket())
+            reservation.bind(("127.0.0.1", 0))
+            ports.append(reservation.getsockname()[1])
+        return ports
+
+
 @contextmanager
-def running_app(launcher, pytestconfig, tmp_path, seen_runs, transport_environment=None):
+def running_app(launcher, pytestconfig, tmp_path, seen_runs, transport_environment=None, *, port=None):
     timeout = pytestconfig.getoption("--startup-timeout")
     if timeout <= 0:
         raise pytest.UsageError("--startup-timeout must be positive")
     request_timeout = pytestconfig.getoption("--request-timeout")
     if not math.isfinite(request_timeout) or request_timeout <= 0:
         raise pytest.UsageError("--request-timeout must be finite and positive")
-    # OS chooses a free host port. Release immediately before launch. A conflicting
-    # listener is detected through readiness/contract checks; no fixed port shared
-    # between tests or developers is assumed.
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        port = reservation.getsockname()[1]
+    if port is None:
+        port, = available_ports(1)
     client = AppClient(f"http://127.0.0.1:{port}", timeout=request_timeout)
     tmp_path.mkdir(parents=True, exist_ok=True)
     try:
@@ -126,8 +137,13 @@ def running_app(launcher, pytestconfig, tmp_path, seen_runs, transport_environme
                        transport="socket" if transport_environment else "disabled")
         yield client
     finally:
-        client.close()
-        launcher.stop()
+        try:
+            client.close()
+        finally:
+            launcher.stop()
+
+
+_seen_runs_lock = Lock()
 
 
 def wait_for_ready(client, timeout, tmp_path, seen_runs, *, transport="disabled", profile_state="needsProfile"):
@@ -145,8 +161,9 @@ def wait_for_ready(client, timeout, tmp_path, seen_runs, *, transport="disabled"
                     assert health.get("profileState") == profile_state, health
                     run_id = health.get("runID")
                     assert isinstance(run_id, str) and run_id, health
-                    assert run_id not in seen_runs, "App reused a prior process run ID"
-                    seen_runs.add(run_id)
+                    with _seen_runs_lock:
+                        assert run_id not in seen_runs, "App reused a prior process run ID"
+                        seen_runs.add(run_id)
                     return health
             elif response.status_code != 503:
                 pytest.fail(f"Unexpected readiness response: {last_status}")
@@ -212,19 +229,39 @@ def peer_launchers(pytestconfig, count):
             for kind, device in zip(platforms, devices)]
 
 
+def run_peer_tasks(tasks):
+    # Join the entire phase before surfacing errors, including late successes
+    # that must be cleaned up after another peer failed to start.
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        futures = [pool.submit(copy_context().run, task) for task in tasks]
+    errors = [error for future in futures if (error := future.exception()) is not None]
+    if len(errors) > 1:
+        raise BaseExceptionGroup("Multiple peer operations failed", errors)
+    return [future.result() for future in futures]
+
+
 @contextmanager
 def running_peers(pytestconfig, tmp_path, request, seen_runs, sync_timing, count):
     launchers = peer_launchers(pytestconfig, count)
     request.node.peers_log_directory = tmp_path
-    with ExitStack() as stack:
-        relay = stack.enter_context(PeerRelay())
-        clients = [stack.enter_context(running_app(
-            launcher, pytestconfig, tmp_path / endpoint, seen_runs, {**relay.environment(endpoint), **{
-                "PEERS_TEST_SYNC_" + key.upper(): str(value) for key, value in sync_timing.items()
-            }}
-        )) for launcher, endpoint in zip(launchers, ("alice", "bob", "charlie"))]
-        request.node.peer_launchers = dict(zip(clients, launchers, strict=True))
-        yield (*clients, relay)
+    timing = {"PEERS_TEST_SYNC_" + key.upper(): str(value) for key, value in sync_timing.items()}
+    with PeerRelay() as relay:
+        ports = available_ports(count)
+        stacks = [ExitStack() for _ in launchers]
+
+        def start(index):
+            endpoint = ("alice", "bob", "charlie")[index]
+            return stacks[index].enter_context(running_app(
+                launchers[index], pytestconfig, tmp_path / endpoint, seen_runs,
+                {**relay.environment(endpoint), **timing}, port=ports[index],
+            ))
+
+        try:
+            clients = run_peer_tasks([partial(start, index) for index in range(count)])
+            request.node.peer_launchers = dict(zip(clients, launchers, strict=True))
+            yield (*clients, relay)
+        finally:
+            run_peer_tasks([stack.close for stack in stacks])
 
 
 @pytest.fixture

@@ -298,8 +298,10 @@ simulators. To select specific devices and run only peer scenarios:
 The script requires at least two devices. It boots and installs on both
 and shuts down the automatic slots. When invoking pytest directly without a
 second device, `test_peer_sync.py` scenarios skip; local tests use disabled transport. `test_relay.py` exercises the relay protocol
-without any simulator. Each multi-app scenario owns a fresh relay, two application
-namespaces, separate HTTP ports and per-app logs. Run serially.
+without any simulator. Each multi-app scenario owns a fresh relay
+and separate application namespaces, HTTP ports and logs. Peer apps start
+concurrently on distinct devices and shut down concurrently before the relay
+closes. Scenarios still run serially on each set of devices.
 
 See [the socket transport contract](../docs/test-socket-transport.md) for manual
 invocation, framing, lifecycle semantics and Android integration requirements, and
