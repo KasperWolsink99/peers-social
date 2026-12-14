@@ -240,6 +240,17 @@ a short bind handoff window, so a competing process can still cause a startup
 failure. Readiness checks verify API version, disabled transport, unconfigured
 profile state, and a run ID not seen by earlier tests in the session.
 
+Each pytest item has a 90-second wall-clock budget. Override it with a positive
+number of seconds, for example `./scripts/test.sh --ios -- --test-timeout 120`.
+Setup and the test body share one deadline, leaving 20% of the budget (up to
+15 seconds) for teardown. Teardown can also use unused setup and test time.
+Readiness polling, state polling and HTTP requests respect the remaining budget.
+A timeout identifies the blocked pytest phase (`setup`, `call` or `teardown`).
+On the main thread of POSIX runners the suite uses SIGALRM to interrupt blocking
+calls. With an existing real-time timer or without SIGALRM, enforcement relies
+on operation timeouts and phase exit checks. Worker threads and native calls
+that defer Python signal handling can delay cleanup beyond the budget.
+
 HTTP calls default to a 30-second timeout, configurable with `--request-timeout`
 for slower devices or emulators. Mutations are not retried. Android debug logs
 record each request's method, path, response status and handling duration to help

@@ -12,6 +12,7 @@ import pytest
 import requests
 from PIL import Image
 
+from support import deadline
 from support.client import AppClient
 from support.launchers.ios import IOSLauncher
 from support.launchers.android import AndroidLauncher
@@ -36,8 +37,38 @@ def pytest_addoption(parser):
     group.addoption("--skip-onward-propagation", action="store_true",
                     help="Explicitly skip scenarios requiring three simulators")
     group.addoption("--bundle-id", default="nl.kasperwolsink.peers")
+    group.addoption("--test-timeout", type=float, default=90,
+                    help="Total seconds per test including setup and teardown (default: 90)")
     group.addoption("--startup-timeout", type=float, default=30, help="Seconds to wait for HTTP readiness")
     group.addoption("--request-timeout", type=float, default=30, help="Seconds to wait for each application HTTP request")
+
+
+def pytest_configure(config):
+    seconds = config.getoption("--test-timeout")
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise pytest.UsageError("--test-timeout must be finite and positive")
+
+
+_budget = pytest.StashKey[deadline.Budget]()
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_setup(item):
+    item.stash[_budget] = deadline.Budget(item.config.getoption("--test-timeout"))
+    with item.stash[_budget].phase("setup"):
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_call(item):
+    with item.stash[_budget].phase("call"):
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    with item.stash[_budget].phase("teardown"):
+        return (yield)
 
 
 def pytest_collection_modifyitems(config, items):
@@ -100,12 +131,11 @@ def running_app(launcher, pytestconfig, tmp_path, seen_runs, transport_environme
 
 
 def wait_for_ready(client, timeout, tmp_path, seen_runs, *, transport="disabled", profile_state="needsProfile"):
-    deadline = time.monotonic() + timeout
+    end = deadline.end_after(timeout)
     last_status = "No response"
-    while time.monotonic() < deadline:
-        remaining = deadline - time.monotonic()
+    while (remaining := end - time.monotonic()) > 0:
         try:
-            response = client.request("GET", "/health", timeout=max(0.05, min(1, remaining)))
+            response = client.request("GET", "/health", timeout=min(1, remaining))
             last_status = f"HTTP {response.status_code}: {response.text[:1000]}"
             if response.status_code == 200:
                 health = client.expect(response, 200)
@@ -124,9 +154,9 @@ def wait_for_ready(client, timeout, tmp_path, seen_runs, *, transport="disabled"
             last_status = str(error)
         except requests.Timeout as error:
             last_status = str(error)
-        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
-    else:
-        pytest.fail(f"App did not become ready in {timeout}s. {last_status}\n{log_tail(tmp_path)}")
+        time.sleep(min(0.1, max(0, end - time.monotonic())))
+    deadline.check()
+    pytest.fail(f"App did not become ready in {timeout}s. {last_status}\n{log_tail(tmp_path)}")
 
 
 @pytest.hookimpl(hookwrapper=True)

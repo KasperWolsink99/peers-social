@@ -7,6 +7,8 @@ from typing import Any
 
 import requests
 
+from support import deadline
+
 
 class AppClient:
     def __init__(self, base_url: str, timeout: float = 30):
@@ -20,7 +22,7 @@ class AppClient:
         self.session.close()
 
     def request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
-        kwargs.setdefault("timeout", self.timeout)
+        kwargs["timeout"] = deadline.cap(kwargs.get("timeout", self.timeout))
         return self.session.request(method, self.base_url + path, allow_redirects=False, **kwargs)
 
     @staticmethod
@@ -115,11 +117,12 @@ class AppClient:
 
 def wait_until(read, predicate, *, timeout: float = 15):
     """Poll observable state, never retry a mutation. Include last state on failure."""
-    deadline = time.monotonic() + timeout
+    end = deadline.end_after(timeout)
     last = None
-    while time.monotonic() < deadline:
+    while time.monotonic() < end:
         last = read()
         if predicate(last):
             return last
-        time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+        time.sleep(min(0.05, max(0, end - time.monotonic())))
+    deadline.check()
     raise AssertionError(f"State did not converge within {timeout}s; last observation: {last!r}")
