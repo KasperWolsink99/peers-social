@@ -186,5 +186,5 @@ fi
 
 step="HTTP tests"
 progress '[6/7] Running shared HTTP tests...'
-"$python" -u -m pytest -c tests/pyproject.toml tests -v --tb=short \
+"$python" -u -m pytest -c tests/pyproject.toml tests --ignore=tests/infrastructure -v --tb=short \
     ${pytest_args[@]+"${pytest_args[@]}"} --ios-device "$device" 2>&1 | tee "$logs/pytest.log"

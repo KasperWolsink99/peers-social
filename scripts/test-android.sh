@@ -185,6 +185,6 @@ step="shared application tests"
 progress "[6/6] Running shared tests on ${#devices[@]} Android device(s)..."
 if ((${#devices[@]} >= 2)); then pytest_args+=(--android-peer-device "${devices[1]}"); fi
 if ((${#devices[@]} >= 3)); then pytest_args+=(--android-third-device "${devices[2]}"); fi
-"$python" -u -m pytest -c tests/pyproject.toml tests \
+"$python" -u -m pytest -c tests/pyproject.toml tests --ignore=tests/infrastructure \
     -v --tb=short ${pytest_args[@]+"${pytest_args[@]}"} \
     --platform android --android-device "${devices[0]}" 2>&1 | tee "$logs/pytest.log"

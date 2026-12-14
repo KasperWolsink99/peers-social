@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Run platform suites concurrently. Compatible with macOS Bash 3.2.
+# Run infrastructure once before the concurrent platform suites. Compatible with macOS Bash 3.2.
 set -Eeuo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: ./scripts/test.sh [--android] [--ios] [--interoperability | --single-device] [-- pytest options]
+Usage: ./scripts/test.sh [--infrastructure] [--android] [--ios] [--interoperability | --single-device] [-- pytest options]
 
-Runs the full Android and iOS suites concurrently, then iOS–Android two-device
-communication tests by default. Use --android, --ios, or --interoperability to
-select suites; multiple flags run those suites.
+By default, checks the Python infrastructure once, then runs Android and iOS
+concurrently, followed by interoperability. Suite flags select only those suites.
+Use --infrastructure alone to run without mobile SDKs or devices.
 Use --single-device for one-device app scenarios only, including restarts.
 Additional arguments are forwarded to each selected platform script.
 Each platform uses its own Python environment and devices. Tests within each
@@ -16,6 +16,7 @@ platform suite run serially. Requires the prerequisites of the selected scripts.
 
 Examples:
   ./scripts/test.sh
+  ./scripts/test.sh --infrastructure
   ./scripts/test.sh --android
   ./scripts/test.sh --ios
   ./scripts/test.sh --single-device --android
@@ -26,6 +27,7 @@ use test-android.sh and test-ios.sh directly.
 HELP
 }
 
+run_infrastructure=0
 run_android=0
 run_ios=0
 run_interoperability=0
@@ -35,6 +37,7 @@ while (($#)); do
     case "$1" in
         --help|-h) usage; exit 0 ;;
         --single-device) single_device=1; suite_args+=("$1"); shift ;;
+        --infrastructure) run_infrastructure=1; shift ;;
         --android) run_android=1; shift ;;
         --ios) run_ios=1; shift ;;
         --interoperability) run_interoperability=1; shift ;;
@@ -42,14 +45,19 @@ while (($#)); do
         *) suite_args+=("$1"); shift ;;
     esac
 done
-if [[ "$run_android" == 0 && "$run_ios" == 0 && "$run_interoperability" == 0 ]]; then
+if [[ "$single_device" == 1 && ( "$run_interoperability" == 1 || "$run_infrastructure" == 1 ) ]]; then
+    echo 'ERROR: --single-device conflicts with --interoperability and --infrastructure.' >&2
+    exit 2
+fi
+default_run=0
+if [[ "$run_infrastructure" == 0 && "$run_android" == 0 && "$run_ios" == 0 && "$run_interoperability" == 0 ]]; then
     run_android=1
     run_ios=1
-    if [[ "$single_device" == 0 ]]; then run_interoperability=1; fi
-fi
-if [[ "$single_device" == 1 && "$run_interoperability" == 1 ]]; then
-    echo 'ERROR: --single-device conflicts with --interoperability.' >&2
-    exit 2
+    if [[ "$single_device" == 0 ]]; then
+        default_run=1
+        run_infrastructure=1
+        run_interoperability=1
+    fi
 fi
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -88,6 +96,26 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+if [[ "$run_infrastructure" == 1 ]]; then
+    mkdir -p build/test-logs
+    logs="$(mktemp -d "$project_root/build/test-logs/infrastructure.XXXXXX")"
+    printf 'Running Python infrastructure checks. Logs: %s\n' "$logs"
+    python3 -c 'import sys; sys.exit("Python 3.11+ is required") if sys.version_info < (3, 11) else None'
+    python="$project_root/tests/.venv/bin/python"
+    if [[ ! -x "$python" ]]; then python3 -m venv "$project_root/tests/.venv"; fi
+    "$python" -m pip install --disable-pip-version-check -r tests/requirements.txt | tee "$logs/dependencies.log"
+    result=0
+    "$python" -u -m pytest -c tests/pyproject.toml tests/infrastructure -v --tb=short \
+        ${suite_args[@]+"${suite_args[@]}"} 2>&1 | tee "$logs/pytest.log" || result=$?
+    # A filter such as -k profiles can select only mobile scenarios.
+    if [[ "$result" == 5 && "$default_run" == 1 && ${#suite_args[@]} -gt 0 ]]; then
+        printf 'No infrastructure checks matched the filter. Continuing with app tests.\n'
+    elif [[ "$result" != 0 ]]; then
+        exit "$result"
+    fi
+    if [[ "$run_android" == 0 && "$run_ios" == 0 && "$run_interoperability" == 0 ]]; then exit 0; fi
+fi
 
 if [[ "$run_android" == 1 ]]; then
     printf 'Starting the Android suite...\n'

@@ -46,7 +46,7 @@ case "${PEERS_INTEROPERABILITY_STAGE:-}" in
         shift
         logs="$(mktemp -d "$project_root/build/test-logs/interoperability.XXXXXX")"
         printf '\nRunning two-device iOS–Android communication tests. Logs: %s\n' "$logs"
-        "${PEERS_TEST_VENV}/bin/python" -u -m pytest -c tests/pyproject.toml tests \
+        "${PEERS_TEST_VENV}/bin/python" -u -m pytest -c tests/pyproject.toml tests --ignore=tests/infrastructure \
             -v --tb=short "$@" --interoperability \
             --platform ios --peer-platform android \
             --ios-device "$PEERS_INTEROPERABILITY_IOS_DEVICE" \

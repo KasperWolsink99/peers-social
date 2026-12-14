@@ -130,7 +130,12 @@ def pytest_runtest_protocol(item):
     reporter = item.config.pluginmanager.getplugin("terminalreporter")
     phases = item.stash.get(_timings, {})
     if reporter and item.config.getoption("verbose") > 0 and phases:
-        platform = "mixed" if item.config.getoption("--interoperability") else item.config.getoption("--platform")
+        if device_group(item) == DeviceGroup.NO_DEVICE:
+            platform = "infrastructure"
+        elif item.config.getoption("--interoperability"):
+            platform = "mixed"
+        else:
+            platform = item.config.getoption("--platform")
         parts = ", ".join(f"{name} {duration:.2f}s" for name, duration in phases.items())
         reporter.write_line(f"  [{platform}] {item.name}  {sum(phases.values()):.2f}s ({parts})")
     return result
