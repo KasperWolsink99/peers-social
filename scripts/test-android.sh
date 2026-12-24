@@ -154,7 +154,6 @@ run_logged 'Python dependencies' "$logs/dependencies.log" "$python" -m pip insta
 step="Debug build and installation"
 progress '[5/6] Building and installing the Android Debug APK...'
 source scripts/lib/mobile-build.sh
-resolve_version
 run_logged 'Debug build' "$logs/build.log" android_gradle :app:assembleDebug
 # A branch switch can lower the Git-derived version code on a reused device.
 for device in "${devices[@]}"; do

@@ -20,6 +20,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
+				"Preview Content/Preview Assets.xcassets",
 			);
 			target = A50000000000000000000001 /* Peers */;
 		};
@@ -235,7 +236,6 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "Peers/Peers-MacCatalyst.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_ASSET_PATHS = "\"Peers/Preview Content\"";
 				DEVELOPMENT_TEAM = WV5WBGW759;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Peers/Info.plist;
@@ -268,7 +268,6 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "Peers/Peers-MacCatalyst.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_ASSET_PATHS = "\"Peers/Preview Content\"";
 				DEVELOPMENT_TEAM = WV5WBGW759;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Peers/Info.plist;

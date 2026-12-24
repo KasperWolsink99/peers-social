@@ -145,7 +145,6 @@ step="Debug app build"
 progress '[4/7] Building the Debug app (the first build can take several minutes)...'
 derived_data="$project_root/build/http-tests"
 source scripts/lib/mobile-build.sh
-resolve_version
 run_logged 'Debug build' "$logs/build.log" ios_simulator_build "$derived_data" "platform=iOS Simulator,id=$device"
 
 step="app installation"

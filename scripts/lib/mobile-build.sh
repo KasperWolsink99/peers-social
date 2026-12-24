@@ -29,15 +29,26 @@ resolve_version() {
     printf 'Peers %s (native version %s, build %s)\n' "$display_version" "$version" "$build_number"
 }
 
+# Call resolve_version first to stamp Git-derived version values into a build.
+# Without it, builds use the static defaults in the project files, which keeps
+# test/debug builds incremental across commits.
 android_gradle() {
-    ./android/gradlew -p android "-PpeersVersion=$version" "-PpeersBuild=$build_number" \
-        "-PpeersDisplayVersion=$display_version" "$@"
+    local version_properties=()
+    if [[ -n "${display_version:-}" ]]; then
+        version_properties+=("-PpeersVersion=$version" "-PpeersBuild=$build_number"
+            "-PpeersDisplayVersion=$display_version")
+    fi
+    ./android/gradlew -p android ${version_properties[@]+"${version_properties[@]}"} "$@"
 }
 
 ios_build() {
+    local version_settings=()
+    if [[ -n "${display_version:-}" ]]; then
+        version_settings+=("MARKETING_VERSION=$version" "CURRENT_PROJECT_VERSION=$build_number"
+            "PEERS_DISPLAY_VERSION=$display_version")
+    fi
     xcodebuild -project ios/Peers.xcodeproj -scheme Peers \
-        "MARKETING_VERSION=$version" "CURRENT_PROJECT_VERSION=$build_number" \
-        "PEERS_DISPLAY_VERSION=$display_version" "$@"
+        ${version_settings[@]+"${version_settings[@]}"} "$@"
 }
 
 ios_simulator_build() {

@@ -78,7 +78,8 @@ The IPA is for App Store Connect, including TestFlight.
 
 ### Versions from Git
 
-Both build and test scripts use the same Git metadata. Tag the first stable
+Release builds from `scripts/build.sh` derive version values from Git metadata.
+Tag the first stable
 release `v1.0.0`. A tag on HEAD takes precedence, otherwise the highest reachable
 `vMAJOR.MINOR.PATCH` tag supplies the numeric version. Before the first tag
 the version is `0.0.0`. The build number is `git rev-list --count HEAD`.
@@ -89,8 +90,9 @@ The display version appears in artifact names and is embedded in the Android
 `peers_display_version` string resource and the iOS `PeersDisplayVersion` key.
 For example, five commits after `v1.0.0` it is `1.0.0-dev.5+abc1234`. Before
 the first tag it is `0.0.0-dev+abc1234`. Local changes append `-dirty`.
-Release builds work on untagged and modified checkouts. Direct Gradle and
-Xcode builds without the scripts default to version `0.0.0`, build 1.
+Release builds work on untagged and modified checkouts. Test builds and direct
+Gradle/Xcode builds use the static project defaults (`0.0.0-dev`, build 1) so
+Git state changes do not invalidate their incremental builds.
 
 ### Signing
 
