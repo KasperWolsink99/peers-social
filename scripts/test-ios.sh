@@ -7,8 +7,8 @@ usage() {
 Usage: ./scripts/test-ios.sh [--single-device | --two-device | --three-device] [--device SIMULATOR_UDID] [--peer-device SIMULATOR_UDID] [--third-device SIMULATOR_UDID]
                          [--skip-onward-propagation] [pytest options]
 
-Sets up Python, builds the Debug app, starts up to three dedicated iOS simulators,
-installs Peers on all selected simulators, and runs the whole test suite. Stops the dedicated slots afterward.
+Sets up Python, starts up to three dedicated iOS simulators, builds and installs
+Peers on all selected simulators, and runs the whole test suite. Stops the dedicated slots afterward.
 Use --device, --peer-device, and --third-device to specify already-booted simulators.
 Use --skip-onward-propagation to explicitly skip three-device scenarios and use two simulators.
 
@@ -134,22 +134,22 @@ python="$venv/bin/python"
 run_logged 'Dependency installation' "$logs/dependencies.log" \
     "$python" -m pip install --disable-pip-version-check -r tests/requirements.txt
 
-step="Debug app build"
-progress '[3/6] Building the Debug app (the first build can take several minutes)...'
-derived_data="$project_root/build/http-tests"
-source scripts/lib/mobile-build.sh
-run_logged 'Debug build' "$logs/build.log" ios_simulator_build "$derived_data" 'generic/platform=iOS Simulator'
-
 step="simulator setup"
 # The interoperability runner keeps setup/cleanup here and supplies a callback.
 simulator_count="$device_count"
 if [[ "$skip_onward_propagation" == 1 && "$simulator_count" == 3 ]]; then simulator_count=2; fi
-progress "[4/6] Selecting and booting $simulator_count simulators..."
+progress "[3/6] Selecting and booting $simulator_count simulators..."
 requested=("$requested_device" "$requested_peer_device" "$requested_third_device")
 start_slots "${requested[@]:0:simulator_count}"
 device="${devices[0]}"
 peer_device="${devices[1]:-}"
 third_device="${devices[2]:-}"
+
+step="Debug app build"
+progress '[4/6] Building the Debug app (the first build can take several minutes)...'
+derived_data="$project_root/build/http-tests"
+source scripts/lib/mobile-build.sh
+run_logged 'Debug build' "$logs/build.log" ios_simulator_build "$derived_data" "platform=iOS Simulator,id=$device"
 
 step="app installation"
 progress '[5/6] Installing the Debug app...'
