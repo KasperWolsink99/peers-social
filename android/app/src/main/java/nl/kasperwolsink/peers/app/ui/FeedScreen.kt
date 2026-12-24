@@ -39,12 +39,15 @@ import java.util.UUID
 fun FeedScreen(app: PeersApplication, posts: List<Post>, content: ContentState, graph: GraphState, currentId: String, busy: Boolean,
                onProfile: (String) -> Unit, onComments: (UUID) -> Unit, onLike: (UUID) -> Unit, onDelete: (UUID) -> Unit,
                onCreate: () -> Unit, showHeading: Boolean = true,
-               state: LazyListState = rememberLazyListState(), onSort: (FeedSort) -> Unit = {}) {
+               state: LazyListState = rememberLazyListState(), onSort: (FeedSort) -> Unit = {},
+               automaticFeedEffects: Boolean = true) {
     if (showHeading) {
         var generation by remember(state) { mutableLongStateOf(content.feedGeneration) }
-        LaunchedEffect(state) {
-            snapshotFlow { state.canScrollBackward }.collect { reading ->
-                withContext(Dispatchers.IO) { runCatching { app.trackReading(reading) } }
+        if (automaticFeedEffects) {
+            LaunchedEffect(state) {
+                snapshotFlow { state.canScrollBackward }.collect { reading ->
+                    withContext(Dispatchers.IO) { runCatching { app.trackReading(reading) } }
+                }
             }
         }
         LaunchedEffect(state, posts.lastOrNull()?.id, content.feedGeneration, content.revision) {
@@ -56,7 +59,7 @@ fun FeedScreen(app: PeersApplication, posts: List<Post>, content: ContentState, 
                 val last = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                 posts.size >= 10 && last >= posts.size - 2
             }.collect { nearEnd ->
-                if (nearEnd) withContext(Dispatchers.IO) {
+                if (nearEnd && automaticFeedEffects) withContext(Dispatchers.IO) {
                     runCatching { app.more(posts.lastOrNull()?.id, content.feedGeneration) }
                 }
             }

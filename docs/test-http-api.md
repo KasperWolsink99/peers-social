@@ -52,7 +52,8 @@ peer synchronization through the real sync engine. The runner controls proximity
 HTTP exposes the application's existing discovery state, connection approval and
 explicit sync actions. Deletions and interactions are documented below. Controlled
 time and persistence across app relaunches are not exposed over HTTP yet. The ordinary UI remains usable against the isolated
-test instance.
+test instance, but automatic scroll-based reading and end-of-feed pagination are
+disabled in test mode so the HTTP adapter controls feed state deterministically.
 
 ## Contract
 

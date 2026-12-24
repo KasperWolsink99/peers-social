@@ -30,13 +30,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val testMode = VariantComposition.isTestMode(intent)
         setContent {
             PeersTheme {
                 val active = peers
                 when {
                     permissionDenied -> StatusScreen("Nearby permissions are required", "Allow nearby access to discover and share with people around you.", "Try Again", ::requestNearbyPermissions)
                     startupError != null -> StatusScreen("Peers could not start", startupError.orEmpty(), "Try Again", ::startApplication)
-                    active != null -> PeersRoot(active)
+                    active != null -> PeersRoot(active, automaticFeedEffects = !testMode)
                     else -> StatusScreen("Finding your peers…")
                 }
             }

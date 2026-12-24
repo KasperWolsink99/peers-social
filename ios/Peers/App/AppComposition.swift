@@ -14,7 +14,7 @@ enum AppComposition {
             do {
                 let configuration = try TestModeConfiguration()
                 let application = TestModeComposition.makeApplication(configuration: configuration)
-                let state = AppState(application: application)
+                let state = AppState(application: application, automaticFeedEffects: false)
                 let server = try TestHTTPServer(state: state, configuration: configuration)
                 testServer = server
                 server.start()

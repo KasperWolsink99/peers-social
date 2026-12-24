@@ -6,10 +6,12 @@ import Foundation
 final class AppState: ObservableObject {
     let objectWillChange = ObservableObjectPublisher()
     private(set) var application: PeersApplication
+    let automaticFeedEffects: Bool
     private var observation: AnyCancellable?
 
-    init(application: PeersApplication) {
+    init(application: PeersApplication, automaticFeedEffects: Bool = true) {
         self.application = application
+        self.automaticFeedEffects = automaticFeedEffects
         observeApplication()
     }
 

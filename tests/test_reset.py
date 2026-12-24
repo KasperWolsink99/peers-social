@@ -1,6 +1,7 @@
 """Reset is a local Debug operation. Socket peers keep their own lifecycle."""
 
 import base64
+import time
 
 
 def test_reset_clears_identity_content_and_feed_state(app, photo_bytes):
@@ -28,6 +29,18 @@ def test_reset_clears_identity_content_and_feed_state(app, photo_bytes):
     assert app.get_feed() == []
     assert app.reset() == initial
     assert app.reset() == initial
+
+
+def test_reset_then_explicit_reading_is_not_overridden_by_ui(app, photo_bytes):
+    app.create_profile()
+    app.create_post_at("Original", photo_bytes, 1_700_000_000_000)
+    app.feed_window("reading")
+    time.sleep(0.25)  # Let any automatic UI feed observation settle.
+    pending = app.create_post_at("Pending", photo_bytes, 1_700_000_000_001)
+    assert app.feed_window()["hasNewPosts"]
+    refreshed = app.feed_window("showNew")
+    assert not refreshed["hasNewPosts"]
+    assert [post["id"] for post in refreshed["posts"]][0] == pending["id"]
 
 
 def test_reset_rejects_storage_path_without_mutating(app):
