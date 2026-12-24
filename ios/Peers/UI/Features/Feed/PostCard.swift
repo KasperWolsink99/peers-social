@@ -8,7 +8,6 @@ struct PostCard: View {
     let currentProfile: Profile
     @ObservedObject var appState: AppState
     @State private var pictureIndex = 0
-    @State private var isShowingComments = false
     @State private var isConfirmingDeletion = false
 
     private var authorIntroducers: [Profile] {
@@ -96,8 +95,12 @@ struct PostCard: View {
                 }
                 .accessibilityLabel(appState.likedPostIds.contains(post.id) ? "Unlike post" : "Like post")
 
-                Button {
-                    isShowingComments = true
+                NavigationLink {
+                    CommentsView(
+                        post: post,
+                        currentProfile: currentProfile,
+                        appState: appState
+                    )
                 } label: {
                     Label(
                         "\(appState.commentsByPost[post.id, default: []].count)",
@@ -112,8 +115,12 @@ struct PostCard: View {
             .padding(16)
 
             if let latestComment = appState.commentsByPost[post.id]?.last {
-                Button {
-                    isShowingComments = true
+                NavigationLink {
+                    CommentsView(
+                        post: post,
+                        currentProfile: currentProfile,
+                        appState: appState
+                    )
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(appState.profiles[latestComment.authorId]?.name ?? "Peer")
@@ -146,13 +153,6 @@ struct PostCard: View {
             Button("Delete", role: .destructive) { appState.deletePost(post) }
         } message: {
             Text("This will also delete its likes and comments. This cannot be undone.")
-        }
-        .sheet(isPresented: $isShowingComments) {
-            CommentsView(
-                post: post,
-                currentProfile: currentProfile,
-                appState: appState
-            )
         }
     }
 

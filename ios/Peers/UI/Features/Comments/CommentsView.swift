@@ -15,76 +15,69 @@ struct CommentsView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                if comments.isEmpty {
-                    VStack(spacing: 14) {
-                        Image(systemName: "bubble.left.and.bubble.right")
-                            .font(.system(size: 36))
-                            .foregroundStyle(PeersTheme.accent)
-                        Text("No Comments Yet")
-                            .font(.title3.bold())
-                        Text("Be the first to join the conversation.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    List(comments) { comment in
-                        HStack {
-                            commentRow(comment)
-                            if comment.authorId == currentProfile.id {
-                                Menu {
-                                    Button("Delete", role: .destructive) { confirmDeletion(comment) }
-                                } label: {
-                                    Image(systemName: "ellipsis").padding(8)
-                                }
-                                .accessibilityLabel("Comment options")
+        ZStack {
+            if comments.isEmpty {
+                VStack(spacing: 14) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.system(size: 36))
+                        .foregroundStyle(PeersTheme.accent)
+                    Text("No Comments Yet")
+                        .font(.title3.bold())
+                    Text("Be the first to join the conversation.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(comments) { comment in
+                    HStack {
+                        commentRow(comment)
+                        if comment.authorId == currentProfile.id {
+                            Menu {
+                                Button("Delete", role: .destructive) { confirmDeletion(comment) }
+                            } label: {
+                                Image(systemName: "ellipsis").padding(8)
                             }
-                        }
-                        .swipeActions(allowsFullSwipe: false) {
-                            if comment.authorId == currentProfile.id {
-                                Button("Delete") { confirmDeletion(comment) }
-                                    .tint(.red)
-                            }
+                            .accessibilityLabel("Comment options")
                         }
                     }
-                    .listStyle(.plain)
-                }
-            }
-            .alert("Are you sure you want to delete this comment?", isPresented: $isConfirmingDeletion) {
-                Button("Cancel", role: .cancel) { commentToDelete = nil }
-                Button("Delete", role: .destructive) {
-                    if let commentToDelete {
-                        appState.deleteComment(commentToDelete, currentProfileId: currentProfile.id)
+                    .swipeActions(allowsFullSwipe: false) {
+                        if comment.authorId == currentProfile.id {
+                            Button("Delete") { confirmDeletion(comment) }
+                                .tint(.red)
+                        }
                     }
-                    commentToDelete = nil
                 }
-            } message: {
-                Text("This cannot be undone.")
+                .listStyle(.plain)
             }
-            .onChange(of: appState.visible(post.id)) { exists in
-                if !exists { dismiss() }
-            }
-            .navigationTitle("Comments")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+        }
+        .alert("Are you sure you want to delete this comment?", isPresented: $isConfirmingDeletion) {
+            Button("Cancel", role: .cancel) { commentToDelete = nil }
+            Button("Delete", role: .destructive) {
+                if let commentToDelete {
+                    appState.deleteComment(commentToDelete, currentProfileId: currentProfile.id)
                 }
+                commentToDelete = nil
             }
-            .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 8) {
-                    if let error = appState.postErrorMessage {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .padding(.horizontal)
-                    }
-                    commentComposer
+        } message: {
+            Text("This cannot be undone.")
+        }
+        .onChange(of: appState.visible(post.id)) { exists in
+            if !exists { dismiss() }
+        }
+        .navigationTitle("Comments")
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 8) {
+                if let error = appState.postErrorMessage {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal)
                 }
-                .background(.bar)
+                commentComposer
             }
+            .background(.bar)
         }
     }
 
@@ -102,7 +95,6 @@ struct CommentsView: View {
                     authorId: currentProfile.id
                 ) {
                     commentBody = ""
-                    dismiss()
                 }
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
@@ -130,6 +122,7 @@ struct CommentsView: View {
                 CommentRow(comment: comment, profile: profile,
                            imageData: appState.profilePhoto(for: profile.id))
             }
+            .accessibilityHint("Opens profile")
         } else {
             CommentRow(comment: comment, profile: nil, imageData: nil)
         }
