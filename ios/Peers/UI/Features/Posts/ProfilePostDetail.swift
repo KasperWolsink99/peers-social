@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ProfilePostDetail: View {
     let post: Post
+    let receivedAt: Date
     let profile: Profile
     let currentProfile: Profile
     @ObservedObject var appState: AppState
@@ -14,6 +15,7 @@ struct ProfilePostDetail: View {
             ScrollView {
                 PostCard(
                     post: post,
+                    receivedAt: receivedAt,
                     profile: profile,
                     currentProfile: currentProfile,
                     appState: appState

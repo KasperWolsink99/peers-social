@@ -43,6 +43,7 @@ data class FeedFailure(val request: FeedRequest, val message: String)
 data class ContentState(
     val feedFailure: FeedFailure? = null,
     val posts: List<Post> = emptyList(),
+    val receivedAt: Map<UUID, Long> = emptyMap(),
     val sort: FeedSort = FeedSort.RECEIVED,
     val hasNewPosts: Boolean = false,
     val feedGeneration: Long = 0,
@@ -617,7 +618,8 @@ class PeersApplication(
         val feed = candidate.rows
         val previous = mutableContent.value
         val interactions = storage().interactions
-        val detail = candidate.detailId?.let { storage().posts.row(it)?.post?.takeIf(::visible) }
+        val detailRow = candidate.detailId?.let { storage().posts.row(it)?.takeIf { visible(it.post) } }
+        val detail = detailRow?.post
         val ids = feed.mapTo(mutableSetOf()) { it.post.id }
         detail?.let { ids.add(it.id) }
         val comments = previous.commentsByPost.filterKeys { it in ids }.toMutableMap()
@@ -633,7 +635,11 @@ class PeersApplication(
         val posts = if (feed.size == previous.posts.size && feed.indices.all { feed[it].post === previous.posts[it] }) {
             previous.posts
         } else feed.map { it.post }
-        val next = previous.copy(posts = posts, sort = sort, detail = detail,
+        val receivedAt = buildMap {
+            feed.forEach { put(it.post.id, it.receivedAt) }
+            detailRow?.let { put(it.post.id, it.receivedAt) }
+        }
+        val next = previous.copy(posts = posts, receivedAt = receivedAt, sort = sort, detail = detail,
             mediaRevision = storage().posts.mediaRevision,
             hasNewPosts = pending, feedGeneration = previous.feedGeneration + (if (reset) 1 else 0),
             revision = previous.revision + (if (structural) 1 else 0), commentsByPost = comments,

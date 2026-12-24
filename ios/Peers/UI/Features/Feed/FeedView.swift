@@ -69,15 +69,21 @@ struct FeedView: View {
                         .padding(.top, 18)
                         .id("heading")
 
-                        ForEach(appState.posts, id: \.id) { post in
-                            if let author = appState.profiles[post.posterId] {
-                                PostCard(post: post, profile: author, currentProfile: profile, appState: appState)
+                        ForEach(appState.feed, id: \.post.id) { row in
+                            if let author = appState.profiles[row.post.posterId] {
+                                PostCard(
+                                    post: row.post,
+                                    receivedAt: row.receivedAt,
+                                    profile: author,
+                                    currentProfile: profile,
+                                    appState: appState
+                                )
                                     .background(GeometryReader { card in
                                         Color.clear.preference(key: CardFrames.self, value: [
-                                            post.id: card.frame(in: .named("timeline"))
+                                            row.post.id: card.frame(in: .named("timeline"))
                                         ])
                                     })
-                                    .id(post.id)
+                                    .id(row.post.id)
                             }
                         }
                     }

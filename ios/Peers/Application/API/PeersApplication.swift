@@ -28,7 +28,7 @@ final class PeersApplication: ObservableObject {
         var mediaRevision = 0
         var detailID: UUID?
         var gridAuthor: ProfileID?
-        var grid: [Post] = []
+        var grid: [FeedRow] = []
         var likeCounts: [UUID: Int] = [:]
         var likedPostIds: Set<UUID> = []
         var commentsByPost: [UUID: [Comment]] = [:]
@@ -637,11 +637,11 @@ final class PeersApplication: ObservableObject {
         return data
     }
 
-    func profilePosts(_ id: ProfileID) -> [Post] {
+    func profilePosts(_ id: ProfileID) -> [FeedRow] {
         if window.gridAuthor != id {
             do {
                 var next = window
-                next.grid = try page(.created, after: nil, count: .max, author: id).map(\.post)
+                next.grid = try page(.created, after: nil, count: .max, author: id)
                 next.gridAuthor = id
                 window = next
             } catch {
@@ -773,7 +773,7 @@ final class PeersApplication: ObservableObject {
             next.gridAuthor = nil
             next.grid = []
         }
-        if !deleted.isEmpty { next.grid.removeAll { deleted.contains($0.id) } }
+        if !deleted.isEmpty { next.grid.removeAll { deleted.contains($0.post.id) } }
         if !deleted.isEmpty || !changed.isEmpty {
             next.rows.removeAll { deleted.contains($0.post.id) || (changed.contains($0.post.posterId) && !visible($0.post)) }
         }
@@ -786,10 +786,10 @@ final class PeersApplication: ObservableObject {
                 if let tail { merge(row, through: tail, into: &next) }
                 if row.post.posterId == next.gridAuthor {
                     let index = next.grid.firstIndex {
-                        $0.createdAt < row.post.createdAt ||
-                            ($0.createdAt == row.post.createdAt && $0.id.uuidString <= id.uuidString)
+                        $0.post.createdAt < row.post.createdAt ||
+                            ($0.post.createdAt == row.post.createdAt && $0.post.id.uuidString <= id.uuidString)
                     } ?? next.grid.count
-                    if index == next.grid.count || next.grid[index].id != id { next.grid.insert(row.post, at: index) }
+                    if index == next.grid.count || next.grid[index].post.id != id { next.grid.insert(row, at: index) }
                 }
             }
         }

@@ -3,6 +3,7 @@ import UIKit
 
 struct PostCard: View {
     let post: Post
+    let receivedAt: Date
     let profile: Profile
     let currentProfile: Profile
     @ObservedObject var appState: AppState
@@ -52,10 +53,14 @@ struct PostCard: View {
                 }
             }
 
-            Text(
-                post.createdAt,
-                format: .dateTime.day().month(.abbreviated).year().hour().minute()
-            )
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(
+                    "Created \(post.createdAt, format: .dateTime.day().month(.abbreviated).year().hour().minute())"
+                )
+                Text(
+                    "Synced \(receivedAt, format: .dateTime.day().month(.abbreviated).year().hour().minute())"
+                )
+            }
             .font(.caption)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .trailing)

@@ -17,6 +17,7 @@ final class AppState: ObservableObject {
 
     var profileState: ProfileState { application.profileState }
     var posts: [Post] { application.posts }
+    var feed: [FeedRow] { application.feed }
     var profiles: [ProfileID: Profile] { application.profiles }
     var feedSort: FeedSort { application.feedSort }
     var mediaRevision: Int { application.mediaRevision }
@@ -28,7 +29,7 @@ final class AppState: ObservableObject {
     func showNewPosts() { application.showNewPosts() }
     func more() { application.more() }
     func image(_ image: PostImage) async -> Data? { await application.image(image) }
-    func profilePosts(_ id: ProfileID) -> [Post] { application.profilePosts(id) }
+    func profilePosts(_ id: ProfileID) -> [FeedRow] { application.profilePosts(id) }
     func closeGrid(_ id: ProfileID) { application.closeGrid(id) }
     func showDetail(_ id: UUID?) { application.showDetail(id) }
     func visible(_ id: UUID) -> Bool { application.visiblePost(id) != nil }

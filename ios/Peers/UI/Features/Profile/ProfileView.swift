@@ -9,7 +9,7 @@ struct ProfileView: View {
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
 
-    @State private var posts: [Post] = []
+    @State private var posts: [FeedRow] = []
 
     private var isCurrentProfile: Bool {
         profile.id == currentProfile.id
@@ -36,18 +36,19 @@ struct ProfileView: View {
                         emptyState
                     } else {
                         LazyVGrid(columns: columns, spacing: 2) {
-                            ForEach(posts, id: \.id) { post in
+                            ForEach(posts, id: \.post.id) { row in
                                 NavigationLink {
                                     ProfilePostDetail(
-                                        post: post,
+                                        post: row.post,
+                                        receivedAt: row.receivedAt,
                                         profile: profile,
                                         currentProfile: currentProfile,
                                         appState: appState
                                     )
                                 } label: {
                                     PostGridThumbnail(
-                                        picture: post.images[0], appState: appState,
-                                        description: post.description
+                                        picture: row.post.images[0], appState: appState,
+                                        description: row.post.description
                                     )
                                 }
                                 .buttonStyle(.plain)
