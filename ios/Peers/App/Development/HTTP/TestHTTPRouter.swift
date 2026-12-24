@@ -87,8 +87,11 @@ final class TestHTTPRouter {
                       TextLimit.bio.accepts(input.bio ?? "") else {
                     throw failure(400, "invalid_profile", "Provide a username and name within the profile text limits.")
                 }
+                let preparedImage = try input.imageBase64.map {
+                    try prepareImage($0, crop: input.imageCrop, frame: .profile)
+                }
                 application.saveProfile(username: input.username, name: input.name,
-                                        bio: input.bio ?? "", imageData: input.imageBase64,
+                                        bio: input.bio ?? "", imageData: preparedImage,
                                         postVisibility: input.postVisibility ?? .friends)
                 guard let profile = application.currentProfile else {
                     throw failure(profileError == ImagePolicy.invalidMessage ? 400 : 500, profileError == ImagePolicy.invalidMessage ? "invalid_image" : "profile_creation_failed", profileError ?? "The application could not create the profile.")
@@ -101,6 +104,10 @@ final class TestHTTPRouter {
                 guard (1...Post.maximumImages).contains(input.imagesBase64.count) else {
                     throw failure(400, "invalid_json", "Choose between one and five pictures.")
                 }
+                let crops = input.imageCrops ?? []
+                guard crops.count == input.imagesBase64.count else {
+                    throw failure(400, "invalid_image", ImagePolicy.invalidMessage)
+                }
                 application.clearPostError()
                 guard TextLimit.description.accepts(input.description) else {
                     throw failure(400, "invalid_description", "Description is too long.")
@@ -110,7 +117,10 @@ final class TestHTTPRouter {
                     let timestamp: TestTimestamp = try decode(request)
                     time = Date(timeIntervalSince1970: Double(timestamp.createdAt) / 1000)
                 }
-                guard application.savePost(description: input.description, imageData: input.imagesBase64,
+                let preparedImages = try zip(input.imagesBase64, crops).map {
+                    try prepareImage($0.0, crop: $0.1, frame: .post)
+                }
+                guard application.savePost(description: input.description, imageData: preparedImages,
                                            posterId: profile.id, createdAt: time),
                       let post = application.lastCreated else {
                     throw failure(application.postErrorMessage == ImagePolicy.invalidMessage ? 400 : 500, application.postErrorMessage == ImagePolicy.invalidMessage ? "invalid_image" : "post_creation_failed", application.postErrorMessage ?? "The application could not create the post.")
@@ -310,6 +320,16 @@ final class TestHTTPRouter {
     private func failure(_ status: Int, _ code: String, _ message: String) -> TestHTTPFailure {
         TestHTTPFailure(status: status, code: code, message: message)
     }
+
+    private func prepareImage(_ data: Data, crop: CropDTO?, frame: ImagePolicy.Frame) throws -> Data {
+        guard let crop else { throw failure(400, "invalid_image", ImagePolicy.invalidMessage) }
+        do {
+            return try ImagePolicy.prepare(data, frame: frame, crop: ImagePolicy.Crop(
+                left: crop.left, top: crop.top, width: crop.width, height: crop.height))
+        } catch {
+            throw failure(400, "invalid_image", ImagePolicy.invalidMessage)
+        }
+    }
 }
 
 // Explicit DTOs keep the HTTP contract independent of Swift's synthesized wire
@@ -323,17 +343,26 @@ private struct ExportBundle: Decodable {
 
 private struct UpdateVisibility: Decodable { let postVisibility: PostVisibility }
 
+private struct CropDTO: Decodable {
+    let left: Double
+    let top: Double
+    let width: Double
+    let height: Double
+}
+
 private struct CreateProfile: Decodable {
     let username: String
     let name: String
     let bio: String?
     let imageBase64: Data?
+    let imageCrop: CropDTO?
     let postVisibility: PostVisibility?
 }
 
 private struct CreatePost: Decodable {
     let description: String
     let imagesBase64: [Data]
+    let imageCrops: [CropDTO]?
 }
 
 private struct HealthResponse: Encodable {

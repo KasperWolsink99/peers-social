@@ -6,6 +6,8 @@ from io import BytesIO
 import pytest
 from PIL import Image
 
+from support.client import POST_FRAME, center_crop
+
 
 def test_new_profile_has_empty_feed(app):
     app.create_profile()
@@ -73,6 +75,7 @@ def test_post_requires_profile_and_rejection_does_not_create_a_post(app, photo_b
     response = app.request("POST", "/posts", json={
         "description": "Should not be saved",
         "imagesBase64": [base64.b64encode(photo_bytes).decode("ascii")],
+        "imageCrops": [center_crop(photo_bytes, POST_FRAME)],
     })
     assert app.expect(response, 409)["error"]["code"] == "profile_required"
     app.create_profile()
@@ -88,6 +91,7 @@ def test_invalid_picture_count_preserves_existing_content(app, photo_bytes, coun
     response = app.request("POST", "/posts", json={
         "description": "Rejected",
         "imagesBase64": [base64.b64encode(photo_bytes).decode("ascii")] * count,
+        "imageCrops": [center_crop(photo_bytes, POST_FRAME)] * count,
     })
     assert app.expect(response, 400)["error"]["code"] == "invalid_json"
     assert app.get_feed() == [original]

@@ -258,7 +258,7 @@ support/launchers/ios.py     simctl lifecycle only
 fixtures/photo.png          Deterministic 1x1 PNG; no external download
 test_profiles.py           Readiness, creation, defaults, trimming, visibility,
                             retrieval and duplicate-profile rejection
-test_images.py             Scaling, center cropping, adaptive JPEG compression,
+test_images.py             Scaling, explicit cropping, adaptive JPEG compression,
                             profile photos, validation and signed image sync
 test_posts.py              Empty feed, post/image round-trip, authorship,
                             multiple posts and profile prerequisites

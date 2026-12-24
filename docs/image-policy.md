@@ -1,7 +1,9 @@
 # Image storage policy
 
-Android and iOS prepare photos when selected. The post preview, feed, carousel
-and profile grid use the same 4:5 crop. Profile avatars use a square source.
+Android and iOS open a crop editor after photo selection. The post preview,
+feed, carousel and profile grid use the same 4:5 frame. Profile avatars use a
+square frame. The editor lets the user pan and zoom (1×–5×) within the fixed
+frame; the initial frame is the centered fill crop.
 
 | Use | JPEG dimensions | Maximum per image |
 | --- | --- | --- |
@@ -10,9 +12,11 @@ and profile grid use the same 4:5 crop. Profile avatars use a square source.
 
 The native decoder reads the image dimensions and orientation. It downsamples
 large sources with an intermediate pixel budget to limit memory use. Source
-dimensions and file size alone do not disqualify an upload. The app scales up
-or down uniformly to fill the target and crops equally from opposite edges.
-Transparency is flattened onto white and animated input becomes a still image.
+dimensions and file size alone do not disqualify an upload. The app renders the
+chosen crop region from the original oriented source, scaling uniformly to fill
+the target frame. The crop rect must have the frame's aspect ratio and stay
+inside the image. Transparency is flattened onto white and animated input
+becomes a still image.
 
 Encoding starts at JPEG quality 95. If the result exceeds 2,097,152 bytes,
 the app uses binary search over lower integer qualities, always encoding the
@@ -30,8 +34,11 @@ Posts sign the ordered SHA-256 hashes of their encoded pictures. Each file is
 named by its lowercase hexadecimal hash. Both apps verify the bytes on read
 and before saving, preserve valid files, and treat mismatches as missing.
 
-The Debug HTTP adapter uses the same application policy. Invalid images return
-HTTP 400 with `invalid_image` before content is saved. The adapter's separate
+The Debug HTTP adapter uses the same application policy and must supply an
+explicit crop for every image (`imageCrop` for profile photos, `imageCrops`
+aligned with `imagesBase64` for posts). Missing, malformed or out-of-bounds
+crops and invalid images return HTTP 400 with `invalid_image` before content is
+saved. The adapter's separate
 24 MiB JSON request limit includes base64 overhead and applies only to debug
 requests. The shared scenarios in [test_images.py](../tests/test_images.py)
 use Pillow to generate inputs and inspect the saved JPEGs.

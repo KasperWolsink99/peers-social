@@ -186,7 +186,7 @@ class PeersApplication(
             if (!TextLimit.USERNAME.accepts(username) || !TextLimit.NAME.accepts(name) || !TextLimit.BIO.accepts(bio)) {
                 throw ContentRejected(ContentRejection.INVALID_PROFILE, "Provide a username and name within the profile text limits.")
             }
-            val preparedImage = image?.let { ImagePolicy.prepare(it, ImagePolicy.Frame.PROFILE) }
+            val preparedImage = image?.also { ImagePolicy.requirePrepared(it, ImagePolicy.Frame.PROFILE) }
             val storage = checkNotNull(repositories)
             val identity = identityService.loadOrCreate()
             val profile = identity.profile(username.trimInput(), name.trimInput(),
@@ -221,7 +221,7 @@ class PeersApplication(
     fun updateProfile(bio: String, newImageData: ByteArray? = null): Profile = contentAction {
         val current = checkNotNull(currentProfile) { "Create a profile first." }
         if (!TextLimit.BIO.accepts(bio)) throw ContentRejected(ContentRejection.INVALID_PROFILE, "Bio is too long.")
-        val preparedImage = newImageData?.let { ImagePolicy.prepare(it, ImagePolicy.Frame.PROFILE) }
+        val preparedImage = newImageData?.also { ImagePolicy.requirePrepared(it, ImagePolicy.Frame.PROFILE) }
         val signer = identity()
         val updated = signer.profile(current.username, current.name, bio.trimInput(),
             current.postVisibility, current.connectionCount, Math.addExact(current.revision, 1L))
@@ -297,7 +297,7 @@ class PeersApplication(
         if (!TextLimit.DESCRIPTION.accepts(description)) {
             throw ContentRejected(ContentRejection.INVALID_DESCRIPTION, "Description exceeds ${TextLimit.DESCRIPTION.maximum} characters.")
         }
-        val preparedImages = images.map { ImagePolicy.prepare(it, ImagePolicy.Frame.POST) }
+        val preparedImages = images.onEach { ImagePolicy.requirePrepared(it, ImagePolicy.Frame.POST) }
         val post = signer.post(description.trimInput(), preparedImages,
             checkNotNull(currentProfile).postVisibility, createdAt ?: clock.now())
         try {

@@ -182,7 +182,7 @@ final class PeersApplication: ObservableObject {
                 profileState = .needsProfile(errorMessage: "Provide a username and name within the profile text limits.")
                 return
             }
-            let imageData = try imageData.map { try ImagePolicy.prepare($0, frame: .profile) }
+            try imageData.map { try ImagePolicy.requirePrepared($0, frame: .profile) }
             let identity = try identityService.loadIdentity() ?? identityService.createIdentity()
             let factory = SignedEntityFactory(identity: identity)
             let profile = try factory.profile(
@@ -238,7 +238,7 @@ final class PeersApplication: ObservableObject {
                 postErrorMessage = "Bio is too long."
                 return false
             }
-            let newImageData = try newImageData.map { try ImagePolicy.prepare($0, frame: .profile) }
+            try newImageData.map { try ImagePolicy.requirePrepared($0, frame: .profile) }
             let updated = try entityFactory.profile(
                 username: profile.username,
                 name: profile.name,
@@ -294,7 +294,7 @@ final class PeersApplication: ObservableObject {
                 postErrorMessage = "Description is too long."
                 return false
             }
-            let imageData = try imageData.map { try ImagePolicy.prepare($0, frame: .post) }
+            try imageData.forEach { try ImagePolicy.requirePrepared($0, frame: .post) }
             let post = try entityFactory.post(
                 description: description.trimmedInput,
                 imageData: imageData, postVisibility: currentProfile.postVisibility, createdAt: createdAt ?? clock.now

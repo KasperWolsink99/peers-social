@@ -140,11 +140,9 @@ struct PeersPrimaryButtonStyle: ButtonStyle {
 }
 
 extension PhotosPickerItem {
-    func preparedImage(for frame: ImagePolicy.Frame) async throws -> Data {
+    func selectedImageData() async throws -> Data {
         guard let data = try await loadTransferable(type: Data.self) else { throw ImagePolicy.InvalidImage() }
-        return try await Task.detached(priority: .userInitiated) {
-            try ImagePolicy.prepare(data, frame: frame)
-        }.value
+        return data
     }
 }
 

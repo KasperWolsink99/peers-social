@@ -3,9 +3,32 @@ from __future__ import annotations
 
 import base64
 import time
+from io import BytesIO
 from typing import Any
 
+from PIL import Image, ImageOps
 import requests
+
+POST_FRAME = (1200, 1500)
+PROFILE_FRAME = (512, 512)
+
+
+def center_crop(image: bytes, frame: tuple[int, int]) -> dict[str, float]:
+    """Normalized centered fill crop matching the requested output frame."""
+    with Image.open(BytesIO(image)) as source:
+        oriented = ImageOps.exif_transpose(source)
+        width, height = oriented.size
+    aspect = frame[0] / frame[1]
+    if width / height > aspect:
+        crop_width, crop_height = height * aspect, height
+    else:
+        crop_width, crop_height = width, width / aspect
+    return {
+        "left": (width - crop_width) / 2 / width,
+        "top": (height - crop_height) / 2 / height,
+        "width": crop_width / width,
+        "height": crop_height / height,
+    }
 
 
 class AppClient:
@@ -36,6 +59,9 @@ class AppClient:
         return self.expect(self.request("GET", "/health"), 200)
 
     def create_profile(self, username: str = "alice", name: str = "Alice", **fields: Any) -> dict:
+        if fields.get("imageBase64") is not None and "imageCrop" not in fields:
+            image = base64.b64decode(fields["imageBase64"])
+            fields = {**fields, "imageCrop": center_crop(image, PROFILE_FRAME)}
         response = self.request("POST", "/profile", json={"username": username, "name": name, **fields})
         return self.expect(response, 201)["profile"]
 
@@ -46,18 +72,26 @@ class AppClient:
     def get_profile(self) -> dict:
         return self.expect(self.request("GET", "/profile"), 200)["profile"]
 
-    def create_post(self, description: str, image: bytes | list[bytes]) -> dict:
+    def create_post(self, description: str, image: bytes | list[bytes],
+                    crops: list[dict[str, float]] | None = None) -> dict:
         images = [image] if isinstance(image, bytes) else image
+        if crops is None:
+            crops = [center_crop(data, POST_FRAME) for data in images]
         response = self.request("POST", "/posts", json={
             "description": description,
             "imagesBase64": [base64.b64encode(data).decode("ascii") for data in images],
+            "imageCrops": crops,
         })
         return self.expect(response, 201)["post"]
 
-    def create_post_at(self, description: str, image: bytes, timestamp: int) -> dict:
+    def create_post_at(self, description: str, image: bytes, timestamp: int,
+                       crops: list[dict[str, float]] | None = None) -> dict:
+        if crops is None:
+            crops = [center_crop(image, POST_FRAME)]
         response = self.request("POST", "/test/posts", json={
             "description": description, "createdAt": timestamp,
             "imagesBase64": [base64.b64encode(image).decode("ascii")],
+            "imageCrops": crops,
         })
         return self.expect(response, 201)["post"]
 

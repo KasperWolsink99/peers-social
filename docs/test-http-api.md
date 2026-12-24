@@ -94,14 +94,20 @@ Invalid text returns HTTP 400 without saving the operation.
 
 `username` and `name` are required strings. `bio` defaults to an empty string.
 `postVisibility` defaults to 1: 1 means friends and 2 means friends of friends.
-Other values are rejected. Optional `imageBase64` supplies profile image bytes.
+Other values are rejected. Optional `imageBase64` supplies profile image bytes
+and requires `imageCrop`: `{"left":0.0,"top":0.0,"width":1.0,"height":1.0}`,
+normalized in the oriented source image, matching the 1:1 frame and staying in
+bounds. Missing or invalid crops return HTTP 400 (`invalid_image`).
 
 The response is `{"profile":{...}}`. Profile fields are `id`, `username`, `name`,
 `bio` and numeric `postVisibility`. Application trimming and signing are performed
 by `PeersApplication`.
 
-POST `/posts` requires `description` and `imagesBase64`, an ordered array of one
-to five base64-encoded pictures. Empty lists and lists exceeding five pictures
+POST `/posts` requires `description`, `imagesBase64`, an ordered array of one to
+five base64-encoded pictures, and `imageCrops`, an equally ordered array of crop
+rect objects `{"left":...,"top":...,"width":...,"height":...}` normalized in each
+oriented source image with the 4:5 frame aspect ratio. Missing or invalid crops
+return HTTP 400 (`invalid_image`). Empty lists and lists exceeding five pictures
 return HTTP 400 (`invalid_json`). The app takes both the author and
 `postVisibility` from the current profile. There is no request override.
 Later changes to the default leave existing posts unchanged. The response is `{"post":{...}}`.
@@ -213,7 +219,7 @@ curl --fail-with-body http://127.0.0.1:8765/profile \
 # A small PNG encoded as base64.
 curl --fail-with-body http://127.0.0.1:8765/posts \
   -H 'Content-Type: application/json' \
-  --data-binary '{"description":"First test post","imagesBase64":["iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="]}'
+  --data-binary '{"description":"First test post","imagesBase64":["iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="],"imageCrops":[{"left":0,"top":0,"width":0.8,"height":1}]}'
 
 curl --fail-with-body http://127.0.0.1:8765/feed
 ```

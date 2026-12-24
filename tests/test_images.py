@@ -37,8 +37,11 @@ def test_invalid_image_upload_does_not_change_storage(app, payload, path):
         app.create_profile()
     fields = {'username': 'alice', 'name': 'Alice'} if path == '/profile' else {'description': 'Invalid'}
     before = app.storage() if path == '/posts' else None
-    response = app.request('POST', path, json={**fields, **({'imageBase64': base64.b64encode(payload).decode()} if path == '/profile'
-                                   else {'imagesBase64': [base64.b64encode(payload).decode()]})})
+    invalid_profile_crop = {"left": 0.0, "top": 0.0, "width": 1.0, "height": 1.0}
+    invalid_post_crop = {"left": 0.0, "top": 0.0, "width": 0.8, "height": 1.0}
+    response = app.request('POST', path, json={**fields, **(
+        {'imageBase64': base64.b64encode(payload).decode(), 'imageCrop': invalid_profile_crop} if path == '/profile'
+        else {'imagesBase64': [base64.b64encode(payload).decode()], 'imageCrops': [invalid_post_crop]})})
     assert app.expect(response, 400)['error']['code'] == 'invalid_image'
     if path == '/posts':
         assert app.storage() == before
@@ -79,6 +82,38 @@ def test_landscape_photo_is_center_cropped_without_stretching(app):
         assert image.getpixel(point) == pytest.approx((0, 0, 255), abs=5)
     for point in [(470, 620), (730, 880)]:
         assert image.getpixel(point) == pytest.approx((255, 255, 255), abs=5)
+
+
+def test_selected_crop_region_fills_post_frame(app):
+    app.create_profile()
+    source = Image.new('RGB', (1000, 625), 'red')
+    source.paste('blue', (0, 0, 500, 625))
+    crop = {'left': 0.0, 'top': 0.0, 'width': 0.5, 'height': 1.0}
+    post = app.create_post('Left half', png(source), crops=[crop])
+    image = checked_jpeg(base64.b64decode(post['images'][0]['imageBase64']))
+    for point in [(0, 0), (1199, 1499), (600, 100), (600, 1400)]:
+        assert image.getpixel(point) == pytest.approx((0, 0, 255), abs=5)
+
+
+def test_missing_or_invalid_crop_is_rejected_as_invalid_image(app):
+    source = png(Image.new('RGB', (1000, 600), 'red'))
+    encoded = base64.b64encode(source).decode()
+    response = app.request('POST', '/profile', json={
+        'username': 'alice', 'name': 'Alice', 'imageBase64': encoded,
+        'imageCrop': {'left': 0.8, 'top': 0.0, 'width': 0.5, 'height': 0.5},
+    })
+    assert app.expect(response, 400)['error']['code'] == 'invalid_image'
+    assert app.health()['profileState'] == 'needsProfile'
+    app.create_profile()
+    response = app.request('POST', '/posts', json={
+        'description': 'No crop', 'imagesBase64': [encoded],
+    })
+    assert app.expect(response, 400)['error']['code'] == 'invalid_image'
+    response = app.request('POST', '/posts', json={
+        'description': 'Wrong aspect', 'imagesBase64': [encoded],
+        'imageCrops': [{'left': 0.0, 'top': 0.0, 'width': 1.0, 'height': 1.0}],
+    })
+    assert app.expect(response, 400)['error']['code'] == 'invalid_image'
 
 
 def test_detailed_photo_is_compressed_to_fit_two_mib(app):

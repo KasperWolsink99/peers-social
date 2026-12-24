@@ -10,6 +10,8 @@ struct CreatePostView: View {
     @State private var description = ""
     @State private var selectedItems: [PhotosPickerItem] = []
     @State private var images: [SelectedPostImage] = []
+    @State private var pendingCrops: [PendingCrop] = []
+    @State private var activeCrop: PendingCrop?
     @State private var isLoadingImage = false
     @State private var imageErrorMessage: String?
 
@@ -57,7 +59,7 @@ struct CreatePostView: View {
                                     .frame(maxWidth: .infinity, minHeight: images.isEmpty ? 180 : 60)
                                     .background(PeersTheme.accent.opacity(0.06), in: RoundedRectangle(cornerRadius: 24))
                             }
-                            .disabled(isLoadingImage)
+                            .disabled(isLoadingImage || activeCrop != nil)
                         }
 
                         if isLoadingImage {
@@ -111,15 +113,19 @@ struct CreatePostView: View {
 
                 Task { @MainActor in
                     do {
-                        var loaded: [Data] = []
+                        var loaded: [PendingCrop] = []
                         for item in items {
-                            let data = try await item.preparedImage(for: .post)
-                            loaded.append(data)
+                            let data = try await item.selectedImageData()
+                            let preview = try await Task.detached(priority: .userInitiated) {
+                                try ImagePolicy.preview(data)
+                            }.value
+                            loaded.append(PendingCrop(data: data, preview: preview, frame: .post))
                         }
                         guard images.count + loaded.count <= Post.maximumImages else {
                             throw PostValidationError.invalidImageCount
                         }
-                        images.append(contentsOf: loaded.map { SelectedPostImage(data: $0) })
+                        pendingCrops.append(contentsOf: loaded)
+                        presentNextCrop()
                     } catch {
                         imageErrorMessage = error.localizedDescription
                     }
@@ -127,8 +133,25 @@ struct CreatePostView: View {
                     isLoadingImage = false
                 }
             }
+            .fullScreenCover(item: $activeCrop, onDismiss: { presentNextCrop() }) { pending in
+                CropEditorView(data: pending.data, preview: pending.preview, frame: .post,
+                               title: "Crop picture",
+                               onCancel: {
+                                   pendingCrops = []
+                                   activeCrop = nil
+                               },
+                               onPrepared: { prepared in
+                                   images.append(SelectedPostImage(data: prepared))
+                                   activeCrop = nil
+                               })
+            }
         }
         .tint(PeersTheme.accent)
+    }
+
+    private func presentNextCrop() {
+        guard activeCrop == nil, !pendingCrops.isEmpty else { return }
+        activeCrop = pendingCrops.removeFirst()
     }
 }
 

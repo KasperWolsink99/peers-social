@@ -224,8 +224,10 @@ and sync status. Loading, empty, permission denial and operation failure states
 have explicit screens or messages. The theme supports light and dark mode.
 
 Photo selection uses the system photo picker without requesting library access.
-The picker decodes, center-crops and compresses selected images off the main
-thread using the [shared image policy](../docs/image-policy.md). Text drafts and navigation survive activity
+After selection, a full-screen editor shows a fixed 1:1 or 4:5 crop frame with
+pinch zoom and drag repositioning; each selected post picture is cropped in
+turn. The chosen crop is rendered, scaled and compressed off the main thread
+using the [shared image policy](../docs/image-policy.md). Text drafts and navigation survive activity
 recreation; selected photo bytes must be picked again after recreation.
 
 The Debug APK has been built and the profile creation screen launched on an

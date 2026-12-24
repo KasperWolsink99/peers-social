@@ -23,44 +23,33 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import nl.kasperwolsink.peers.application.domain.*
 
-private fun readPhoto(context: Context, uri: Uri, frame: ImagePolicy.Frame) =
-    ImagePolicy.prepare(frame) { context.contentResolver.openInputStream(uri) ?: throw InvalidImage() }
-
 @Composable
-private fun PhotoPicker(enabled: Boolean, loading: Boolean, onLoading: (Boolean) -> Unit, label: String = "Change photo", large: Boolean = false, onPhoto: (ByteArray) -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+private fun PhotoPicker(enabled: Boolean, label: String = "Change photo", large: Boolean = false, onPhoto: (ByteArray) -> Unit) {
+    var pendingUri by remember { mutableStateOf<Uri?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            onLoading(true)
-            scope.launch {
-                try {
-                    val data = withContext(Dispatchers.IO) {
-                        readPhoto(context, uri, ImagePolicy.Frame.PROFILE)
-                    }
-                    onPhoto(data); error = null
-                } catch (exception: Exception) { error = exception.message ?: "The selected photo could not be loaded." }
-                finally { onLoading(false) }
-            }
-        }
+        if (uri != null) pendingUri = uri
     }
     val launch = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
     if (large) {
-        OutlinedButton(onClick = launch, enabled = enabled && !loading, modifier = Modifier.fillMaxWidth().height(220.dp), shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, Accent.copy(alpha = .25f)), colors = ButtonDefaults.outlinedButtonColors(containerColor = Accent.copy(alpha = .07f))) {
+        OutlinedButton(onClick = launch, enabled = enabled, modifier = Modifier.fillMaxWidth().height(220.dp), shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, Accent.copy(alpha = .25f)), colors = ButtonDefaults.outlinedButtonColors(containerColor = Accent.copy(alpha = .07f))) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Icon(Icons.Default.AddPhotoAlternate, null, Modifier.size(48.dp))
-                Text(if (loading) "Loading photo…" else "Choose a photo", style = MaterialTheme.typography.titleLarge)
+                Text("Choose a photo", style = MaterialTheme.typography.titleLarge)
                 Text("Tap to browse your photo library", color = Accent.copy(alpha = .6f))
             }
         }
-    } else TextButton(enabled = enabled && !loading, onClick = launch) { Text(if (loading) "Loading photo…" else label, fontWeight = FontWeight.SemiBold) }
+    } else TextButton(enabled = enabled, onClick = launch) { Text(label, fontWeight = FontWeight.SemiBold) }
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    pendingUri?.let { uri ->
+        CropDialog(uri = uri, frame = ImagePolicy.Frame.PROFILE, onCancel = { pendingUri = null }, onPrepared = {
+            pendingUri = null
+            error = null
+            onPhoto(it)
+        })
+    }
 }
 
 fun PostVisibility.title(): String = when (this) {
@@ -112,17 +101,16 @@ fun ProfileForm(profile: Profile?, photo: ByteArray?, busy: Boolean, error: Stri
     var name by rememberSaveable(profile?.id) { mutableStateOf(profile?.name ?: "") }
     var bio by rememberSaveable(profile?.id) { mutableStateOf(profile?.bio ?: "") }
     var visibility by rememberSaveable(profile?.id) { mutableStateOf(profile?.postVisibility ?: PostVisibility.FRIENDS) }
-    var loading by remember { mutableStateOf(false) }
     var image by remember { mutableStateOf<ByteArray?>(null) }
     Column(Modifier.fillMaxWidth().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         if (profile == null) {
             Icon(Icons.Default.People, null, tint = Accent, modifier = Modifier.size(58.dp).background(Accent.copy(alpha = .12f), RoundedCornerShape(18.dp)).padding(14.dp))
             Text("Welcome to Peers", style = MaterialTheme.typography.headlineLarge)
-        } else SheetToolbar("Edit Profile", "Save", !busy && !loading && TextLimit.BIO.accepts(bio), { onCancel?.invoke() }, { onSave(username, name, bio, visibility, image) })
+        } else SheetToolbar("Edit Profile", "Save", !busy && TextLimit.BIO.accepts(bio), { onCancel?.invoke() }, { onSave(username, name, bio, visibility, image) })
         if (profile == null) Text("Create a profile so the people around you know who they're sharing with.")
         Column(Modifier.fillMaxWidth().background(if (profile != null) MaterialTheme.colorScheme.surface else Color.Transparent, RoundedCornerShape(12.dp)).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Avatar(name.ifEmpty { "You" }, image ?: photo, if (profile == null) 96 else 104)
-            PhotoPicker(!busy, loading, { loading = it }, if (profile == null) "Add profile photo" else "Change photo") { image = it }
+            PhotoPicker(!busy, if (profile == null) "Add profile photo" else "Change photo") { image = it }
         }
         if (profile == null) {
             FormField("Username", TextLimit.USERNAME, username, { username = it }, "yourhandle", Icons.Default.AlternateEmail, !busy)
@@ -131,7 +119,7 @@ fun ProfileForm(profile: Profile?, photo: ByteArray?, busy: Boolean, error: Stri
         FormField("Bio", TextLimit.BIO, bio, { bio = it }, "A little about you", Icons.Default.Subject, !busy, 3)
         if (profile == null) VisibilityPicker(visibility, !busy) { visibility = it }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (profile == null) Button(shape = RoundedCornerShape(18.dp), onClick = { onSave(username, name, bio, visibility, image) }, enabled = !busy && !loading && TextLimit.USERNAME.accepts(username) && TextLimit.NAME.accepts(name) && TextLimit.BIO.accepts(bio), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Saving…" else if (profile == null) "Create my profile" else "Save") }
+        if (profile == null) Button(shape = RoundedCornerShape(18.dp), onClick = { onSave(username, name, bio, visibility, image) }, enabled = !busy && TextLimit.USERNAME.accepts(username) && TextLimit.NAME.accepts(name) && TextLimit.BIO.accepts(bio), modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Saving…" else if (profile == null) "Create my profile" else "Save") }
 
     }
 }
@@ -140,35 +128,26 @@ fun ProfileForm(profile: Profile?, photo: ByteArray?, busy: Boolean, error: Stri
 fun PostForm(busy: Boolean, onCancel: () -> Unit, onSave: (String, List<ByteArray>) -> Unit) {
     var description by rememberSaveable { mutableStateOf("") }
     var images by remember { mutableStateOf<List<ByteArray>>(emptyList()) }
-    var loading by remember { mutableStateOf(false) }
+    var pendingCrops by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val remaining = MAX_POST_IMAGES - images.size
-    val loadPictures: (List<Uri>) -> Unit = { uris ->
+    val selectPictures: (List<Uri>) -> Unit = { uris ->
         if (uris.isNotEmpty()) {
-            loading = true
-            error = null
-            scope.launch {
-                try {
-                    require(images.size + uris.size <= MAX_POST_IMAGES) { "Choose up to five pictures per post." }
-                    val loaded = withContext(Dispatchers.IO) { uris.map { readPhoto(context, it, ImagePolicy.Frame.POST) } }
-                    images = images + loaded
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (exception: Exception) {
-                    error = exception.message ?: "The selected pictures could not be loaded."
-                } finally { loading = false }
+            if (images.size + uris.size > MAX_POST_IMAGES) {
+                error = "Choose up to five pictures per post."
+            } else {
+                error = null
+                pendingCrops = uris
             }
         }
     }
     val singlePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) loadPictures(listOf(uri))
+        if (uri != null) selectPictures(listOf(uri))
     }
     val multiplePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = remaining.coerceAtLeast(2))
-    ) { uris -> loadPictures(uris) }
-    val enabled = !busy && !loading
+    ) { uris -> selectPictures(uris) }
+    val enabled = !busy
     Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         SheetToolbar("New Post", if (busy) "Sharing…" else "Share", enabled && images.isNotEmpty() && TextLimit.DESCRIPTION.accepts(description), onCancel) {
             onSave(description, images)
@@ -191,8 +170,14 @@ fun PostForm(busy: Boolean, onCancel: () -> Unit, onSave: (String, List<ByteArra
                 Text(if (images.isEmpty()) "Choose pictures" else "Add pictures")
             }
         }
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         FormField("Caption", TextLimit.DESCRIPTION, description, { description = it }, "What's happening?", Icons.Default.FormatQuote, !busy, 4)
+        pendingCrops.firstOrNull()?.let { uri ->
+            CropDialog(uri = uri, frame = ImagePolicy.Frame.POST, onCancel = { pendingCrops = emptyList() }, onPrepared = { data ->
+                images = images + data
+                pendingCrops = pendingCrops.drop(1)
+                error = null
+            })
+        }
     }
 }

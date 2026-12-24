@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from support.client import POST_FRAME, center_crop
+
 
 PADDING = "\t\u0085\u00a0\u2003\u202f\u3000\n"
 
@@ -50,6 +52,7 @@ def test_overlong_post_and_comment_preserve_existing_content(app, photo_bytes):
     response = app.request("POST", "/posts", json={
         "description": boundary(1000) + "x",
         "imagesBase64": [base64.b64encode(photo_bytes).decode("ascii")],
+        "imageCrops": [center_crop(photo_bytes, POST_FRAME)],
     })
     assert app.expect(response, 400)["error"]["code"] == "invalid_description"
     response = app.request("POST", "/comments", json={

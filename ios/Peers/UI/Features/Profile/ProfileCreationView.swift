@@ -14,6 +14,8 @@ struct ProfileCreationView: View {
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var imageData: Data?
     @State private var imageErrorMessage: String?
+    @State private var pendingCrop: PendingCrop?
+    @State private var isLoadingPhoto = false
 
     private var canSave: Bool {
         TextLimit.username.accepts(username) && TextLimit.name.accepts(name) && TextLimit.bio.accepts(bio)
@@ -48,18 +50,29 @@ struct ProfileCreationView: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
-                        .disabled(selectedPhoto != nil)
+                        .disabled(selectedPhoto != nil || isLoadingPhoto)
                         .onChange(of: selectedPhoto) { item in
                             guard let item else { return }
-                            Task {
+                            isLoadingPhoto = true
+                            Task { @MainActor in
                                 do {
-                                    imageData = try await item.preparedImage(for: .profile)
+                                    let data = try await item.selectedImageData()
+                                    let preview = try await Task.detached(priority: .userInitiated) {
+                                        try ImagePolicy.preview(data)
+                                    }.value
+                                    pendingCrop = PendingCrop(data: data, preview: preview)
                                     imageErrorMessage = nil
                                 } catch {
                                     imageErrorMessage = error.localizedDescription
                                 }
                                 selectedPhoto = nil
+                                isLoadingPhoto = false
                             }
+                        }
+
+                        if isLoadingPhoto {
+                            ProgressView("Preparing photo…")
+                                .frame(maxWidth: .infinity)
                         }
 
                         VStack(spacing: 18) {
@@ -100,7 +113,7 @@ struct ProfileCreationView: View {
                             onSave(username, name, bio, imageData, visibility)
                         }
                         .buttonStyle(PeersPrimaryButtonStyle())
-                        .disabled(!canSave || selectedPhoto != nil)
+                        .disabled(!canSave || selectedPhoto != nil || isLoadingPhoto || pendingCrop != nil)
                         .opacity(canSave ? 1 : 0.45)
                     }
                     .padding(24)
@@ -109,5 +122,15 @@ struct ProfileCreationView: View {
             .toolbar(.hidden, for: .navigationBar)
         }
         .tint(PeersTheme.accent)
+        .fullScreenCover(item: $pendingCrop) { pending in
+            CropEditorView(data: pending.data, preview: pending.preview, frame: .profile,
+                           title: "Crop profile photo",
+                           onCancel: { pendingCrop = nil },
+                           onPrepared: { prepared in
+                               pendingCrop = nil
+                               imageData = prepared
+                               imageErrorMessage = nil
+                           })
+        }
     }
 }

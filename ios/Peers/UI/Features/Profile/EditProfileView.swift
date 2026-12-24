@@ -13,6 +13,8 @@ struct EditProfileView: View {
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var newImageData: Data?
     @State private var imageErrorMessage: String?
+    @State private var pendingCrop: PendingCrop?
+    @State private var isLoadingPhoto = false
 
     init(profile: Profile, currentImageData: Data?, errorMessage: String?,
          onSave: @escaping (_ bio: String, _ newImageData: Data?) -> Bool) {
@@ -37,7 +39,10 @@ struct EditProfileView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                     }
-                    .disabled(selectedPhoto != nil)
+                    .disabled(selectedPhoto != nil || isLoadingPhoto)
+                    if isLoadingPhoto {
+                        ProgressView("Preparing photo…")
+                    }
                 }
 
                 Section("Bio") {
@@ -64,22 +69,38 @@ struct EditProfileView: View {
                         if onSave(bio, newImageData) { dismiss() }
                     }
                     .fontWeight(.semibold)
-                    .disabled(selectedPhoto != nil || !TextLimit.bio.accepts(bio))
+                    .disabled(selectedPhoto != nil || isLoadingPhoto || pendingCrop != nil || !TextLimit.bio.accepts(bio))
                 }
             }
             .onChange(of: selectedPhoto) { item in
                 guard let item else { return }
-                Task {
+                isLoadingPhoto = true
+                Task { @MainActor in
                     do {
-                        newImageData = try await item.preparedImage(for: .profile)
+                        let data = try await item.selectedImageData()
+                        let preview = try await Task.detached(priority: .userInitiated) {
+                            try ImagePolicy.preview(data)
+                        }.value
+                        pendingCrop = PendingCrop(data: data, preview: preview)
                         imageErrorMessage = nil
                     } catch {
                         imageErrorMessage = error.localizedDescription
                     }
                     selectedPhoto = nil
+                    isLoadingPhoto = false
                 }
             }
         }
         .tint(PeersTheme.accent)
+        .fullScreenCover(item: $pendingCrop) { pending in
+            CropEditorView(data: pending.data, preview: pending.preview, frame: .profile,
+                           title: "Crop profile photo",
+                           onCancel: { pendingCrop = nil },
+                           onPrepared: { prepared in
+                               pendingCrop = nil
+                               newImageData = prepared
+                               imageErrorMessage = nil
+                           })
+        }
     }
 }

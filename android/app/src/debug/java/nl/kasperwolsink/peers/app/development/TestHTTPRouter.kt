@@ -13,6 +13,8 @@ import nl.kasperwolsink.peers.application.api.FeedSort
 import nl.kasperwolsink.peers.application.api.PeersApplication
 import nl.kasperwolsink.peers.application.api.ProfileAlreadyExists
 import nl.kasperwolsink.peers.application.api.ProfileState
+import nl.kasperwolsink.peers.application.domain.InvalidImage
+import nl.kasperwolsink.peers.application.domain.ImagePolicy
 import nl.kasperwolsink.peers.application.domain.PostVisibility
 import nl.kasperwolsink.peers.application.domain.Profile
 import nl.kasperwolsink.peers.application.domain.Post
@@ -119,7 +121,10 @@ internal class TestHTTPRouter(
             val name = fields.string("name", required = true)!!
             val bio = fields.string("bio") ?: ""
             val visibility = fields.postVisibility() ?: PostVisibility.FRIENDS
-            val image = fields.image(required = false)
+            val rawImage = fields.image(required = false)
+            val image = rawImage?.let {
+                ImagePolicy.prepare(it, ImagePolicy.Frame.PROFILE, fields.get("imageCrop").crop())
+            }
             ProfileInput(username, name, bio, visibility, image)
         }
         val profile = try {
@@ -238,6 +243,7 @@ internal class TestHTTPRouter(
                 }
                 "/posts", "/test/posts" -> {
                     val (description, images, time) = decode(request) { fields ->
+                        val description = fields.string("description", required = true)!!
                         val values = fields.get("imagesBase64")
                         require(values != null && values.isJsonArray && values.asJsonArray.size() in 1..MAX_POST_IMAGES)
                         val createdAt = if (request.path == "/test/posts") {
@@ -245,11 +251,19 @@ internal class TestHTTPRouter(
                             require(timestamp.isNumber)
                             timestamp.asBigDecimal.longValueExact()
                         } else null
-                        val pictures = values.asJsonArray.map { value ->
+                        val decoded = values.asJsonArray.map { value ->
                             val item = JsonObject().apply { add("imageBase64", value) }
                             item.image()!!
                         }
-                        Triple(fields.string("description", required = true)!!, pictures, createdAt)
+                        val crops = fields.get("imageCrops")
+                        if (crops == null || !crops.isJsonArray || crops.asJsonArray.size() != decoded.size) {
+                            throw InvalidImage()
+                        }
+                        val parsedCrops = crops.asJsonArray.map { it.crop() }
+                        val pictures = decoded.mapIndexed { index, data ->
+                            ImagePolicy.prepare(data, ImagePolicy.Frame.POST, parsedCrops[index])
+                        }
+                        Triple(description, pictures, createdAt)
                     }
                     val post = application.createPost(description, images, time)
                     HTTPResponse(201, mapOf("post" to feedDto(post)))
@@ -314,6 +328,8 @@ internal class TestHTTPRouter(
             val json = gson.fromJson(text, JsonElement::class.java)
             require(json != null && json.isJsonObject)
             fields(json.asJsonObject)
+        } catch (error: InvalidImage) {
+            throw error
         } catch (_: Exception) {
             throw HTTPFailure(400, "invalid_json", "Invalid JSON fields, visibility value, or base64 data.")
         }
@@ -356,6 +372,17 @@ internal class TestHTTPRouter(
     private fun JsonObject.image(required: Boolean = true): ByteArray? = string("imageBase64", required)?.let {
         require(it.length % 4 == 0 && it.matches(Regex("[A-Za-z0-9+/]*={0,2}")))
         Base64.getDecoder().decode(it)
+    }
+
+    private fun JsonElement?.crop(): ImagePolicy.Crop {
+        if (this == null || !isJsonObject) throw InvalidImage()
+        val fields = asJsonObject
+        fun number(key: String): Float {
+            val value = fields.get(key)
+            if (value == null || !value.isJsonPrimitive || !value.asJsonPrimitive.isNumber) throw InvalidImage()
+            return try { value.asFloat } catch (_: NumberFormatException) { throw InvalidImage() }
+        }
+        return ImagePolicy.Crop(number("left"), number("top"), number("width"), number("height"))
     }
 
     private fun dto(profile: Profile) = with(profile) {
