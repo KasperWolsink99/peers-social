@@ -1,6 +1,7 @@
 # Agent Instructions
 
 - Do not run builds or tests unless the user explicitly asks you to do so.
+- Discuss the intended approach with the user and wait for agreement before implementing changes. Do not edit files first and ask afterward.
 - Android Studio is not installed. Use command-line tools (the Gradle wrapper, Android SDK tools, and `adb`) for Android development, builds, installation, and launching. Do not suggest Android Studio workflows or require its installation.
 - Pull request descriptions do not need to mention that builds or tests were not run under this instruction. Do not claim they passed unless they were run successfully.
 - Every pull request description must list all tests added or modified by the PR. Use each test’s name or a short plain-language description, including distinct parameterized scenarios where relevant. Keep the implementation summary brief; make the test coverage visible to reviewers. Listing a test does not imply it was run.
