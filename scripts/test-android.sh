@@ -7,8 +7,8 @@ usage() {
     cat <<'HELP'
 Usage: ./scripts/test-android.sh [--device ADB_SERIAL] [--peer-device ADB_SERIAL] [--third-device ADB_SERIAL] [--accept-sdk-licenses] [pytest options]
 
-Prepares Python and Android SDK packages, starts three dedicated emulators,
-installs the Debug APK, runs the suite and stops the dedicated slots.
+Prepares Android SDK packages and Python, builds the Debug APK, starts three
+dedicated emulators, installs the APK, runs the suite and stops the dedicated slots.
 Device options select already-online emulators or phones instead.
 
 Requires Python 3.11+, JDK 17 (jenv supported), and Android SDK command-line tools.
@@ -136,14 +136,8 @@ if ((${#packages[@]})); then
 fi
 command -v adb >/dev/null || fail 'SDK platform-tools installation is incomplete.'
 
-step="device setup"
-progress "[3/6] Selecting and preparing ${PEERS_TEST_DEVICE_COUNT:-3} Android devices..."
-run_logged 'ADB startup' "$logs/adb.log" adb start-server
-requested=("$requested_device" "$requested_peer_device" "$requested_third_device")
-start_slots "${requested[@]:0:${PEERS_TEST_DEVICE_COUNT:-3}}"
-
 step="Python setup"
-progress '[4/6] Preparing shared Python environment...'
+progress '[3/6] Preparing shared Python environment...'
 venv="${PEERS_TEST_VENV:-$project_root/tests/.venv}"
 if [[ ! -x "$venv/bin/python" ]]; then
     run_logged 'Python environment' "$logs/venv.log" python3 -m venv "$venv"
@@ -151,10 +145,17 @@ fi
 python="$venv/bin/python"
 run_logged 'Python dependencies' "$logs/dependencies.log" "$python" -m pip install --disable-pip-version-check -r tests/requirements.txt
 
-step="Debug build and installation"
-progress '[5/6] Building and installing the Android Debug APK...'
+step="Debug build"
+progress '[4/6] Building the Android Debug APK...'
 source scripts/lib/mobile-build.sh
 run_logged 'Debug build' "$logs/build.log" android_gradle :app:assembleDebug
+
+step="device setup"
+progress "[5/6] Selecting and preparing ${PEERS_TEST_DEVICE_COUNT:-3} Android devices and installing the Debug APK..."
+run_logged 'ADB startup' "$logs/adb.log" adb start-server
+requested=("$requested_device" "$requested_peer_device" "$requested_third_device")
+start_slots "${requested[@]:0:${PEERS_TEST_DEVICE_COUNT:-3}}"
+step="app installation"
 # A branch switch can lower the Git-derived version code on a reused device.
 for device in "${devices[@]}"; do
     run_logged "APK installation on $device" "$logs/install-$device.log" adb -s "$device" install -r -d android/app/build/outputs/apk/debug/app-debug.apk
