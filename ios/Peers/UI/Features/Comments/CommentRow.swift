@@ -14,7 +14,7 @@ struct CommentRow: View {
                     Text(profile?.name ?? "Peer")
                         .font(.subheadline.bold())
                     Spacer()
-                    Text(comment.createdAt, style: .relative)
+                    RelativeTimestamp(date: comment.createdAt)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

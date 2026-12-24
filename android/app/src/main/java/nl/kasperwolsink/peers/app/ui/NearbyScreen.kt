@@ -15,8 +15,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import nl.kasperwolsink.peers.application.api.GraphState
 import nl.kasperwolsink.peers.application.sync.*
-import java.text.DateFormat
-import java.util.Date
 
 @Composable
 fun NearbyScreen(state: PeerState, graph: GraphState, busy: Boolean, onProfile: (String) -> Unit, onConnect: (String) -> Unit) {
@@ -50,7 +48,10 @@ fun NearbyScreen(state: PeerState, graph: GraphState, busy: Boolean, onProfile: 
 
 @Composable
 private fun SyncDate(time: Long?) {
-    Text(if (time == null) "Not synced yet" else "Last synced ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(time))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val style = MaterialTheme.typography.labelSmall
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    if (time == null) Text("Not synced yet", style = style, color = color)
+    else Text("Last synced ${rememberRelativeTime(time)}", style = style, color = color)
 }
 
 @Composable

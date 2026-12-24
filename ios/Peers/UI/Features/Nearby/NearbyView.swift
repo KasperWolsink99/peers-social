@@ -87,7 +87,7 @@ struct NearbyView: View {
                 Text(profile.name).font(.headline)
                 Text("@\(profile.username)").foregroundStyle(.secondary)
                 if let date = appState.lastSyncDate(for: profile.id) {
-                    Text("Last synced \(date, style: .relative)")
+                    RelativeTimestamp(date: date, prefix: "Last synced ")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -115,7 +115,7 @@ struct NearbyView: View {
                             Text(profile.name).font(.headline)
                             Text("@\(profile.username)").foregroundStyle(.secondary)
                             if let date = appState.lastSyncDate(for: profile.id) {
-                                Text("Last synced \(date, style: .relative)")
+                                RelativeTimestamp(date: date, prefix: "Last synced ")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             } else {

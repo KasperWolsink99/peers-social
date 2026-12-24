@@ -53,12 +53,8 @@ struct PostCard: View {
             }
 
             VStack(alignment: .trailing, spacing: 2) {
-                Text(
-                    "Created \(post.createdAt, format: .dateTime.day().month(.abbreviated).year().hour().minute())"
-                )
-                Text(
-                    "Synced \(receivedAt, format: .dateTime.day().month(.abbreviated).year().hour().minute())"
-                )
+                RelativeTimestamp(date: post.createdAt, prefix: "Created ")
+                RelativeTimestamp(date: receivedAt, prefix: "Synced ")
             }
             .font(.caption)
             .foregroundStyle(.secondary)

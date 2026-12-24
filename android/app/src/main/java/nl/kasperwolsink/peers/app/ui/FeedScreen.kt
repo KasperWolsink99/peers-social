@@ -34,10 +34,6 @@ import nl.kasperwolsink.peers.application.domain.ImagePolicy
 import nl.kasperwolsink.peers.application.domain.Post
 import nl.kasperwolsink.peers.application.domain.TextLimit
 import java.util.UUID
-import java.text.DateFormat
-import java.util.Date
-
-private fun date(time: Long): String = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(time))
 
 @Composable
 fun FeedScreen(app: PeersApplication, posts: List<Post>, content: ContentState, graph: GraphState, currentId: String, busy: Boolean,
@@ -109,8 +105,8 @@ fun FeedScreen(app: PeersApplication, posts: List<Post>, content: ContentState, 
                 }
                 PostGallery(post, app, content.mediaRevision)
                 Column(modifier = Modifier.align(Alignment.End).padding(top = 10.dp, end = 16.dp), horizontalAlignment = Alignment.End) {
-                    Text("Created ${date(post.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Synced ${date(content.receivedAt[post.id] ?: post.createdAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    RelativeTime(post.createdAt, prefix = "Created ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    RelativeTime(content.receivedAt[post.id] ?: post.createdAt, prefix = "Synced ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 val introducers = graph.introducers[post.posterId].orEmpty().mapNotNull { graph.profiles[it]?.name }
                 if (introducers.isNotEmpty()) Text("Connected through ${introducers.take(2).joinToString(" and ")}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -180,7 +176,7 @@ fun CommentsScreen(postId: UUID, content: ContentState, graph: GraphState, curre
                     Column(Modifier.weight(1f)) {
                         Text(author?.name ?: "Peer", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                         Text(comment.body)
-                        Text(date(comment.createdAt), style = MaterialTheme.typography.labelSmall)
+                        RelativeTime(comment.createdAt, style = MaterialTheme.typography.labelSmall)
                     }
                     if (comment.authorId == currentId) IconButton(enabled = !busy, onClick = { onDelete(comment.id) }) { Icon(Icons.Default.Delete, "Delete comment") }
                 }
