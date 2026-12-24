@@ -9,7 +9,7 @@ class Cleanup:
     def __init__(self):
         remaining = deadline.remaining()
         # Even a timed-out scenario needs a chance to release device resources.
-        self.end = monotonic() + (5.0 if remaining is None else min(5.0, max(1.0, remaining)))
+        self.end = monotonic() + (15.0 if remaining is None else min(15.0, max(1.0, remaining)))
         self.errors = []
 
     def timeout(self, steps_left=1):

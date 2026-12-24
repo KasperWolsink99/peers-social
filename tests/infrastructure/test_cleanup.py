@@ -10,7 +10,7 @@ from support.launchers.ios import IOSLauncher
 from support.relay import PeerRelay
 
 
-@pytest.mark.parametrize("remaining,budget", [(None, 5), (30, 5), (2, 2), (0, 1)],
+@pytest.mark.parametrize("remaining,budget", [(None, 15), (30, 15), (2, 2), (0, 1)],
                          ids=["no-deadline", "long-budget", "short-budget", "emergency"])
 def test_cleanup_shares_one_deadline(monkeypatch, remaining, budget):
     monkeypatch.setattr(cleanup.deadline, "remaining", lambda: remaining)
@@ -44,7 +44,7 @@ def test_android_cleanup_continues_after_device_and_logcat_errors(monkeypatch):
         ["forward", "--remove", "tcp:1234"],
         ["reverse", "--remove", "tcp:5678"],
     ]
-    assert all(0 < call.kwargs["timeout"] <= 5 for call in run.call_args_list + process.wait.call_args_list)
+    assert all(0 < call.kwargs["timeout"] <= 15 for call in run.call_args_list + process.wait.call_args_list)
     process.kill.assert_called_once()
     stream.close.assert_called_once()
     launcher.stop()
@@ -63,7 +63,7 @@ def test_ios_cleanup_removes_only_test_namespace_after_terminate_timeout(monkeyp
 
     directory = tmp_path / "Library" / "Application Support" / "PeersHTTPTests" / "run"
     assert run.call_args.args[0] == ["/bin/rm", "-rf", str(directory)]
-    assert all(0 < call.kwargs["timeout"] <= 5 for call in run.call_args_list)
+    assert all(0 < call.kwargs["timeout"] <= 15 for call in run.call_args_list)
     launcher.stop()
     assert run.call_count == 3
 
@@ -104,5 +104,5 @@ def test_relay_reports_shutdown_failure_and_stuck_thread(monkeypatch):
 
     future.cancel.assert_called_once()
     relay._loop.call_soon_threadsafe.assert_called_once_with(relay._loop.stop)
-    assert 0 < future.result.call_args.kwargs["timeout"] <= 2.5
-    assert 0 < relay._thread.join.call_args.kwargs["timeout"] <= 5
+    assert 0 < future.result.call_args.kwargs["timeout"] <= 7.5
+    assert 0 < relay._thread.join.call_args.kwargs["timeout"] <= 15

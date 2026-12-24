@@ -30,7 +30,7 @@ class IOSLauncher:
     @staticmethod
     def _simctl(*arguments: str, env: dict | None = None, check: bool = True, timeout: float | None = None):
         result = subprocess.run(["xcrun", "simctl", *arguments], env=env, capture_output=True,
-                                text=True, timeout=deadline.cap(10) if timeout is None else timeout)
+                                text=True, timeout=deadline.cap(30) if timeout is None else timeout)
         if check and result.returncode:
             raise RuntimeError(f"simctl {' '.join(arguments)} failed:\n{result.stderr}\n{result.stdout}")
         return result

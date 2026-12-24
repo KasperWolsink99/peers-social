@@ -280,7 +280,7 @@ tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests/test_profiles.py
 
 Find simulator identifiers with `xcrun simctl list devices booted`.
 Additional options are `--bundle-id` (default `nl.kasperwolsink.peers`) and
-`--startup-timeout` (default 10 seconds). `--platform ios` is the default; `--platform android` selects the Android launcher. No endpoint or test-mode environment configuration is needed
+`--startup-timeout` (default 30 seconds). `--platform ios` is the default; `--platform android` selects the Android launcher. No endpoint or test-mode environment configuration is needed
 in your Xcode scheme: the launcher sets `SIMCTL_CHILD_PEERS_TEST_MODE=1` and a
 fresh `SIMCTL_CHILD_PEERS_TEST_HTTP_PORT` for every launch.
 
@@ -311,7 +311,7 @@ run. Startup failures report the latest response and application log tails.
 Failed scenarios attach the simulator app's stdout/stderr logs to pytest output;
 full files live in the temporary directory of the case that launched the process.
 
-Each app and the relay get up to five seconds each for teardown, capped by
+Each app and the relay get up to fifteen seconds each for teardown, capped by
 the remaining test time with a one-second minimum for emergency cleanup.
 Commands share that budget. If an operation fails, teardown still attempts
 independent steps and reports failures together with the device or relay name.

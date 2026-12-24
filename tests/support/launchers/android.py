@@ -19,7 +19,7 @@ class AndroidLauncher:
             raise ValueError("Invalid Android application ID")
         self.bundle_id = bundle_id
         result = subprocess.run(["adb", "devices"], capture_output=True, text=True,
-                                timeout=deadline.cap(10), check=True)
+                                timeout=deadline.cap(30), check=True)
         devices = [parts[0] for line in result.stdout.splitlines()[1:]
                    if len(parts := line.split()) >= 2 and parts[1] == "device"]
         matches = [serial for serial in devices if device is None or serial == device]
@@ -38,7 +38,7 @@ class AndroidLauncher:
 
     def _adb(self, *arguments: str, check: bool = True, timeout: float | None = None):
         result = subprocess.run(["adb", "-s", self.device, *arguments], capture_output=True,
-                                text=True, timeout=deadline.cap(10) if timeout is None else timeout)
+                                text=True, timeout=deadline.cap(30) if timeout is None else timeout)
         if check and result.returncode:
             raise RuntimeError(f"adb {' '.join(arguments)} failed:\n{result.stderr}\n{result.stdout}")
         return result

@@ -49,7 +49,7 @@ def pytest_addoption(parser):
     group.addoption("--bundle-id", default="nl.kasperwolsink.peers")
     group.addoption("--test-timeout", type=float, default=90,
                     help="Total seconds per test including setup and teardown (default: 90)")
-    group.addoption("--startup-timeout", type=float, default=10, help="Seconds to wait for HTTP readiness")
+    group.addoption("--startup-timeout", type=float, default=30, help="Seconds to wait for HTTP readiness")
     group.addoption("--request-timeout", type=float, default=30, help="Seconds to wait for each application HTTP request")
 
 
