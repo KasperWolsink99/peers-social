@@ -1,7 +1,7 @@
 import pytest
 
 
-def test_fresh_instance_is_ready(app, fresh_launch):
+def test_fresh_instance_is_ready(app):
     health = app.health()
     assert health["apiVersion"] == 1
     assert health["ready"] is True

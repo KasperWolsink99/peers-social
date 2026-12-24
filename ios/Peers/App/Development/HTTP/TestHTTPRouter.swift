@@ -5,12 +5,11 @@ import Foundation
 /// are handled by the same PeersApplication instance used by SwiftUI.
 @MainActor
 final class TestHTTPRouter {
-    private let state: AppState
-    private var application: PeersApplication { state.application }
+    private let application: PeersApplication
     private let configuration: TestModeConfiguration
 
-    init(state: AppState, configuration: TestModeConfiguration) {
-        self.state = state
+    init(application: PeersApplication, configuration: TestModeConfiguration) {
+        self.application = application
         self.configuration = configuration
     }
 
@@ -22,7 +21,7 @@ final class TestHTTPRouter {
                 "/peers/connect": ["POST"], "/peers/respond": ["POST"], "/sync": ["POST"],
                 "/posts/delete": ["POST"], "/comments": ["POST"],
                 "/comments/delete": ["POST"], "/likes/toggle": ["POST"],
-                "/test/reset": ["POST"], "/test/storage": ["GET"], "/test/images": ["POST"],
+                "/test/storage": ["GET"], "/test/images": ["POST"],
                 "/test/sync/export": ["POST"], "/test/sync/import": ["POST"],
                 "/test/sync/inventory": ["GET"], "/test/sync/events": ["GET"]
             ]
@@ -35,18 +34,6 @@ final class TestHTTPRouter {
                 return response
             }
             switch (request.method, request.path) {
-            case ("POST", "/test/reset"):
-                guard configuration.socket == nil else {
-                    throw failure(409, "reset_unavailable", "Cannot reset a socket peer.")
-                }
-                let input: [String: String] = try decode(request)
-                guard input.isEmpty else { throw failure(400, "invalid_json", "Expected an empty object.") }
-                application.closeTestStorage()
-                try FileManager.default.removeItem(at: configuration.directory)
-                try FileManager.default.createDirectory(at: configuration.directory, withIntermediateDirectories: true)
-                configuration.syncEvents.clear()
-                state.replaceTestApplication(TestModeComposition.makeApplication(configuration: configuration))
-                return try health()
             case ("GET", "/test/sync/events"):
                 return try .json(configuration.syncEvents.events)
             case ("GET", "/health"):

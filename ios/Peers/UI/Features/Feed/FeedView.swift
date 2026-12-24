@@ -103,9 +103,7 @@ struct FeedView: View {
                             .padding(.top, 8)
                     }
                 }
-                .onPreferenceChange(AwayFromTop.self) {
-                    if appState.automaticFeedEffects { appState.setReading($0) }
-                }
+                .onPreferenceChange(AwayFromTop.self) { appState.setReading($0) }
                 .onPreferenceChange(CardFrames.self) { positions in
                     frames = positions
                     requestNext(positions, height: viewport.size.height)
@@ -144,8 +142,7 @@ struct FeedView: View {
     }
 
     private func requestNext(_ positions: [UUID: CGRect], height: CGFloat) {
-        guard appState.automaticFeedEffects,
-              generation == appState.feedGeneration, appState.posts.count >= 10,
+        guard generation == appState.feedGeneration, appState.posts.count >= 10,
               let tail = appState.posts.last?.id else { return }
         let nearEnd = appState.posts.suffix(3).contains { post in
             guard let frame = positions[post.id] else { return false }

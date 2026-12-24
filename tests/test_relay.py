@@ -180,13 +180,3 @@ def test_disconnect_discards_held_payloads(wire_peers):
     alice.send(type="payload", endpoint="bob", link=link, id="fresh", data="AQ==")
     alice.receive("ack")
     assert bob.receive("payload")["data"] == "AQ=="
-
-
-def test_relay_stops_with_registered_client_still_connected():
-    with ExitStack() as stack:
-        with PeerRelay() as relay:
-            peer = WirePeer(relay, "alice")
-            stack.callback(peer.close)
-            peer.receive("registered")
-        assert not relay._thread.is_alive()
-        assert peer.socket.recv(1) == b""

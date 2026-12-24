@@ -7,9 +7,6 @@ import shlex
 import subprocess
 import uuid
 
-from support import deadline
-from support.cleanup import Cleanup
-
 
 class AndroidLauncher:
     DEVICE_PORT = 8765
@@ -18,8 +15,7 @@ class AndroidLauncher:
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+", bundle_id):
             raise ValueError("Invalid Android application ID")
         self.bundle_id = bundle_id
-        result = subprocess.run(["adb", "devices"], capture_output=True, text=True,
-                                timeout=deadline.cap(30), check=True)
+        result = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=30, check=True)
         devices = [parts[0] for line in result.stdout.splitlines()[1:]
                    if len(parts := line.split()) >= 2 and parts[1] == "device"]
         matches = [serial for serial in devices if device is None or serial == device]
@@ -36,9 +32,9 @@ class AndroidLauncher:
         self._log_process: subprocess.Popen | None = None
         self._log_stream = None
 
-    def _adb(self, *arguments: str, check: bool = True, timeout: float | None = None):
+    def _adb(self, *arguments: str, check: bool = True):
         result = subprocess.run(["adb", "-s", self.device, *arguments], capture_output=True,
-                                text=True, timeout=deadline.cap(30) if timeout is None else timeout)
+                                text=True, timeout=30)
         if check and result.returncode:
             raise RuntimeError(f"adb {' '.join(arguments)} failed:\n{result.stderr}\n{result.stdout}")
         return result
@@ -102,40 +98,38 @@ class AndroidLauncher:
         self._launch()
 
     def stop(self) -> None:
-        cleanup = Cleanup()
-        commands = []
-        if self._namespace is not None:
-            commands.append(("shell", "am", "force-stop", self.bundle_id))
-            # Never clear package data: delete only our generated test namespace.
-            commands.append(("shell", "run-as", self.bundle_id, "rm", "-rf",
-                             f"no_backup/PeersHTTPTests/{self._namespace}"))
-        if self._port is not None:
-            commands.append(("forward", "--remove", f"tcp:{self._port}"))
-        if self._reverse_port is not None:
-            commands.append(("reverse", "--remove", f"tcp:{self._reverse_port}"))
-
-        process = self._log_process
+        errors = []
         try:
-            for index, command in enumerate(commands):
-                with cleanup.attempt("adb " + " ".join(command)):
-                    steps = len(commands) - index + int(process is not None)
-                    self._adb(*command, timeout=cleanup.timeout(steps))
-            if process is not None:
-                with cleanup.attempt("terminate logcat"):
-                    process.terminate()
-                    try:
-                        process.wait(timeout=cleanup.timeout(2))
-                    except subprocess.TimeoutExpired:
-                        pass  # Escalate below.
-                if process.returncode is None:
-                    with cleanup.attempt("kill logcat"):
-                        process.kill()
-                        process.wait(timeout=cleanup.timeout())
-            if self._log_stream is not None:
-                with cleanup.attempt("close logcat stream"):
-                    self._log_stream.close()
+            if self._namespace is not None:
+                # Never clear package data: delete only our generated test namespace.
+                try:
+                    self._adb("shell", "am", "force-stop", self.bundle_id)
+                    self._adb("shell", "run-as", self.bundle_id, "rm", "-rf",
+                              f"no_backup/PeersHTTPTests/{self._namespace}")
+                except Exception as error:
+                    errors.append(error)
+            if self._port is not None:
+                try:
+                    self._adb("forward", "--remove", f"tcp:{self._port}")
+                except Exception as error:
+                    errors.append(error)
+            if self._reverse_port is not None:
+                try:
+                    self._adb("reverse", "--remove", f"tcp:{self._reverse_port}")
+                except Exception as error:
+                    errors.append(error)
         finally:
             self._reverse_port = None
             self._transport_environment = {}
+            if self._log_process is not None:
+                self._log_process.terminate()
+                try:
+                    self._log_process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self._log_process.kill()
+                    self._log_process.wait(timeout=5)
+            if self._log_stream is not None:
+                self._log_stream.close()
             self._namespace = self._port = self._log_process = self._log_stream = None
-        cleanup.finish(f"Android {self.device}")
+        if errors:
+            raise RuntimeError("Android cleanup failed: " + "; ".join(map(str, errors)))

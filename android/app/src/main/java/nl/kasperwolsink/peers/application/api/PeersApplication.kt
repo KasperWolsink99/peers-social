@@ -143,11 +143,8 @@ class PeersApplication(
         retryStartup()
     }
 
-    fun retryStartup() = reopenStorage {}
-
-    // Keep storage replacement serialized with UI actions and scheduler callbacks.
     @Synchronized
-    internal fun reopenStorage(afterClose: () -> Unit) {
+    fun retryStartup() {
         syncEngine.stop()
         mutableState.value = ProfileState.Loading
         mutableContent.value = ContentState()
@@ -155,9 +152,6 @@ class PeersApplication(
         try {
             repositories?.close()
             repositories = null
-            afterClose()
-            syncEvents.clear()
-            syncEventSequence = 0
             val storage = makeRepositories().also { repositories = it }
             window = FeedWindow()
             reading = false

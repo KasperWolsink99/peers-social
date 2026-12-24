@@ -9,8 +9,6 @@ from typing import Any
 from PIL import Image, ImageOps
 import requests
 
-from support import deadline
-
 POST_FRAME = (1200, 1500)
 PROFILE_FRAME = (512, 512)
 
@@ -37,7 +35,6 @@ class AppClient:
     def __init__(self, base_url: str, timeout: float = 30):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
-        self.run_id: str | None = None
         self.session = requests.Session()
         self.session.trust_env = False  # Local traffic must not use developer proxies.
         self.session.headers["Connection"] = "close"
@@ -46,7 +43,7 @@ class AppClient:
         self.session.close()
 
     def request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
-        kwargs["timeout"] = deadline.cap(kwargs.get("timeout", self.timeout))
+        kwargs.setdefault("timeout", self.timeout)
         return self.session.request(method, self.base_url + path, allow_redirects=False, **kwargs)
 
     @staticmethod
@@ -60,9 +57,6 @@ class AppClient:
 
     def health(self) -> dict:
         return self.expect(self.request("GET", "/health"), 200)
-
-    def reset(self) -> dict:
-        return self.expect(self.request("POST", "/test/reset", json={}), 200)
 
     def create_profile(self, username: str = "alice", name: str = "Alice", **fields: Any) -> dict:
         if fields.get("imageBase64") is not None and "imageCrop" not in fields:
@@ -155,13 +149,11 @@ class AppClient:
 
 def wait_until(read, predicate, *, timeout: float = 15):
     """Poll observable state, never retry a mutation. Include last state on failure."""
-    end = deadline.end_after(timeout)
+    deadline = time.monotonic() + timeout
     last = None
-    while time.monotonic() < end:
-        with deadline.polling_until(end, timeout):
-            last = read()
+    while time.monotonic() < deadline:
+        last = read()
         if predicate(last):
             return last
-        time.sleep(min(0.05, max(0, end - time.monotonic())))
-    deadline.check()
+        time.sleep(min(0.05, max(0, deadline - time.monotonic())))
     raise AssertionError(f"State did not converge within {timeout}s; last observation: {last!r}")

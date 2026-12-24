@@ -501,18 +501,6 @@ final class PeersApplication: ObservableObject {
     }
 #endif
 
-#if DEBUG
-    func closeTestStorage() {
-        syncEngine.stop()
-        profileRepository = nil
-        profilePhotoRepository = nil
-        postRepository = nil
-        interactionRepository = nil
-        connectionRepository = nil
-        syncDataService = nil
-    }
-#endif
-
     private func bootstrapStorage() {
         do {
             let repositories = try makeRepositories()

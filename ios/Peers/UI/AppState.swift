@@ -5,25 +5,11 @@ import Foundation
 @MainActor
 final class AppState: ObservableObject {
     let objectWillChange = ObservableObjectPublisher()
-    private(set) var application: PeersApplication
-    let automaticFeedEffects: Bool
+    private let application: PeersApplication
     private var observation: AnyCancellable?
 
-    init(application: PeersApplication, automaticFeedEffects: Bool = true) {
+    init(application: PeersApplication) {
         self.application = application
-        self.automaticFeedEffects = automaticFeedEffects
-        observeApplication()
-    }
-
-#if DEBUG
-    func replaceTestApplication(_ replacement: PeersApplication) {
-        objectWillChange.send()
-        application = replacement
-        observeApplication()
-    }
-#endif
-
-    private func observeApplication() {
         observation = application.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }

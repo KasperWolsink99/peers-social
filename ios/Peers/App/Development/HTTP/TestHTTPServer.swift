@@ -10,9 +10,9 @@ final class TestHTTPServer {
     private let configuration: TestModeConfiguration
     private var connections: [UUID: TestHTTPConnection] = [:]
 
-    init(state: AppState, configuration: TestModeConfiguration) throws {
+    init(application: PeersApplication, configuration: TestModeConfiguration) throws {
         self.configuration = configuration
-        router = TestHTTPRouter(state: state, configuration: configuration)
+        router = TestHTTPRouter(application: application, configuration: configuration)
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(
             host: NWEndpoint.Host("127.0.0.1"),

@@ -5,10 +5,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import uuid
-
-from support import deadline
-from support.cleanup import Cleanup
 
 
 class IOSLauncher:
@@ -28,9 +26,9 @@ class IOSLauncher:
         self._log_directory: Path | None = None
 
     @staticmethod
-    def _simctl(*arguments: str, env: dict | None = None, check: bool = True, timeout: float | None = None):
+    def _simctl(*arguments: str, env: dict | None = None, check: bool = True):
         result = subprocess.run(["xcrun", "simctl", *arguments], env=env, capture_output=True,
-                                text=True, timeout=deadline.cap(30) if timeout is None else timeout)
+                                text=True, timeout=30)
         if check and result.returncode:
             raise RuntimeError(f"simctl {' '.join(arguments)} failed:\n{result.stderr}\n{result.stdout}")
         return result
@@ -73,27 +71,17 @@ class IOSLauncher:
         self._launch()
 
     def stop(self) -> None:
-        if self._namespace is None:
-            return
-        cleanup = Cleanup()
         try:
-            with cleanup.attempt("terminate app"):
-                result = self._simctl("terminate", self.device, self.bundle_id,
-                                      check=False, timeout=cleanup.timeout(3))
-                # Already stopped/crashed is an acceptable cleanup outcome.
-                already_stopped = ("nothing to terminate", "no such process", "is not running")
-                if result.returncode and not any(text in result.stderr.lower() for text in already_stopped):
-                    raise RuntimeError(f"{result.stderr}\n{result.stdout}")
-            with cleanup.attempt("remove test namespace"):
-                container = Path(self._simctl("get_app_container", self.device, self.bundle_id, "data",
-                                              timeout=cleanup.timeout(2)).stdout.strip())
-                if not container.is_absolute():
-                    raise RuntimeError(f"Invalid simulator data container: {container}")
+            # Already stopped/crashed is an acceptable cleanup outcome.
+            self._simctl("terminate", self.device, self.bundle_id, check=False)
+            if self._namespace is not None:
+                container = Path(self._simctl(
+                    "get_app_container", self.device, self.bundle_id, "data").stdout.strip())
+                # Delete only our generated namespace, never the app's normal data.
                 directory = container / "Library" / "Application Support" / "PeersHTTPTests" / self._namespace
-                # Bound filesystem cleanup too. Only remove this run's generated namespace.
-                subprocess.run(["/bin/rm", "-rf", str(directory)], check=True, timeout=cleanup.timeout())
+                if directory.exists():
+                    shutil.rmtree(directory)
         finally:
             self._namespace = None
             self._environment = None
             self._log_directory = None
-        cleanup.finish(f"iOS {self.device}")

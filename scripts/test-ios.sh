@@ -4,11 +4,11 @@ set -Eeuo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: ./scripts/test-ios.sh [--single-device | --two-device | --three-device] [--device SIMULATOR_UDID] [--peer-device SIMULATOR_UDID] [--third-device SIMULATOR_UDID]
+Usage: ./scripts/test-ios.sh [--device SIMULATOR_UDID] [--peer-device SIMULATOR_UDID] [--third-device SIMULATOR_UDID]
                          [--skip-onward-propagation] [pytest options]
 
-Sets up Python, starts up to three dedicated iOS simulators, builds and installs
-Peers on all selected simulators, and runs the whole test suite. Stops the dedicated slots afterward.
+Sets up Python, starts three dedicated iOS simulators, builds and installs
+Peers on all three, and runs the whole test suite. Stops the dedicated slots afterward.
 Use --device, --peer-device, and --third-device to specify already-booted simulators.
 Use --skip-onward-propagation to explicitly skip three-device scenarios and use two simulators.
 
@@ -18,7 +18,6 @@ Examples:
   ./scripts/test-ios.sh --device YOUR_SIMULATOR_UDID -x
   ./scripts/test-ios.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
 
-Select exactly one, two or three devices with --single-device, --two-device or --three-device.
 Requires macOS, full Xcode with an installed iOS simulator runtime, and Python 3.11+.
 Uses the selected simulator's Peers installation; do not interact with it during tests.
 HELP
@@ -59,9 +58,6 @@ step="checking prerequisites"
 logs=""
 test_platform=ios
 source scripts/lib/test-slots.sh
-source scripts/lib/test-selection.sh
-read_device_selection ${pytest_args[@]+"${pytest_args[@]}"}
-platform_device_count
 active_pid=""
 started_at=$SECONDS
 
@@ -114,7 +110,7 @@ run_logged() {
     fi
 }
 
-progress '[1/6] Checking prerequisites...'
+progress '[1/7] Checking prerequisites...'
 [[ "$(uname -s)" == Darwin ]] || { printf 'ERROR: This launcher requires macOS.\n' >&2; exit 1; }
 for tool in python3 xcrun xcodebuild; do
     command -v "$tool" >/dev/null || { printf 'ERROR: Missing required command: %s\n' "$tool" >&2; exit 1; }
@@ -125,7 +121,7 @@ logs="$(mktemp -d "$project_root/build/test-logs/run.XXXXXX")"
 run_logged 'Xcode check' "$logs/xcode.log" xcodebuild -version
 
 step="Python setup"
-progress '[2/6] Preparing Python environment and dependencies...'
+progress '[2/7] Preparing Python environment and dependencies...'
 venv="${PEERS_TEST_VENV:-$project_root/tests/.venv}"
 if [[ ! -x "$venv/bin/python" ]]; then
     run_logged 'Virtual environment setup' "$logs/venv.log" python3 -m venv "$venv"
@@ -136,9 +132,9 @@ run_logged 'Dependency installation' "$logs/dependencies.log" \
 
 step="simulator setup"
 # The interoperability runner keeps setup/cleanup here and supplies a callback.
-simulator_count="$device_count"
+simulator_count="${PEERS_TEST_DEVICE_COUNT:-3}"
 if [[ "$skip_onward_propagation" == 1 && "$simulator_count" == 3 ]]; then simulator_count=2; fi
-progress "[3/6] Selecting and booting $simulator_count simulators..."
+progress "[3/7] Selecting and booting $simulator_count simulators..."
 requested=("$requested_device" "$requested_peer_device" "$requested_third_device")
 start_slots "${requested[@]:0:simulator_count}"
 device="${devices[0]}"
@@ -146,13 +142,13 @@ peer_device="${devices[1]:-}"
 third_device="${devices[2]:-}"
 
 step="Debug app build"
-progress '[4/6] Building the Debug app (the first build can take several minutes)...'
+progress '[4/7] Building the Debug app (the first build can take several minutes)...'
 derived_data="$project_root/build/http-tests"
 source scripts/lib/mobile-build.sh
 run_logged 'Debug build' "$logs/build.log" ios_simulator_build "$derived_data" "platform=iOS Simulator,id=$device"
 
 step="app installation"
-progress '[5/6] Installing the Debug app...'
+progress '[5/7] Installing the Debug app...'
 run_logged 'App installation' "$logs/install.log" xcrun simctl install "$device" \
     "$derived_data/Build/Products/Debug-iphonesimulator/Peers.app"
 if [[ -n "$peer_device" ]]; then
@@ -177,6 +173,6 @@ if [[ -n "${PEERS_TEST_AFTER_SETUP:-}" ]]; then
 fi
 
 step="HTTP tests"
-progress '[6/6] Running shared HTTP tests...'
-"$python" -u -m pytest -c tests/pyproject.toml tests --ignore=tests/infrastructure -v --tb=short \
+progress '[6/7] Running HTTP tests. Each test launches a fresh app instance...'
+"$python" -u -m pytest -c tests/pyproject.toml tests -v --tb=short \
     ${pytest_args[@]+"${pytest_args[@]}"} --ios-device "$device" 2>&1 | tee "$logs/pytest.log"

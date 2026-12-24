@@ -14,11 +14,10 @@ enum AppComposition {
             do {
                 let configuration = try TestModeConfiguration()
                 let application = TestModeComposition.makeApplication(configuration: configuration)
-                let state = AppState(application: application, automaticFeedEffects: false)
-                let server = try TestHTTPServer(state: state, configuration: configuration)
+                let server = try TestHTTPServer(application: application, configuration: configuration)
                 testServer = server
                 server.start()
-                return state
+                return AppState(application: application)
             } catch {
                 // Fail closed: a bad test launch must never open production storage.
                 fatalError("Test-mode startup failed: \(error)")

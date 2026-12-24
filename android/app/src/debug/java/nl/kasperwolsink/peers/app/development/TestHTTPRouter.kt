@@ -36,8 +36,7 @@ internal class TestHTTPRouter(
     private val application: PeersApplication,
     private val runID: String,
     private val feedFailure: java.io.File,
-    private val peerTransport: String,
-    private val clearStorage: () -> Unit,
+    private val peerTransport: String = "disabled",
 ) {
     private val gson = GsonBuilder().setStrictness(Strictness.STRICT).create()
     fun encode(response: HTTPResponse): ByteArray = gson.toJson(response.body).toByteArray(Charsets.UTF_8)
@@ -50,7 +49,7 @@ internal class TestHTTPRouter(
             "/profile" -> listOf("GET", "POST")
             "/profile/visibility" -> listOf("POST")
             "/feed", "/test/storage", "/peers", "/test/sync/inventory", "/test/sync/events" -> listOf("GET")
-            "/test/reset", "/peers/connect", "/peers/respond", "/sync", "/test/sync/export", "/test/sync/import", "/posts", "/test/feed", "/test/posts", "/posts/delete", "/comments", "/comments/delete", "/likes/toggle", "/test/images" -> listOf("POST")
+            "/peers/connect", "/peers/respond", "/sync", "/test/sync/export", "/test/sync/import", "/posts", "/test/feed", "/test/posts", "/posts/delete", "/comments", "/comments/delete", "/likes/toggle", "/test/images" -> listOf("POST")
             else -> throw HTTPFailure(404, "not_found", "No endpoint exists at this path.")
         }
         if (request.method !in methods) {
@@ -58,14 +57,6 @@ internal class TestHTTPRouter(
                 .copy(headers = mapOf("Allow" to methods.joinToString(", ")))
         } else when {
             request.path == "/health" -> health()
-            request.path == "/test/reset" -> {
-                if (peerTransport != "disabled") {
-                    throw HTTPFailure(409, "reset_unavailable", "Cannot reset a socket peer.")
-                }
-                decode(request) { require(it.size() == 0) }
-                application.reopenStorage(clearStorage)
-                health()
-            }
             request.path == "/test/sync/events" -> HTTPResponse(200, application.syncEventSnapshot())
             request.path == "/profile" && request.method == "GET" -> {
                 requireAvailable()

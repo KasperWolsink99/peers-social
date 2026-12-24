@@ -24,7 +24,7 @@ import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PeersRoot(app: PeersApplication, automaticFeedEffects: Boolean = true) {
+fun PeersRoot(app: PeersApplication) {
     val profileState by app.profileState.collectAsStateWithLifecycle()
     val content by app.contentState.collectAsStateWithLifecycle()
     val rawGraph by app.graphState.collectAsStateWithLifecycle()
@@ -148,8 +148,7 @@ fun PeersRoot(app: PeersApplication, automaticFeedEffects: Boolean = true) {
                             FeedScreen(app, content.posts, content, graph, state.profile.id, busy, openProfile, openComments,
                                 { id -> perform({ app.toggleLike(id) }, {}) }, { deletePostId = it.toString() },
                                 { form = "post" }, state = feedState,
-                                onSort = { order -> perform({ app.sortFeed(order) }, {}) },
-                                automaticFeedEffects = automaticFeedEffects)
+                                onSort = { order -> perform({ app.sortFeed(order) }, {}) })
                             if (content.hasNewPosts) {
                                 ElevatedButton(
                                     onClick = { perform({ app.showNewPosts() }, {}) },

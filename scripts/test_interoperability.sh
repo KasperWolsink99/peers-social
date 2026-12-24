@@ -46,7 +46,7 @@ case "${PEERS_INTEROPERABILITY_STAGE:-}" in
         shift
         logs="$(mktemp -d "$project_root/build/test-logs/interoperability.XXXXXX")"
         printf '\nRunning two-device iOS–Android communication tests. Logs: %s\n' "$logs"
-        "${PEERS_TEST_VENV}/bin/python" -u -m pytest -c tests/pyproject.toml tests --ignore=tests/infrastructure \
+        "${PEERS_TEST_VENV}/bin/python" -u -m pytest -c tests/pyproject.toml tests \
             -v --tb=short "$@" --interoperability \
             --platform ios --peer-platform android \
             --ios-device "$PEERS_INTEROPERABILITY_IOS_DEVICE" \
@@ -91,6 +91,7 @@ HELP
     esac
 done
 export PEERS_TEST_VENV="${PEERS_TEST_VENV:-$project_root/tests/.venv-interoperability}"
+export PEERS_TEST_DEVICE_COUNT=1
 PEERS_INTEROPERABILITY_STAGE=android PEERS_TEST_AFTER_SETUP="$runner" \
     "$project_root/scripts/test-ios.sh" ${ios_args[@]+"${ios_args[@]}"} -- ${pytest_args[@]+"${pytest_args[@]}"} &
 active_pid=$!

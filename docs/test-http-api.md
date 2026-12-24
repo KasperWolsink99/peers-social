@@ -34,17 +34,12 @@ console log when reusing a port.
 
 ## Isolation and scope
 
-The launcher generates a UUID namespace under the app's `PeersHTTPTests`
-directory. The database, post images, profile photos and signing key live there.
-The launcher preserves the namespace for explicit restarts and removes it when
-it stops the instance. Test mode never accepts a caller-supplied filesystem path.
-
-`POST /test/reset` with JSON `{}` clears the current test namespace, including
-the signing key and any pending feed failure, and reopens empty storage with
-default application state. Success returns HTTP 200 with the same body as
-`GET /health`, unchanged `runID`, disabled transport and `needsProfile`.
-Socket peers reject reset with HTTP 409 (`reset_unavailable`). Discard the
-process if reset fails or times out.
+Every launch creates a fresh UUID-named directory under the app's temporary
+`PeersHTTPTests` directory. The database, post images, profile photos and signing
+key all live there. Sync metadata is in memory. Production data, Keychain entries
+and UserDefaults are not used. The directory is left for temporary-file cleanup;
+relaunching creates a new namespace and does not restore the previous test run.
+There is no reset endpoint or caller-supplied storage path in this version.
 
 Nearby is replaced with a disabled transport by default. Supplying the complete
 [socket relay configuration](test-socket-transport.md) enables multi-instance
@@ -52,8 +47,7 @@ peer synchronization through the real sync engine. The runner controls proximity
 HTTP exposes the application's existing discovery state, connection approval and
 explicit sync actions. Deletions and interactions are documented below. Controlled
 time and persistence across app relaunches are not exposed over HTTP yet. The ordinary UI remains usable against the isolated
-test instance, but automatic scroll-based reading and end-of-feed pagination are
-disabled in test mode so the HTTP adapter controls feed state deterministically.
+test instance.
 
 ## Contract
 
