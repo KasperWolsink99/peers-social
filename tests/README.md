@@ -229,7 +229,7 @@ tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests/test_profiles.py
 
 Find simulator identifiers with `xcrun simctl list devices booted`.
 Additional options are `--bundle-id` (default `nl.kasperwolsink.peers`) and
-`--startup-timeout` (default 30 seconds). `--platform ios` is the default; `--platform android` selects the Android launcher. No endpoint or test-mode environment configuration is needed
+`--startup-timeout` (default 10 seconds). `--platform ios` is the default; `--platform android` selects the Android launcher. No endpoint or test-mode environment configuration is needed
 in your Xcode scheme: the launcher sets `SIMCTL_CHILD_PEERS_TEST_MODE=1` and a
 fresh `SIMCTL_CHILD_PEERS_TEST_HTTP_PORT` for every launch.
 

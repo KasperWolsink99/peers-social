@@ -36,7 +36,7 @@ def pytest_addoption(parser):
     group.addoption("--skip-onward-propagation", action="store_true",
                     help="Explicitly skip scenarios requiring three simulators")
     group.addoption("--bundle-id", default="nl.kasperwolsink.peers")
-    group.addoption("--startup-timeout", type=float, default=30, help="Seconds to wait for HTTP readiness")
+    group.addoption("--startup-timeout", type=float, default=10, help="Seconds to wait for HTTP readiness")
     group.addoption("--request-timeout", type=float, default=30, help="Seconds to wait for each application HTTP request")
 
 
