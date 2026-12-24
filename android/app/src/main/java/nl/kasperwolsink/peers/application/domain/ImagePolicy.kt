@@ -185,7 +185,8 @@ object ImagePolicy {
         if (data.size > MAXIMUM_BYTES) return false
         val open = { ByteArrayInputStream(data) }
         return try {
-            if (!bounds(open).matches(frame) || orientation(open) != 1) return false
+            // Signed images use their stored pixel layout, regardless of EXIF.
+            if (!bounds(open).matches(frame)) return false
             val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size) ?: return false
             bitmap.recycle()
             true

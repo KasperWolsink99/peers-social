@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
+from contextvars import copy_context
+from enum import IntEnum
+from functools import partial
+from threading import Lock
 from io import BytesIO
 from pathlib import Path
 import base64
+import logging
 import math
 import socket
 import time
@@ -12,6 +18,7 @@ import pytest
 import requests
 from PIL import Image
 
+from support import deadline
 from support.client import AppClient
 from support.launchers.ios import IOSLauncher
 from support.launchers.android import AndroidLauncher
@@ -20,6 +27,10 @@ from support.relay import PeerRelay
 
 def pytest_addoption(parser):
     group = parser.getgroup("peers")
+    group.addoption("--single-device", action="store_true",
+                    help="Run only single-device application scenarios, including restarts")
+    group.addoption("--two-device", action="store_true", help="Run only two-device scenarios")
+    group.addoption("--three-device", action="store_true", help="Run only three-device scenarios")
     group.addoption("--interoperability", action="store_true",
                     help="Select only two-device communication scenarios")
     group.addoption("--platform", choices=["ios", "android"], default="ios")
@@ -36,20 +47,110 @@ def pytest_addoption(parser):
     group.addoption("--skip-onward-propagation", action="store_true",
                     help="Explicitly skip scenarios requiring three simulators")
     group.addoption("--bundle-id", default="nl.kasperwolsink.peers")
+    group.addoption("--test-timeout", type=float, default=90,
+                    help="Total seconds per test including setup and teardown (default: 90)")
     group.addoption("--startup-timeout", type=float, default=10, help="Seconds to wait for HTTP readiness")
     group.addoption("--request-timeout", type=float, default=30, help="Seconds to wait for each application HTTP request")
 
 
+def pytest_configure(config):
+    seconds = config.getoption("--test-timeout")
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise pytest.UsageError("--test-timeout must be finite and positive")
+
+
+_budget = pytest.StashKey[deadline.Budget]()
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_setup(item):
+    item.stash[_budget] = deadline.Budget(item.config.getoption("--test-timeout"))
+    with item.stash[_budget].phase("setup"):
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_call(item):
+    with item.stash[_budget].phase("call"):
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    with item.stash[_budget].phase("teardown"):
+        return (yield)
+
+
+class DeviceGroup(IntEnum):
+    NO_DEVICE = 0
+    REUSABLE = 1
+    FRESH = 2
+    PAIR = 3
+    TRIPLE = 4
+
+
+def device_group(item):
+    # fixturenames includes indirect dependencies. A peer fixture takes priority
+    # even if a helper also requests a single-device fixture.
+    fixtures = item.fixturenames
+    if "three_peer_apps" in fixtures:
+        return DeviceGroup.TRIPLE
+    if "peer_apps" in fixtures:
+        return DeviceGroup.PAIR
+    if "app" not in fixtures:
+        return DeviceGroup.NO_DEVICE
+    if "restart_app" in fixtures or "fresh_launch" in fixtures:
+        return DeviceGroup.FRESH
+    return DeviceGroup.REUSABLE
+
+
 def pytest_collection_modifyitems(config, items):
-    if not config.getoption("--interoperability"):
-        return
-    selected, deselected = [], []
+    modes = {
+        "--single-device": (DeviceGroup.REUSABLE, DeviceGroup.FRESH),
+        "--two-device": (DeviceGroup.PAIR,),
+        "--three-device": (DeviceGroup.TRIPLE,),
+    }
+    selected = [flag for flag in modes if config.getoption(flag)]
+    if len(selected) > 1:
+        raise pytest.UsageError(f"{selected[0]} conflicts with {selected[1]}")
+    mode = selected[0] if selected else None
+    if config.getoption("--interoperability"):
+        if mode and mode != "--two-device":
+            raise pytest.UsageError(f"{mode} conflicts with --interoperability")
+        mode = "--two-device"
+    if mode == "--three-device" and config.getoption("--skip-onward-propagation"):
+        raise pytest.UsageError("--three-device conflicts with --skip-onward-propagation")
+    groups = {group: [] for group in DeviceGroup}
+    deselected = []
     for item in items:
-        fixtures = item.fixturenames
-        target = selected if "peer_apps" in fixtures and "three_peer_apps" not in fixtures else deselected
-        target.append(item)
-    items[:] = selected
-    config.hook.pytest_deselected(items=deselected)
+        group = device_group(item)
+        if mode and group not in modes[mode]:
+            deselected.append(item)
+        else:
+            groups[group].append(item)
+    items[:] = [item for group in groups.values() for item in group]
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+
+
+_timings = pytest.StashKey[dict[str, float]]()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item):
+    result = yield
+    reporter = item.config.pluginmanager.getplugin("terminalreporter")
+    phases = item.stash.get(_timings, {})
+    if reporter and item.config.getoption("verbose") > 0 and phases:
+        if device_group(item) == DeviceGroup.NO_DEVICE:
+            platform = "infrastructure"
+        elif item.config.getoption("--interoperability"):
+            platform = "mixed"
+        else:
+            platform = item.config.getoption("--platform")
+        parts = ", ".join(f"{name} {duration:.2f}s" for name, duration in phases.items())
+        reporter.write_line(f"  [{platform}] {item.name}  {sum(phases.values()):.2f}s ({parts})")
+    return result
 
 
 @pytest.fixture(scope="session")
@@ -73,20 +174,27 @@ def log_tail(directory):
     return "\n".join(sections)
 
 
+def available_ports(count):
+    # Keep all reservations bound until every peer has a distinct host port.
+    with ExitStack() as stack:
+        ports = []
+        for _ in range(count):
+            reservation = stack.enter_context(socket.socket())
+            reservation.bind(("127.0.0.1", 0))
+            ports.append(reservation.getsockname()[1])
+        return ports
+
+
 @contextmanager
-def running_app(launcher, pytestconfig, tmp_path, seen_runs, transport_environment=None):
+def running_app(launcher, pytestconfig, tmp_path, seen_runs, transport_environment=None, *, port=None):
     timeout = pytestconfig.getoption("--startup-timeout")
     if timeout <= 0:
         raise pytest.UsageError("--startup-timeout must be positive")
     request_timeout = pytestconfig.getoption("--request-timeout")
     if not math.isfinite(request_timeout) or request_timeout <= 0:
         raise pytest.UsageError("--request-timeout must be finite and positive")
-    # OS chooses a free host port. Release immediately before launch. A conflicting
-    # listener is detected through readiness/contract checks; no fixed port shared
-    # between tests or developers is assumed.
-    with socket.socket() as reservation:
-        reservation.bind(("127.0.0.1", 0))
-        port = reservation.getsockname()[1]
+    if port is None:
+        port, = available_ports(1)
     client = AppClient(f"http://127.0.0.1:{port}", timeout=request_timeout)
     tmp_path.mkdir(parents=True, exist_ok=True)
     try:
@@ -95,17 +203,21 @@ def running_app(launcher, pytestconfig, tmp_path, seen_runs, transport_environme
                        transport="socket" if transport_environment else "disabled")
         yield client
     finally:
-        client.close()
-        launcher.stop()
+        try:
+            client.close()
+        finally:
+            launcher.stop()
+
+
+_seen_runs_lock = Lock()
 
 
 def wait_for_ready(client, timeout, tmp_path, seen_runs, *, transport="disabled", profile_state="needsProfile"):
-    deadline = time.monotonic() + timeout
+    end = deadline.end_after(timeout)
     last_status = "No response"
-    while time.monotonic() < deadline:
-        remaining = deadline - time.monotonic()
+    while (remaining := end - time.monotonic()) > 0:
         try:
-            response = client.request("GET", "/health", timeout=max(0.05, min(1, remaining)))
+            response = client.request("GET", "/health", timeout=min(1, remaining))
             last_status = f"HTTP {response.status_code}: {response.text[:1000]}"
             if response.status_code == 200:
                 health = client.expect(response, 200)
@@ -115,8 +227,10 @@ def wait_for_ready(client, timeout, tmp_path, seen_runs, *, transport="disabled"
                     assert health.get("profileState") == profile_state, health
                     run_id = health.get("runID")
                     assert isinstance(run_id, str) and run_id, health
-                    assert run_id not in seen_runs, "App reused a prior process run ID"
-                    seen_runs.add(run_id)
+                    with _seen_runs_lock:
+                        assert run_id not in seen_runs, "App reused a prior process run ID"
+                        seen_runs.add(run_id)
+                    client.run_id = run_id
                     return health
             elif response.status_code != 503:
                 pytest.fail(f"Unexpected readiness response: {last_status}")
@@ -124,15 +238,18 @@ def wait_for_ready(client, timeout, tmp_path, seen_runs, *, transport="disabled"
             last_status = str(error)
         except requests.Timeout as error:
             last_status = str(error)
-        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
-    else:
-        pytest.fail(f"App did not become ready in {timeout}s. {last_status}\n{log_tail(tmp_path)}")
+        time.sleep(min(0.1, max(0, end - time.monotonic())))
+    deadline.check()
+    pytest.fail(f"App did not become ready in {timeout}s. {last_status}\n{log_tail(tmp_path)}")
 
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
+    item.stash.setdefault(_timings, {})[report.when] = report.duration
+    if report.failed and hasattr(item, "reused_process"):
+        item.reused_process.failed = True
     directory = getattr(item, "peers_log_directory", None)
     if report.failed and directory is not None:
         report.sections.append(("App logs", f"Directory: {directory}\n{log_tail(directory)}"))
@@ -154,11 +271,71 @@ def gallery():
     return pictures
 
 
+class SingleProcess:
+    """Own the launcher and its logs until a scenario needs a new process."""
+
+    def __init__(self):
+        self.stack = ExitStack()
+        self.client = None
+        self.failed = False
+
+    def stop(self):
+        self.client = None
+        self.failed = False
+        self.stack.close()
+
+    def acquire(self, launcher, config, directory, seen_runs):
+        if self.failed:
+            self.stop()
+        if self.client is not None:
+            try:
+                health = self.client.reset()
+                assert health == {
+                    "apiVersion": 1, "ready": True, "peerTransport": "disabled",
+                    "profileState": "needsProfile", "runID": self.client.run_id,
+                }, health
+            except (requests.RequestException, AssertionError, ValueError) as error:
+                logging.warning("Reset failed in %s, launching a fresh app: %s", self.directory, error)
+                self.stop()
+                deadline.check()
+        if self.client is None:
+            self.directory = directory
+            self.client = self.stack.enter_context(running_app(launcher, config, directory, seen_runs))
+        return self.client
+
+
+@pytest.fixture(scope="session")
+def single_process():
+    process = SingleProcess()
+    try:
+        yield process
+    finally:
+        process.stop()
+
+
 @pytest.fixture
-def app(launcher, pytestconfig, tmp_path, request, seen_runs):
+def fresh_launch():
+    """Request an isolated process for a startup scenario."""
+
+
+@pytest.fixture
+def app(launcher, pytestconfig, tmp_path, request, seen_runs, single_process):
     request.node.peers_log_directory = tmp_path
-    with running_app(launcher, pytestconfig, tmp_path, seen_runs) as client:
+    if device_group(request.node) == DeviceGroup.FRESH:
+        single_process.stop()
+        with running_app(launcher, pytestconfig, tmp_path, seen_runs) as client:
+            yield client
+        return
+
+    control = single_process.acquire(launcher, pytestconfig, tmp_path, seen_runs)
+    request.node.reused_process = single_process
+    request.node.peers_log_directory = single_process.directory
+    # Keep cookies, headers and other per-test HTTP settings out of the control session.
+    client = AppClient(control.base_url, timeout=control.timeout)
+    try:
         yield client
+    finally:
+        client.close()
 
 
 @pytest.fixture
@@ -182,23 +359,47 @@ def peer_launchers(pytestconfig, count):
             for kind, device in zip(platforms, devices)]
 
 
+def run_peer_tasks(tasks):
+    # Join the entire phase before surfacing errors, including late successes
+    # that must be cleaned up after another peer failed to start.
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        futures = [pool.submit(copy_context().run, task) for task in tasks]
+        # If the phase alarm interrupts this wait, executor shutdown still joins
+        # the workers before callers can start unwinding their resource stacks.
+        wait(futures)
+    errors = [error for future in futures if (error := future.exception()) is not None]
+    if len(errors) > 1:
+        raise BaseExceptionGroup("Multiple peer operations failed", errors)
+    return [future.result() for future in futures]
+
+
 @contextmanager
 def running_peers(pytestconfig, tmp_path, request, seen_runs, sync_timing, count):
     launchers = peer_launchers(pytestconfig, count)
     request.node.peers_log_directory = tmp_path
-    with ExitStack() as stack:
-        relay = stack.enter_context(PeerRelay())
-        clients = [stack.enter_context(running_app(
-            launcher, pytestconfig, tmp_path / endpoint, seen_runs, {**relay.environment(endpoint), **{
-                "PEERS_TEST_SYNC_" + key.upper(): str(value) for key, value in sync_timing.items()
-            }}
-        )) for launcher, endpoint in zip(launchers, ("alice", "bob", "charlie"))]
-        request.node.peer_launchers = dict(zip(clients, launchers, strict=True))
-        yield (*clients, relay)
+    timing = {"PEERS_TEST_SYNC_" + key.upper(): str(value) for key, value in sync_timing.items()}
+    with PeerRelay() as relay:
+        ports = available_ports(count)
+        stacks = [ExitStack() for _ in launchers]
+
+        def start(index):
+            endpoint = ("alice", "bob", "charlie")[index]
+            return stacks[index].enter_context(running_app(
+                launchers[index], pytestconfig, tmp_path / endpoint, seen_runs,
+                {**relay.environment(endpoint), **timing}, port=ports[index],
+            ))
+
+        try:
+            clients = run_peer_tasks([partial(start, index) for index in range(count)])
+            request.node.peer_launchers = dict(zip(clients, launchers, strict=True))
+            yield (*clients, relay)
+        finally:
+            run_peer_tasks([stack.close for stack in stacks])
 
 
 @pytest.fixture
-def peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
+def peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing, single_process):
+    single_process.stop()
     with running_peers(pytestconfig, tmp_path, request, seen_runs, sync_timing, 2) as peers:
         yield peers
 
@@ -216,7 +417,8 @@ def restart_without_image(peer_apps, request, pytestconfig, tmp_path, seen_runs)
 
 
 @pytest.fixture
-def three_peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
+def three_peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing, single_process):
+    single_process.stop()
     if pytestconfig.getoption("--skip-onward-propagation"):
         pytest.skip("Onward-propagation scenarios explicitly disabled")
     with running_peers(pytestconfig, tmp_path, request, seen_runs, sync_timing, 3) as peers:
@@ -224,13 +426,11 @@ def three_peer_apps(pytestconfig, tmp_path, request, seen_runs, sync_timing):
 
 
 @pytest.fixture
-def restart_app(request, pytestconfig, tmp_path, seen_runs):
+def restart_app(app, launcher, pytestconfig, tmp_path, seen_runs):
     """Optional launcher capability; HTTP assertions remain platform-independent."""
-    launcher = request.getfixturevalue("launcher")
-    client = request.getfixturevalue("app")
 
     def restart():
         launcher.restart()
-        return wait_for_ready(client, pytestconfig.getoption("--startup-timeout"),
+        return wait_for_ready(app, pytestconfig.getoption("--startup-timeout"),
                               tmp_path, seen_runs, profile_state="ready")
     return restart

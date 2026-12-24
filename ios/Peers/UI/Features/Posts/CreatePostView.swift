@@ -31,7 +31,7 @@ struct CreatePostView: View {
                             .foregroundStyle(.secondary)
 
                         ForEach(images) { selected in
-                            if let image = UIImage(data: selected.data) {
+                            if let image = ImagePolicy.storedImage(selected.data) {
                                 Image(uiImage: image)
                                     .resizable()
                                     .scaledToFit()

@@ -35,7 +35,7 @@ enum ImagePolicy {
 
     private struct Source {
         let source: CGImageSource
-        let size: CGSize
+        let pixelSize: CGSize
         let orientation: Int
 
         init(_ data: Data) throws {
@@ -47,12 +47,21 @@ enum ImagePolicy {
             self.source = source
             let rawOrientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
             orientation = (1...8).contains(rawOrientation) ? rawOrientation : 1
-            size = (5...8).contains(orientation) ? CGSize(width: height, height: width)
-                                               : CGSize(width: width, height: height)
+            pixelSize = CGSize(width: width, height: height)
+        }
+
+        /// Dimensions after applying EXIF orientation, used for cropping and previews.
+        var size: CGSize {
+            (5...8).contains(orientation) ? CGSize(width: pixelSize.height, height: pixelSize.width) : pixelSize
         }
 
         func matches(_ frame: Frame) -> Bool {
-            size == frame.size && orientation == 1 && CGImageSourceGetType(source) as String? == UTType.jpeg.identifier
+            pixelSize == frame.size && CGImageSourceGetType(source) as String? == UTType.jpeg.identifier
+        }
+
+        func canDecodePixels() -> Bool {
+            let options: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
+            return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary) != nil
         }
 
         func decode(for frame: Frame, crop: Crop) throws -> CGImage {
@@ -186,6 +195,12 @@ enum ImagePolicy {
 
     static func accepts(_ data: Data, frame: Frame) -> Bool {
         guard data.count <= maximumBytes, let source = try? Source(data), source.matches(frame) else { return false }
-        return (try? source.decode(for: frame, crop: defaultCrop(sourceSize: source.size, frame: frame))) != nil
+        // Signed images use their stored pixel layout, regardless of EXIF.
+        return source.canDecodePixels()
+    }
+
+    static func storedImage(_ data: Data) -> UIImage? {
+        guard let pixels = UIImage(data: data)?.cgImage else { return nil }
+        return UIImage(cgImage: pixels)
     }
 }

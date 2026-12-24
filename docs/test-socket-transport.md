@@ -172,6 +172,6 @@ in order without disconnecting. Held buffers are bounded and discarded on discon
 returns their opaque payloads to the scenario. Responses remain queued, allowing
 a scenario to disconnect at a specific point in a gallery transfer.
 
-Relay protocol scenarios (`tests/test_relay.py`) require no simulator. They cover
+Relay protocol scenarios (`tests/infrastructure/test_relay.py`) require no simulator. They cover
 framing, proximity, bilateral verification, unchanged ordered payloads, stale
 approval, rejection, socket loss and registration credentials.

@@ -119,6 +119,11 @@ final class TestSyncEvents {
     private(set) var events: [Event] = []
     private var sequence = 0
 
+    func clear() {
+        events.removeAll()
+        sequence = 0
+    }
+
     func record(endpoint: PeerEndpointID, kind: String, reason: String? = nil, succeeded: Bool? = nil) {
         sequence += 1
         events.append(Event(sequence: sequence, endpointId: endpoint, kind: kind,

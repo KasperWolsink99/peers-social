@@ -5,11 +5,23 @@ import Foundation
 @MainActor
 final class AppState: ObservableObject {
     let objectWillChange = ObservableObjectPublisher()
-    private let application: PeersApplication
+    private(set) var application: PeersApplication
     private var observation: AnyCancellable?
 
     init(application: PeersApplication) {
         self.application = application
+        observeApplication()
+    }
+
+#if DEBUG
+    func replaceTestApplication(_ replacement: PeersApplication) {
+        objectWillChange.send()
+        application = replacement
+        observeApplication()
+    }
+#endif
+
+    private func observeApplication() {
         observation = application.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }

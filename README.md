@@ -119,11 +119,13 @@ to carry production sync packets. These scenarios cover application behavior
 and persistence. Native radio transport and UI parity require separate checks.
 
 See the [test guide](tests/README.md) for prerequisites, device setup and logs.
-The default command runs the Android and iOS suites concurrently, then runs
-two-device interoperability scenarios.
+The default command checks the Python test infrastructure once before starting
+any devices. It then runs Android and iOS concurrently, followed by two-device
+interoperability scenarios.
 
 ```sh
 ./scripts/test.sh
+./scripts/test.sh --infrastructure
 ./scripts/test.sh --android
 ./scripts/test.sh --ios
 ./scripts/test.sh --interoperability

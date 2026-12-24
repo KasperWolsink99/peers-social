@@ -33,23 +33,53 @@ def test_peer_launchers_reject_ambiguous_devices(first, second):
         conftest.peer_launchers(SimpleNamespace(getoption=options.get), 2)
 
 
-@pytest.mark.parametrize("enabled", [False, True], ids=["full-suite", "interoperability-only"])
-def test_interoperability_selection_keeps_only_two_device_scenarios(enabled):
-    local = SimpleNamespace(fixturenames=["app"])
-    pair = SimpleNamespace(fixturenames=["peer_apps"])
-    indirect_pair = SimpleNamespace(fixturenames=["connected", "peer_apps"])
-    triple = SimpleNamespace(fixturenames=["three_peer_apps"])
-    combined = SimpleNamespace(fixturenames=["peer_apps", "three_peer_apps"])
-    unit = SimpleNamespace(fixturenames=["monkeypatch"])
-    original = [local, pair, indirect_pair, triple, combined, unit]
-    items = original.copy()
-    deselections = []
+@pytest.mark.parametrize("mode", [
+    "full", "single-device", "two-device", "three-device", "interoperability", "mixed-pair",
+])
+def test_device_selection_and_stable_order(mode):
+    fixtures = {
+        "triple": ["three_peer_apps"],
+        "restart": ["restart_app", "app"],
+        "indirect_pair": ["connected", "peer_apps"],
+        "first": ["app"],
+        "unit": ["monkeypatch"],
+        "startup": ["fresh_launch", "app"],
+        "combined": ["peer_apps", "three_peer_apps"],
+        "second": ["profile", "app"],
+        "pair": ["peer_apps"],
+    }
+    items = [SimpleNamespace(name=name, fixturenames=deps) for name, deps in fixtures.items()]
+    deselected = []
     config = SimpleNamespace(
-        getoption=lambda option: enabled,
-        hook=SimpleNamespace(pytest_deselected=lambda items: deselections.extend(items)),
+        getoption=lambda option: option == f"--{mode}" or (
+            mode == "mixed-pair" and option in ("--two-device", "--interoperability")
+        ),
+        hook=SimpleNamespace(pytest_deselected=lambda items: deselected.extend(items)),
     )
-
     conftest.pytest_collection_modifyitems(config, items)
+    single = ["first", "second", "restart", "startup"]
+    pairs = ["indirect_pair", "pair"]
+    expected = {
+        "full": ["unit", *single, *pairs, "triple", "combined"],
+        "single-device": single,
+        "two-device": pairs,
+        "three-device": ["triple", "combined"],
+        "interoperability": pairs,
+        "mixed-pair": pairs,
+    }[mode]
+    assert [item.name for item in items] == expected
+    assert [item.name for item in deselected] == [name for name in fixtures if name not in expected]
 
-    assert items == ([pair, indirect_pair] if enabled else original)
-    assert deselections == ([local, triple, combined, unit] if enabled else [])
+
+@pytest.mark.parametrize("first,second", [
+    ("--single-device", "--two-device"),
+    ("--single-device", "--three-device"),
+    ("--two-device", "--three-device"),
+    ("--single-device", "--interoperability"),
+    ("--three-device", "--interoperability"),
+    ("--three-device", "--skip-onward-propagation"),
+])
+def test_conflicting_device_selections(first, second):
+    config = SimpleNamespace(getoption=lambda option: option in (first, second))
+    with pytest.raises(pytest.UsageError, match="conflicts"):
+        conftest.pytest_collection_modifyitems(config, [])

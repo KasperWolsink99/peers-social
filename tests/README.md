@@ -31,17 +31,63 @@ scenario also checks delivery to a peer when the sender's feed refresh fails.
 The Debug adapter exercises the application window. Native scroll anchoring,
 image eviction and gesture behavior still need device inspection.
 
-## Run both platforms
+## Run the suites
 
 ```sh
-./scripts/test.sh           # Android and iOS suites, then interoperability
+./scripts/test.sh           # Infrastructure, then Android and iOS, then interoperability
+./scripts/test.sh --infrastructure # Python checks only, no mobile SDKs or devices
+./scripts/test.sh --infrastructure -- -k relay # Filter infrastructure checks
 ./scripts/test.sh --android # Full Android suite only
 ./scripts/test.sh --ios     # Full iOS suite only
+./scripts/test.sh --single-device # One Android emulator and one iOS simulator
+./scripts/test.sh --android --single-device # One Android device only
+./scripts/test.sh --two-device # Android pairs and iOS pairs
+./scripts/test.sh --android --two-device # Two Android devices only
+./scripts/test.sh --three-device # Android triples and iOS triples
+./scripts/test.sh --ios --three-device # Three iOS simulators only
+./scripts/test.sh --ios --single-device -- -k profiles # One simulator, filtered
 ./scripts/test.sh --interoperability # Two-device iOS–Android communication only
 ./scripts/test.sh -- -k profiles # Filter both suites
 ```
 
-With no options, all tests run on each platform, including two- and three-device
+The default run checks `tests/infrastructure/` once before starting either
+platform. These Python tests cover the relay, launcher selection, process reuse,
+peer startup and teardown, deadlines and cleanup. A failure stops the run before
+device setup. The infrastructure phase needs Python 3.11+ and installs the
+shared dependencies in `tests/.venv`. Its logs are under
+`build/test-logs/infrastructure.*`.
+
+Explicit suite flags select only those suites. For example,
+`./scripts/test.sh --infrastructure --ios` runs the checks before iOS.
+The platform and interoperability scripts exclude the infrastructure directory.
+
+Choose one of `--single-device`, `--two-device` or `--three-device` before
+`--` to run only scenarios requiring exactly that many devices. The runner
+prepares that number per selected platform. Single-device runs include startup
+and restart cases. Two-device runs exclude three-device propagation scenarios.
+The same flags work with the individual platform scripts and direct pytest.
+When supplying existing devices, use `--device` for the first, `--peer-device`
+for the second and `--third-device` for the third.
+
+Device-count flags skip infrastructure and default to both same-platform suites.
+Use `--interoperability` explicitly to run a mixed iOS–Android pair. It can be
+combined with `--two-device` and an explicit platform flag to run both that
+platform's pair scenarios and the mixed pair. The iOS option
+`--skip-onward-propagation` still includes local cases and conflicts with
+`--three-device`.
+
+Pytest groups cases by fixture dependencies, preserving collection order
+within each group. Each platform starts with single-device cases that reuse
+the app, followed by fresh launches and restarts, two-device cases,
+then three-device cases. This keeps local cases together so switching to
+peers does not repeatedly discard the reusable app.
+
+Verbose runs print a timing line after each case with the platform, case name,
+total seconds and separate setup, call and teardown times. These durations
+exclude device boot, building and installation. Add `-- --durations=15` for
+a summary of the slowest phases at the end of the run.
+
+With no options, all app tests run on each platform, including two- and three-device
 scenarios. Tests within each platform run serially on that platform's devices.
 After both platform suites finish and clean up, the master runs the two-device
 iOS–Android communication scenarios. It exits unsuccessfully if any suite fails.
@@ -170,7 +216,7 @@ Requires macOS, full Xcode with an installed iOS simulator runtime, and Python
 3. Selects three distinct simulators, creating and booting them as needed.
 4. Builds the current Debug app, reusing previous build results when possible.
 5. Installs the app on all three selected simulators.
-6. Runs the whole pytest suite, including peer synchronization, with live per-test results.
+6. Runs the app suite, including peer synchronization, with live per-test results.
 7. Shuts down the automatic slots.
 
 Each stage is announced. Long setup/build commands print a heartbeat every
@@ -204,9 +250,14 @@ The first run needs network access for Python dependencies and Xcode packages.
 
 For running pytest directly, you need a booted iOS simulator with an already-built
 Debug Peers app installed. The pytest launcher does not build/install the app or
-boot simulators; the shell script above performs those steps. Each test restarts
-the app with a fresh UUID data namespace, which the launcher deletes after the test.
-Explicit persistence tests reuse that namespace across process restarts within the test.
+boot simulators; the shell script above performs those steps. Ordinary single-device
+cases reuse the running app with a new HTTP client after `POST /test/reset`
+clears its UUID namespace. A failed case, failed reset or unexpected health
+response forces a fresh launch. Request `fresh_launch` alongside `app` for
+startup assertions. Tests using `restart_app` automatically get a dedicated
+launch and preserve their namespace across restarts. Peer fixtures stop any
+cached single app before starting their own isolated processes. The launcher
+deletes its namespace when it stops the process.
 
 ## Manual install and run
 
@@ -217,10 +268,10 @@ python3 -m venv tests/.venv
 tests/.venv/bin/python -m pip install -r tests/requirements.txt
 
 # With exactly one booted simulator:
-tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests
+tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests --single-device
 
 # Or select a particular already-booted simulator:
-tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests \
+tests/.venv/bin/python -m pytest -c tests/pyproject.toml tests --single-device \
   --ios-device YOUR-SIMULATOR-UDID
 
 # Run only the profile scenarios:
@@ -238,7 +289,18 @@ would invalidate another test's state. Concurrent suites must use different
 simulators. The OS allocates an available localhost port before launch; there is
 a short bind handoff window, so a competing process can still cause a startup
 failure. Readiness checks verify API version, disabled transport, unconfigured
-profile state, and a run ID not seen by earlier tests in the session.
+profile state, and a unique run ID for each process launch. Reset must retain that ID.
+
+Each pytest item has a 90-second wall-clock budget. Override it with a positive
+number of seconds, for example `./scripts/test.sh --ios -- --test-timeout 120`.
+Setup and the test body share one deadline, leaving 20% of the budget (up to
+15 seconds) for teardown. Teardown can also use unused setup and test time.
+Readiness polling, state polling and HTTP requests respect the remaining budget.
+A timeout identifies the blocked pytest phase (`setup`, `call` or `teardown`).
+On the main thread of POSIX runners the suite uses SIGALRM to interrupt blocking
+calls. With an existing real-time timer or without SIGALRM, enforcement relies
+on operation timeouts and phase exit checks. Worker threads and native calls
+that defer Python signal handling can delay cleanup beyond the budget.
 
 HTTP calls default to a 30-second timeout, configurable with `--request-timeout`
 for slower devices or emulators. Mutations are not retried. Android debug logs
@@ -247,7 +309,12 @@ diagnose timeouts. Readiness is
 polled against a deadline. The app must remain in the foreground while requests
 run. Startup failures report the latest response and application log tails.
 Failed scenarios attach the simulator app's stdout/stderr logs to pytest output;
-full files live in pytest's per-test temporary directories.
+full files live in the temporary directory of the case that launched the process.
+
+Each app and the relay get up to five seconds each for teardown, capped by
+the remaining test time with a one-second minimum for emergency cleanup.
+Commands share that budget. If an operation fails, teardown still attempts
+independent steps and reports failures together with the device or relay name.
 
 ## Layout and coverage
 
@@ -284,11 +351,13 @@ simulators. To select specific devices and run only peer scenarios:
 ./scripts/test-ios.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
 ```
 
-The script requires at least two devices. It boots and installs on both
+Peer scenarios require at least two devices. The runner boots and installs on both
 and shuts down the automatic slots. When invoking pytest directly without a
-second device, `test_peer_sync.py` scenarios skip; local tests use disabled transport. `test_relay.py` exercises the relay protocol
-without any simulator. Each multi-app scenario owns a fresh relay, two application
-namespaces, separate HTTP ports and per-app logs. Run serially.
+second device, `test_peer_sync.py` scenarios skip; local tests use disabled transport. `infrastructure/test_relay.py` exercises the relay protocol
+without any simulator. Each multi-app scenario owns a fresh relay
+and separate application namespaces, HTTP ports and logs. Peer apps start
+concurrently on distinct devices and shut down concurrently before the relay
+closes. Scenarios still run serially on each set of devices.
 
 See [the socket transport contract](../docs/test-socket-transport.md) for manual
 invocation, framing, lifecycle semantics and Android integration requirements, and

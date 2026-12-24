@@ -37,7 +37,7 @@ struct LazyPostPicture: View {
         .id(picture.hash)
         .task(id: appState.mediaRevision) {
             guard decoded == nil, let data = await appState.image(picture), !Task.isCancelled else { return }
-            decoded = UIImage(data: data)
+            decoded = ImagePolicy.storedImage(data)
         }
         .onDisappear { decoded = nil }
     }

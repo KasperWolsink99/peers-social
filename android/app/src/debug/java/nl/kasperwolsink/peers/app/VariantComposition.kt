@@ -55,7 +55,9 @@ internal object VariantComposition {
         }
         try {
             val router = TestHTTPRouter(application, UUID.randomUUID().toString(), failure,
-                if (transport is SocketTestTransport) "socket" else "disabled")
+                if (transport is SocketTestTransport) "socket" else "disabled") {
+                check(directory.deleteRecursively()) { "Could not clear test storage." }
+            }
             val server = TestHTTPServer(port, router)
             server.start()
             return AppRuntime(application, server)

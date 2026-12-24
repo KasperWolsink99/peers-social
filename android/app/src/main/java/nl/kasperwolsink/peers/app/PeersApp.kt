@@ -9,7 +9,7 @@ class PeersApp : Application() {
 
     @Synchronized
     fun start(intent: Intent): PeersApplication {
-        // Retain composition across activity recreation; each test force-stops the process.
+        // Retain composition across activity recreation; test launches can serve multiple scenarios.
         val active = runtime ?: VariantComposition.create(this, intent).also { runtime = it }
         return active.application
     }

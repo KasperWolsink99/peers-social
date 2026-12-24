@@ -4,11 +4,11 @@ set -Eeuo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: ./scripts/test-ios.sh [--device SIMULATOR_UDID] [--peer-device SIMULATOR_UDID] [--third-device SIMULATOR_UDID]
+Usage: ./scripts/test-ios.sh [--single-device | --two-device | --three-device] [--device SIMULATOR_UDID] [--peer-device SIMULATOR_UDID] [--third-device SIMULATOR_UDID]
                          [--skip-onward-propagation] [pytest options]
 
-Sets up Python, builds the Debug app, starts three dedicated iOS simulators,
-installs Peers on all three, and runs the whole test suite. Stops the dedicated slots afterward.
+Sets up Python, builds the Debug app, starts up to three dedicated iOS simulators,
+installs Peers on all selected simulators, and runs the whole test suite. Stops the dedicated slots afterward.
 Use --device, --peer-device, and --third-device to specify already-booted simulators.
 Use --skip-onward-propagation to explicitly skip three-device scenarios and use two simulators.
 
@@ -18,6 +18,7 @@ Examples:
   ./scripts/test-ios.sh --device YOUR_SIMULATOR_UDID -x
   ./scripts/test-ios.sh --device FIRST_UDID --peer-device SECOND_UDID -k peer
 
+Select exactly one, two or three devices with --single-device, --two-device or --three-device.
 Requires macOS, full Xcode with an installed iOS simulator runtime, and Python 3.11+.
 Uses the selected simulator's Peers installation; do not interact with it during tests.
 HELP
@@ -58,6 +59,9 @@ step="checking prerequisites"
 logs=""
 test_platform=ios
 source scripts/lib/test-slots.sh
+source scripts/lib/test-selection.sh
+read_device_selection ${pytest_args[@]+"${pytest_args[@]}"}
+platform_device_count
 active_pid=""
 started_at=$SECONDS
 
@@ -138,7 +142,7 @@ run_logged 'Debug build' "$logs/build.log" ios_simulator_build "$derived_data" '
 
 step="simulator setup"
 # The interoperability runner keeps setup/cleanup here and supplies a callback.
-simulator_count="${PEERS_TEST_DEVICE_COUNT:-3}"
+simulator_count="$device_count"
 if [[ "$skip_onward_propagation" == 1 && "$simulator_count" == 3 ]]; then simulator_count=2; fi
 progress "[4/6] Selecting and booting $simulator_count simulators..."
 requested=("$requested_device" "$requested_peer_device" "$requested_third_device")
@@ -173,6 +177,6 @@ if [[ -n "${PEERS_TEST_AFTER_SETUP:-}" ]]; then
 fi
 
 step="HTTP tests"
-progress '[6/6] Running HTTP tests. Each test launches a fresh app instance...'
-"$python" -u -m pytest -c tests/pyproject.toml tests -v --tb=short \
+progress '[6/6] Running shared HTTP tests...'
+"$python" -u -m pytest -c tests/pyproject.toml tests --ignore=tests/infrastructure -v --tb=short \
     ${pytest_args[@]+"${pytest_args[@]}"} --ios-device "$device" 2>&1 | tee "$logs/pytest.log"
