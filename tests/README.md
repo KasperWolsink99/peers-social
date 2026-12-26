@@ -233,6 +233,11 @@ Additional options are `--bundle-id` (default `nl.kasperwolsink.peers`) and
 in your Xcode scheme: the launcher sets `SIMCTL_CHILD_PEERS_TEST_MODE=1` and a
 fresh `SIMCTL_CHILD_PEERS_TEST_HTTP_PORT` for every launch.
 
+The iOS launcher allows 90 seconds per `simctl launch` or `simctl terminate`
+and 30 seconds for other simulator commands. The HTTP readiness deadline starts
+after launch returns. Pytest prints failures as they occur so interrupted runs
+retain tracebacks in the log.
+
 Run serially. Parallel pytest workers are rejected because relaunching one app
 would invalidate another test's state. Concurrent suites must use different
 simulators. The OS allocates an available localhost port before launch; there is

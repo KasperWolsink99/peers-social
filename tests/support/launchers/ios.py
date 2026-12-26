@@ -27,8 +27,10 @@ class IOSLauncher:
 
     @staticmethod
     def _simctl(*arguments: str, env: dict | None = None, check: bool = True):
+        # Simulator process transitions can stall while other devices are booting.
+        timeout = 90 if arguments[0] in {"launch", "terminate"} else 30
         result = subprocess.run(["xcrun", "simctl", *arguments], env=env, capture_output=True,
-                                text=True, timeout=30)
+                                text=True, timeout=timeout)
         if check and result.returncode:
             raise RuntimeError(f"simctl {' '.join(arguments)} failed:\n{result.stderr}\n{result.stdout}")
         return result

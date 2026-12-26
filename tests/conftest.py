@@ -89,14 +89,23 @@ def running_app(launcher, pytestconfig, tmp_path, seen_runs, transport_environme
         port = reservation.getsockname()[1]
     client = AppClient(f"http://127.0.0.1:{port}", timeout=request_timeout)
     tmp_path.mkdir(parents=True, exist_ok=True)
+    primary_error = None
     try:
         launcher.start(port, tmp_path, transport_environment=transport_environment)
         wait_for_ready(client, timeout, tmp_path, seen_runs,
                        transport="socket" if transport_environment else "disabled")
         yield client
+    except BaseException as error:
+        primary_error = error
+        raise
     finally:
         client.close()
-        launcher.stop()
+        try:
+            launcher.stop()
+        except Exception as cleanup_error:
+            if primary_error is None:
+                raise
+            primary_error.add_note(f"Launcher cleanup also failed: {cleanup_error!r}")
 
 
 def wait_for_ready(client, timeout, tmp_path, seen_runs, *, transport="disabled", profile_state="needsProfile"):
@@ -133,9 +142,16 @@ def wait_for_ready(client, timeout, tmp_path, seen_runs, *, transport="disabled"
 def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
+    if not report.failed:
+        return
     directory = getattr(item, "peers_log_directory", None)
-    if report.failed and directory is not None:
+    if directory is not None:
         report.sections.append(("App logs", f"Directory: {directory}\n{log_tail(directory)}"))
+    # Keep tracebacks in the live log even if the suite is interrupted before its summary.
+    terminal = item.config.pluginmanager.getplugin("terminalreporter")
+    if terminal is not None:
+        terminal.write_line(f"\n{report.nodeid} ({report.when})")
+        terminal.write_line(report.longreprtext)
 
 
 @pytest.fixture
