@@ -13,6 +13,39 @@ final class PostRepository: PostRepositoryProtocol {
     private(set) var mediaRevision = 0
     var inserted = Set<UUID>()
 
+    func markActivitySeen(_ id: Int64) throws {
+        try database.run("UPDATE activity_state SET seen = max(seen, ?)", id)
+    }
+
+    func closePostBatch(_ id: Int64) throws {
+        try database.run("UPDATE activity_state SET feed_boundary = max(feed_boundary, ?)", id)
+    }
+
+    func activity(distances: [ProfileID: Int]) throws -> ActivitySnapshot {
+        var seen: Int64 = 0
+        var events: [ActivityEvent] = []
+        let statement = try database.prepare("""
+            SELECT a.id, a.kind, a.actor, a.post_id, a.batch, a.received_ms, c.body,
+                   p.posterId, p.postVisibility, s.seen
+            FROM activities a JOIN posts p ON p.id = a.post_id
+            LEFT JOIN comments c ON c.id = a.comment_id
+            CROSS JOIN activity_state s ORDER BY a.id DESC
+            """)
+        for row in statement {
+            guard let id = row[0] as? Int64, let kind = row[1] as? String,
+                  let actor = row[2] as? String, let rawID = row[3] as? String,
+                  let postID = UUID(uuidString: rawID), let batch = row[4] as? Int64,
+                  let received = row[5] as? Int64, let poster = row[7] as? String,
+                  let visibility = row[8] as? Int64, let lastSeen = row[9] as? Int64,
+                  let distance = distances[poster], distance <= Int(visibility) else { continue }
+            seen = lastSeen
+            events.append(ActivityEvent(id: id, kind: kind, actor: actor, postID: postID,
+                batch: batch, receivedAt: Date(timeIntervalSince1970: Double(received) / 1000),
+                comment: row[6] as? String))
+        }
+        return ActivitySnapshot(events: events, seen: seen)
+    }
+
     func loadSort() throws -> FeedSort {
         let state = DatabaseSchema.AppState.self
         guard let row = try database.pluck(state.table.filter(state.key == "feedSort")) else { return .received }

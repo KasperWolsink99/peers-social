@@ -4,7 +4,7 @@ import android.database.sqlite.SQLiteDatabase
 
 internal object DatabaseMigrations {
     // Position is the version, starting at 1. Append only.
-    private val migrations = listOf(::baseline, ::feedIndexes, ::authorIndexes)
+    private val migrations = listOf(::baseline, ::feedIndexes, ::authorIndexes, ::activity)
 
     fun apply(database: SQLiteDatabase) {
         database.beginTransaction()
@@ -19,6 +19,59 @@ internal object DatabaseMigrations {
         } finally {
             database.endTransaction()
         }
+    }
+
+    // V4. Record receipts atomically with content. Existing rows intentionally stay quiet.
+    private fun activity(database: SQLiteDatabase) {
+        database.execSQL("""
+            CREATE TABLE activity_state (
+                id INTEGER PRIMARY KEY CHECK(id = 1), seen INTEGER NOT NULL, feed_boundary INTEGER NOT NULL)
+            """)
+        database.execSQL("""
+            INSERT INTO activity_state VALUES (1, 0, 0)
+            """)
+        database.execSQL("""
+            CREATE TABLE activities (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL, actor TEXT NOT NULL,
+                post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+                comment_id TEXT REFERENCES comments(id) ON DELETE CASCADE,
+                batch INTEGER NOT NULL DEFAULT 0,
+                received_ms INTEGER NOT NULL DEFAULT (CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)))
+            """)
+        database.execSQL("""
+            CREATE INDEX activity_post ON activities(post_id, actor, kind)
+            """)
+        database.execSQL("""
+            CREATE INDEX activity_comment ON activities(comment_id)
+            """)
+        database.execSQL("""
+            CREATE TRIGGER activity_posts AFTER INSERT ON posts
+            WHEN NEW.poster_id != (SELECT value FROM app_state WHERE key = 'current_profile_id')
+            BEGIN
+                INSERT INTO activities(kind, actor, post_id, batch)
+                SELECT 'post', NEW.poster_id, NEW.id, feed_boundary FROM activity_state;
+            END
+            """)
+        database.execSQL("""
+            CREATE TRIGGER activity_comments AFTER INSERT ON comments
+            WHEN NEW.author_id != (SELECT value FROM app_state WHERE key = 'current_profile_id')
+                AND (SELECT poster_id FROM posts WHERE id = NEW.post_id) = (SELECT value FROM app_state WHERE key = 'current_profile_id')
+            BEGIN
+                INSERT INTO activities(kind, actor, post_id, comment_id)
+                VALUES ('comment', NEW.author_id, NEW.post_id, NEW.id);
+            END
+            """)
+        database.execSQL("""
+            CREATE TRIGGER activity_like_insert AFTER INSERT ON likes
+            WHEN NEW.profile_id != (SELECT value FROM app_state WHERE key = 'current_profile_id')
+                AND (SELECT poster_id FROM posts WHERE id = NEW.post_id) = (SELECT value FROM app_state WHERE key = 'current_profile_id')
+            BEGIN
+                DELETE FROM activities WHERE kind = 'like' AND post_id = NEW.post_id AND actor = NEW.profile_id;
+                INSERT INTO activities(kind, actor, post_id)
+                SELECT 'like', NEW.profile_id, NEW.post_id WHERE NEW.is_liked = 1;
+            END
+            """)
     }
 
     private fun baseline(database: SQLiteDatabase) {

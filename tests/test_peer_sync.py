@@ -347,3 +347,52 @@ def test_oversized_signed_fields_are_not_trimmed_or_allowed_to_block_other_recor
     bob.import_bundle(alice.export_bundle(bob.get_profile()["id"]))
     wait_post(bob, first)
     assert comment in bob.storage()["comments"]
+
+
+def test_activity_groups_receipts_across_syncs_and_removes_retracted_interactions(peer_apps, photo_bytes):
+    alice, bob, relay = prepare(peer_apps)
+    original = alice.create_post("My post", photo_bytes)
+    discover(alice, bob, relay)
+    connect(alice, bob)
+    wait_post(bob, original)
+    assert alice.activity() == {"items": [], "unseen": False}
+
+    def post_group(count):
+        return {"kind": "post", "count": count}
+
+    def expect_items(items, unseen=True):
+        wait_until(alice.activity, lambda state: state == {"items": items, "unseen": unseen})
+
+    first = bob.create_post("First", photo_bytes)
+    bob.sync()
+    wait_post(alice, first)
+    expect_items([post_group(1)])
+    bob.add_comment(first["id"], "On my own post")
+    second = bob.create_post("Second", photo_bytes)
+    bob.sync()
+    wait_post(alice, second)
+    expect_items([post_group(2)])
+    assert not alice.activity("visit")["unseen"]
+    assert not alice.activity("feed")["unseen"]
+
+    third = bob.create_post("Third", photo_bytes)
+    bob.sync()
+    wait_post(alice, third)
+    posts = [post_group(1), post_group(2)]
+    expect_items(posts)
+    alice.activity("visit")
+    bob.toggle_like(original["id"])
+    like = {"kind": "like", "count": 1}
+    bob.sync()
+    expect_items([like, *posts])
+    reply = bob.add_comment(original["id"], "A reply")
+    bob.sync()
+    expect_items([{"kind": "comment", "count": 1}, like, *posts])
+    assert not alice.activity("visit")["unseen"]
+    bob.toggle_like(original["id"])
+    bob.delete_comment(reply["id"])
+    bob.sync()
+    expect_items(posts, unseen=False)
+    bob.delete_post(first["id"])
+    bob.sync()
+    expect_items([post_group(1), post_group(1)], unseen=False)

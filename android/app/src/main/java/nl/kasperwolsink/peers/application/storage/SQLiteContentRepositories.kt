@@ -1,6 +1,8 @@
 package nl.kasperwolsink.peers.application.storage
 
 import com.google.gson.Gson
+import nl.kasperwolsink.peers.application.api.ActivityEvent
+import nl.kasperwolsink.peers.application.api.ActivitySnapshot
 import nl.kasperwolsink.peers.application.api.FeedRow
 import nl.kasperwolsink.peers.application.api.FeedSort
 import nl.kasperwolsink.peers.application.domain.PostImage
@@ -44,6 +46,33 @@ internal class SQLitePostRepository(
     override var mediaRevision = 0L
         private set
     override val inserted = mutableSetOf<UUID>()
+    override fun markActivitySeen(id: Long) =
+        database.execSQL("UPDATE activity_state SET seen = max(seen, ?)", arrayOf(id))
+
+    override fun closePostBatch(id: Long) =
+        database.execSQL("UPDATE activity_state SET feed_boundary = max(feed_boundary, ?)", arrayOf(id))
+
+    override fun activity(distances: Map<String, Int>): ActivitySnapshot {
+        var seen = 0L
+        val events = mutableListOf<ActivityEvent>()
+        database.rawQuery("""
+            SELECT a.id, a.kind, a.actor, a.post_id, a.batch, a.received_ms, c.body,
+                   p.poster_id, p.post_visibility, s.seen
+            FROM activities a JOIN posts p ON p.id = a.post_id
+            LEFT JOIN comments c ON c.id = a.comment_id
+            CROSS JOIN activity_state s ORDER BY a.id DESC
+        """, null).use { row ->
+            while (row.moveToNext()) {
+                seen = row.getLong(9)
+                val distance = distances[row.getString(7)] ?: continue
+                if (distance > row.getInt(8)) continue
+                events.add(ActivityEvent(row.getLong(0), row.getString(1), row.getString(2),
+                    UUID.fromString(row.getString(3)), row.getLong(4), row.getLong(5), row.getString(6)))
+            }
+        }
+        return ActivitySnapshot.group(events, seen)
+    }
+
     override var sort: FeedSort
         get() = database.rawQuery("SELECT sort FROM feed_settings WHERE id=1", null).use {
             if (it.moveToFirst()) FeedSort.valueOf(it.getString(0)) else FeedSort.RECEIVED

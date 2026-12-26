@@ -46,6 +46,18 @@ final class PeersApplication: ObservableObject {
     var feedFailureID: UUID? { feedFailure?.id }
     var feedFailureMessage: String? { feedFailure?.message }
     var paginationFailed: Bool { feedFailure?.request == .more }
+    @Published private(set) var activity = ActivitySnapshot()
+
+    func markActivitySeen(_ id: Int64) throws {
+        guard id > activity.seen, let postRepository else { return }
+        try postRepository.markActivitySeen(id)
+        activity.seen = id
+    }
+
+    func closePostBatch() throws {
+        if activity.latest > 0 { try postRepository?.closePostBatch(activity.latest) }
+    }
+
     @Published private var window = FeedWindow()
     var feed: [FeedRow] { window.rows }
     var posts: [Post] { window.posts }
@@ -770,6 +782,7 @@ final class PeersApplication: ObservableObject {
         let structural = window.distances == nil || !deleted.isEmpty || !changed.isEmpty || !postRepository.inserted.isEmpty
         guard structural || !interactionRepository.changedInteractions.isEmpty ||
                 mediaRevision != postRepository.mediaRevision else { return }
+        activity = try postRepository.activity(distances: profileDistances)
         var next = window
         next.distances = profileDistances
         next.mediaRevision = postRepository.mediaRevision

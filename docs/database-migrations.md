@@ -20,6 +20,11 @@ The tags do not establish which binaries ran on individual phones.
   Even equivalent SQL from another generator may require explicit support.
 * V2 ensures the two chronological feed indexes exist.
 * V3 ensures the two per-author indexes exist.
+* V4 adds device-local activity receipts and viewing state. SQLite triggers capture
+  new remote posts and other users’ comments and likes on local posts atomically.
+  Android replaces like rows and iOS also updates them in place. Unlike removes
+  the receipt. Post and comment deletions cascade. Existing content is not backfilled.
+  Receipt IDs order the timeline and separate post groups across feed visits.
 
 The tagged layout already includes both sets of indexes. These steps use
 `IF NOT EXISTS` so adopting that layout leaves rows and existing indexes in place.

@@ -5,7 +5,7 @@ import XCTest
 final class DatabaseMigrationsTests: XCTestCase {
     private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private var db: OpaquePointer?
-    private let latest = 3
+    private let latest = 4
     private let indexes = ["author_createdAt", "author_receivedAt", "feed_createdAt", "feed_receivedAt"]
 
     override func setUpWithError() throws {
@@ -89,7 +89,9 @@ final class DatabaseMigrationsTests: XCTestCase {
     func testFreshInstallCreatesCurrentSchema() throws {
         try open()
         try assertCurrent()
-        XCTAssertEqual(try snapshot().count, 9)
+        XCTAssertEqual(try snapshot().count, 11)
+        XCTAssertTrue(try rows("SELECT * FROM activities").isEmpty)
+        XCTAssertEqual(try rows("SELECT seen, feed_boundary FROM activity_state"), [["0", "0"]])
     }
 
     func testAdoptsUnversionedReleaseWithoutChangingIdentityOrContent() throws {
@@ -97,7 +99,7 @@ final class DatabaseMigrationsTests: XCTestCase {
         let before = try snapshot()
         try open()
         try assertCurrent()
-        XCTAssertEqual(try snapshot(), before)
+        XCTAssertEqual(try snapshot().filter { !["activity_state", "activities"].contains($0.key) }, before)
     }
 
     func testUpgradesFromV1ThroughBothIndexMigrations() throws {
@@ -105,16 +107,39 @@ final class DatabaseMigrationsTests: XCTestCase {
         let before = try snapshot()
         try open()
         try assertCurrent()
-        XCTAssertEqual(try snapshot(), before)
+        XCTAssertEqual(try snapshot().filter { !["activity_state", "activities"].contains($0.key) }, before)
     }
 
-    func testUpgradeFromV2RunsOnlyV3() throws {
+    func testUpgradeFromV2SkipsFeedIndexes() throws {
         try seed(version: 2)
         // Leave one V2 index missing to detect an unexpected replay.
         for name in indexes where name != "feed_receivedAt" { try execute("DROP INDEX \(name)") }
         try open()
         XCTAssertEqual(try rows("PRAGMA user_version"), [[String(latest)]])
         XCTAssertEqual(try postIndexes(), indexes.filter { $0 != "feed_createdAt" })
+    }
+
+    func testUpgradeFromV3RecordsOnlyFutureActivityAndCascadesDeletes() throws {
+        try seed(version: 3)
+        let before = try snapshot()
+        try open()
+        try assertCurrent()
+        XCTAssertEqual(try snapshot().filter { !["activity_state", "activities"].contains($0.key) }, before)
+        XCTAssertTrue(try rows("SELECT * FROM activities").isEmpty)
+        try execute("INSERT INTO comments VALUES ('new','post','peer','Hello',100,1,X'03')")
+        try execute("INSERT INTO comments VALUES ('own','post','me','Reply',101,1,X'04')")
+        try execute("UPDATE likes SET isLiked=1, sequence=3")
+        try execute("UPDATE activity_state SET seen=2, feed_boundary=2")
+        try open()
+        XCTAssertEqual(try rows("SELECT seen, feed_boundary FROM activity_state"), [["2", "2"]])
+        XCTAssertEqual(try rows("SELECT kind FROM activities ORDER BY id"), [["comment"], ["like"]])
+        try execute("UPDATE likes SET isLiked=0, sequence=4")
+        try execute("DELETE FROM comments WHERE id='new'")
+        XCTAssertTrue(try rows("SELECT * FROM activities").isEmpty)
+        try execute("INSERT INTO posts VALUES ('other','peer','Hi',2,X'5B5D',100,90,1,X'07')")
+        XCTAssertEqual(try rows("SELECT kind, batch FROM activities"), [["post", "2"]])
+        try execute("DELETE FROM posts WHERE id='other'")
+        XCTAssertTrue(try rows("SELECT * FROM activities").isEmpty)
     }
 
     func testRepeatOpenDoesNotReplayCompletedSteps() throws {
@@ -136,7 +161,7 @@ final class DatabaseMigrationsTests: XCTestCase {
         try execute("ALTER TABLE posts RENAME COLUMN missing TO posterId")
         try open()
         try assertCurrent()
-        XCTAssertEqual(try snapshot(), before)
+        XCTAssertEqual(try snapshot().filter { !["activity_state", "activities"].contains($0.key) }, before)
     }
 
     private func assertRejected() throws {

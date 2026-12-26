@@ -95,6 +95,9 @@ class AppClient:
         })
         return self.expect(response, 201)["post"]
 
+    def activity(self, action: str = "snapshot") -> dict:
+        return self.expect(self.request("POST", "/test/activity", json={"action": action}), 200)
+
     def feed_window(self, action: str = "snapshot") -> dict:
         return self.expect(self.request("POST", "/test/feed", json={"action": action}), 200)
 
