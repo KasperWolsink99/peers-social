@@ -40,7 +40,9 @@ fun PeersTheme(content: @Composable () -> Unit) {
         Box(Modifier.fillMaxSize().background(colors.background).background(Brush.radialGradient(
             colors = listOf(Accent.copy(alpha = .10f), Color.Transparent),
             center = androidx.compose.ui.geometry.Offset(1000f, 0f), radius = 1000f
-        ))) { content() }
+        ))) {
+            CompositionLocalProvider(LocalContentColor provides colors.onBackground, content = content)
+        }
     }
 }
 
