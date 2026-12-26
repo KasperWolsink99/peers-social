@@ -4,38 +4,46 @@ import UIKit
 struct PendingCrop: Identifiable {
     let id = UUID()
     let data: Data
-    let preview: UIImage
+    let preview: ImagePolicy.Preview
     let frame: ImagePolicy.Frame
 
-    init(data: Data, preview: UIImage, frame: ImagePolicy.Frame = .profile) {
+    init(data: Data, preview: ImagePolicy.Preview, frame: ImagePolicy.Frame = .profile) {
         self.data = data
         self.preview = preview
         self.frame = frame
     }
 }
 
+// Gestures update the selection without invalidating the SwiftUI view during layout.
+private final class CropSelection {
+    var crop: ImagePolicy.Crop
+    init(_ crop: ImagePolicy.Crop) { self.crop = crop }
+}
+
 struct CropEditorView: View {
     let data: Data
-    let preview: UIImage
+    let preview: ImagePolicy.Preview
     let frame: ImagePolicy.Frame
     let title: String
+    let onSkip: (() -> Void)?
     let onCancel: () -> Void
     let onPrepared: (Data) -> Void
 
-    @State private var crop: ImagePolicy.Crop
+    @State private var selection: CropSelection
     @State private var resetToken = 0
     @State private var isPreparing = false
     @State private var errorMessage: String?
 
-    init(data: Data, preview: UIImage, frame: ImagePolicy.Frame, title: String,
-         onCancel: @escaping () -> Void, onPrepared: @escaping (Data) -> Void) {
+    init(data: Data, preview: ImagePolicy.Preview, frame: ImagePolicy.Frame, title: String,
+         onSkip: (() -> Void)? = nil, onCancel: @escaping () -> Void, onPrepared: @escaping (Data) -> Void) {
         self.data = data
         self.preview = preview
         self.frame = frame
         self.title = title
+        self.onSkip = onSkip
         self.onCancel = onCancel
         self.onPrepared = onPrepared
-        _crop = State(initialValue: ImagePolicy.defaultCrop(sourceSize: preview.size, frame: frame))
+        _selection = State(initialValue: CropSelection(ImagePolicy.defaultCrop(sourceSize: preview.sourceSize, frame: frame)))
     }
 
     var body: some View {
@@ -62,7 +70,7 @@ struct CropEditorView: View {
                     let maxHeight = max(1, geometry.size.height - 8)
                     let width = min(maxWidth, maxHeight * ratio)
                     let height = width / ratio
-                    CropScrollRepresentable(image: preview, crop: $crop, resetToken: resetToken)
+                    CropScrollRepresentable(image: preview, selection: selection, resetToken: resetToken)
                         .frame(width: width, height: height)
                         .overlay(CropGridOverlay())
                         .clipShape(Rectangle())
@@ -73,6 +81,12 @@ struct CropEditorView: View {
                     Text("Pinch to zoom and drag to reposition")
                         .font(.footnote)
                         .foregroundStyle(.white.opacity(0.7))
+                    if let onSkip {
+                        Button("Skip picture", action: onSkip)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .disabled(isPreparing)
+                    }
                     Button("Reset") { resetToken += 1 }
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.white)
@@ -118,7 +132,7 @@ struct CropEditorView: View {
         errorMessage = nil
         let data = data
         let frame = frame
-        let crop = crop
+        let crop = selection.crop
         Task { @MainActor in
             do {
                 let prepared = try await Task.detached(priority: .userInitiated) {
@@ -158,55 +172,36 @@ private struct CropGridOverlay: View {
 }
 
 private struct CropScrollRepresentable: UIViewRepresentable {
-    let image: UIImage
-    @Binding var crop: ImagePolicy.Crop
+    let image: ImagePolicy.Preview
+    let selection: CropSelection
     let resetToken: Int
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(crop: $crop)
-    }
-
     func makeUIView(context: Context) -> CropScrollContainer {
-        let view = CropScrollContainer(image: image)
-        view.onCropChanged = { [weak coordinator = context.coordinator] newCrop in
-            coordinator?.update(newCrop)
-        }
-        context.coordinator.lastResetToken = resetToken
-        return view
+        CropScrollContainer(image: image, selection: selection, resetToken: resetToken)
     }
 
     func updateUIView(_ view: CropScrollContainer, context: Context) {
-        if context.coordinator.lastResetToken != resetToken {
-            context.coordinator.lastResetToken = resetToken
+        if view.resetToken != resetToken {
+            view.resetToken = resetToken
             view.resetCrop()
-        }
-    }
-
-    final class Coordinator {
-        private let crop: Binding<ImagePolicy.Crop>
-        var lastResetToken = 0
-
-        init(crop: Binding<ImagePolicy.Crop>) {
-            self.crop = crop
-        }
-
-        func update(_ newCrop: ImagePolicy.Crop) {
-            if crop.wrappedValue != newCrop {
-                crop.wrappedValue = newCrop
-            }
         }
     }
 }
 
 private final class CropScrollContainer: UIScrollView, UIScrollViewDelegate {
     let imageView: UIImageView
-    var onCropChanged: ((ImagePolicy.Crop) -> Void)?
+    let selection: CropSelection
+    var resetToken: Int
 
     private var configuredSize = CGSize.zero
-    private var didConfigure = false
+    private let sourceSize: CGSize
+    private var configuring = false
 
-    init(image: UIImage) {
-        imageView = UIImageView(image: image)
+    init(image: ImagePolicy.Preview, selection: CropSelection, resetToken: Int) {
+        self.selection = selection
+        self.resetToken = resetToken
+        sourceSize = image.sourceSize
+        imageView = UIImageView(image: image.image)
         super.init(frame: .zero)
         delegate = self
         showsVerticalScrollIndicator = false
@@ -225,35 +220,37 @@ private final class CropScrollContainer: UIScrollView, UIScrollViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard bounds.width > 0, bounds.height > 0,
-              let image = imageView.image,
-              image.size.width > 0, image.size.height > 0 else { return }
-        guard !didConfigure || configuredSize != bounds.size else { return }
+        guard !configuring, bounds.width > 0, bounds.height > 0,
+              configuredSize != bounds.size else { return }
         configuredSize = bounds.size
-        let fill = max(bounds.width / image.size.width, bounds.height / image.size.height)
-        minimumZoomScale = fill
-        maximumZoomScale = fill * 5
-        imageView.frame = CGRect(origin: .zero, size: image.size)
-        didConfigure = true
-        zoomScale = fill
-        centerContent()
-        notifyCrop()
+        configure(selection.crop)
     }
 
     func resetCrop() {
-        guard didConfigure else { return }
-        zoomScale = minimumZoomScale
-        centerContent()
-        notifyCrop()
+        guard configuredSize != .zero else { return }
+        configure(nil)
     }
 
-    private func centerContent() {
-        guard let image = imageView.image else { return }
-        let scaled = CGSize(width: image.size.width * zoomScale, height: image.size.height * zoomScale)
+    private func configure(_ saved: ImagePolicy.Crop?) {
+        configuring = true
+        let fill = max(bounds.width / sourceSize.width, bounds.height / sourceSize.height)
+        minimumZoomScale = min(1, fill)
+        maximumZoomScale = max(1, fill * 5)
+        zoomScale = 1
+        imageView.frame = CGRect(origin: .zero, size: sourceSize)
+        contentSize = sourceSize
+        minimumZoomScale = fill
+        maximumZoomScale = fill * 5
+        let desired = saved.map { bounds.width / ($0.width * sourceSize.width) } ?? fill
+        zoomScale = min(max(desired, fill), maximumZoomScale)
+        let scaled = CGSize(width: sourceSize.width * zoomScale, height: sourceSize.height * zoomScale)
         contentSize = scaled
-        let offsetX = max(0, (scaled.width - bounds.width) / 2)
-        let offsetY = max(0, (scaled.height - bounds.height) / 2)
-        setContentOffset(CGPoint(x: offsetX, y: offsetY), animated: false)
+        let x = saved.map { $0.left * scaled.width } ?? (scaled.width - bounds.width) / 2
+        let y = saved.map { $0.top * scaled.height } ?? (scaled.height - bounds.height) / 2
+        setContentOffset(CGPoint(x: max(0, min(x, scaled.width - bounds.width)),
+                                 y: max(0, min(y, scaled.height - bounds.height))), animated: false)
+        configuring = false
+        notifyCrop()
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
@@ -269,16 +266,16 @@ private final class CropScrollContainer: UIScrollView, UIScrollViewDelegate {
     }
 
     private func notifyCrop() {
-        guard didConfigure, let image = imageView.image, zoomScale > 0,
-              bounds.width > 0, bounds.height > 0,
-              image.size.width > 0, image.size.height > 0 else { return }
-        let size = image.size
+        guard !configuring, configuredSize == bounds.size, bounds.width > 0,
+              bounds.height > 0, zoomScale >= minimumZoomScale else { return }
+        let size = sourceSize
         let rawWidth = bounds.width / zoomScale / size.width
         let rawHeight = bounds.height / zoomScale / size.height
         let width = min(max(rawWidth, 0), 1)
         let height = min(max(rawHeight, 0), 1)
         let left = min(max(contentOffset.x / zoomScale / size.width, 0), max(0, 1 - width))
         let top = min(max(contentOffset.y / zoomScale / size.height, 0), max(0, 1 - height))
-        onCropChanged?(ImagePolicy.Crop(left: left, top: top, width: width, height: height))
+        let crop = ImagePolicy.Crop(left: left, top: top, width: width, height: height)
+        selection.crop = crop
     }
 }

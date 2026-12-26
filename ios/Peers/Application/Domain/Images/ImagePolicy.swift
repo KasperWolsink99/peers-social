@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import ImageIO
 import UIKit
@@ -32,6 +33,13 @@ enum ImagePolicy {
     struct InvalidImage: LocalizedError {
         var errorDescription: String? { ImagePolicy.invalidMessage }
     }
+
+    struct Preview {
+        let image: UIImage
+        let sourceSize: CGSize
+    }
+
+    private static let cropContext = CIContext(options: [.cacheIntermediates: false])
 
     private struct Source {
         let source: CGImageSource
@@ -125,9 +133,10 @@ enum ImagePolicy {
                     height: min(crop.height, 1 - top))
     }
 
-    static func preview(_ data: Data, maxEdge: CGFloat = previewMaxEdge) throws -> UIImage {
+    static func preview(_ data: Data, maxEdge: CGFloat = previewMaxEdge) throws -> Preview {
         try autoreleasepool {
-            try Source(data).preview(maxEdge: maxEdge)
+            let source = try Source(data)
+            return Preview(image: try source.preview(maxEdge: maxEdge), sourceSize: source.size)
         }
     }
 
@@ -136,18 +145,8 @@ enum ImagePolicy {
             let source = try Source(data)
             try validate(crop, sourceSize: source.size, frame: frame)
             let safeCrop = clamped(crop)
-            let decoded = try source.decode(for: frame, crop: safeCrop)
-            let pixelWidth = CGFloat(decoded.width)
-            let pixelHeight = CGFloat(decoded.height)
-            let left = min(max(Int((safeCrop.left * pixelWidth).rounded()), 0), decoded.width - 1)
-            let top = min(max(Int((safeCrop.top * pixelHeight).rounded()), 0), decoded.height - 1)
-            let right = min(max(Int(((safeCrop.left + safeCrop.width) * pixelWidth).rounded()), left + 1),
-                            decoded.width)
-            let bottom = min(max(Int(((safeCrop.top + safeCrop.height) * pixelHeight).rounded()), top + 1),
-                             decoded.height)
-            guard let cropped = decoded.cropping(to: CGRect(x: left, y: top,
-                                                           width: right - left, height: bottom - top))
-            else { throw InvalidImage() }
+            guard safeCrop.width > 0, safeCrop.height > 0 else { throw InvalidImage() }
+            let cropped = try cropPixels(data, source: source, frame: frame, safeCrop: safeCrop)
             let image = UIImage(cgImage: cropped)
 
             let size = frame.size
@@ -167,6 +166,42 @@ enum ImagePolicy {
             }
             return try encode(target)
         }
+    }
+
+    private static func cropPixels(_ data: Data, source: Source, frame: Frame, safeCrop: Crop) throws -> CGImage {
+        let size = source.size
+        let regionSize = CGSize(width: safeCrop.width * size.width, height: safeCrop.height * size.height)
+        let budget = sqrt(8_000_000 / (size.width * size.height))
+        // A whole-image thumbnail would discard detail needed by this crop.
+        // Core Image uses a bottom-left origin and can render a lazy image by region.
+        if budget < 1, regionSize.width * budget < frame.size.width,
+           let image = CIImage(data: data, options: [.applyOrientationProperty: true]),
+           image.extent.size == size {
+            let rect = CGRect(x: image.extent.minX + safeCrop.left * size.width,
+                              y: image.extent.maxY - safeCrop.top * size.height - regionSize.height,
+                              width: regionSize.width, height: regionSize.height)
+            let scale = min(1, frame.size.width / regionSize.width)
+            let region = image.cropped(to: rect)
+                .transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
+                .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            if let pixels = cropContext.createCGImage(region, from: region.extent) {
+                return pixels
+            }
+        }
+
+        let decoded = try source.decode(for: frame, crop: safeCrop)
+        let pixelWidth = CGFloat(decoded.width)
+        let pixelHeight = CGFloat(decoded.height)
+        let left = min(max(Int((safeCrop.left * pixelWidth).rounded()), 0), decoded.width - 1)
+        let top = min(max(Int((safeCrop.top * pixelHeight).rounded()), 0), decoded.height - 1)
+        let right = min(max(Int(((safeCrop.left + safeCrop.width) * pixelWidth).rounded()), left + 1),
+                        decoded.width)
+        let bottom = min(max(Int(((safeCrop.top + safeCrop.height) * pixelHeight).rounded()), top + 1),
+                         decoded.height)
+        guard let region = decoded.cropping(to: CGRect(x: left, y: top,
+                                                       width: right - left, height: bottom - top))
+        else { throw InvalidImage() }
+        return region
     }
 
     private static func encode(_ image: UIImage) throws -> Data {

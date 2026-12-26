@@ -10,7 +10,7 @@ struct CreatePostView: View {
     @State private var description = ""
     @State private var selectedItems: [PhotosPickerItem] = []
     @State private var images: [SelectedPostImage] = []
-    @State private var pendingCrops: [PendingCrop] = []
+    @State private var pendingItems: [PhotosPickerItem] = []
     @State private var activeCrop: PendingCrop?
     @State private var isLoadingImage = false
     @State private var imageErrorMessage: String?
@@ -103,41 +103,26 @@ struct CreatePostView: View {
                     } label: {
                         Text("Share").fontWeight(.bold)
                     }
-                    .disabled(images.isEmpty || isLoadingImage || !TextLimit.description.accepts(description))
+                    .disabled(images.isEmpty || isLoadingImage || activeCrop != nil || !pendingItems.isEmpty || !TextLimit.description.accepts(description))
                 }
             }
             .onChange(of: selectedItems) { items in
                 guard !items.isEmpty else { return }
-                isLoadingImage = true
-                imageErrorMessage = nil
-
-                Task { @MainActor in
-                    do {
-                        var loaded: [PendingCrop] = []
-                        for item in items {
-                            let data = try await item.selectedImageData()
-                            let preview = try await Task.detached(priority: .userInitiated) {
-                                try ImagePolicy.preview(data)
-                            }.value
-                            loaded.append(PendingCrop(data: data, preview: preview, frame: .post))
-                        }
-                        guard images.count + loaded.count <= Post.maximumImages else {
-                            throw PostValidationError.invalidImageCount
-                        }
-                        pendingCrops.append(contentsOf: loaded)
-                        presentNextCrop()
-                    } catch {
-                        imageErrorMessage = error.localizedDescription
-                    }
-                    selectedItems = []
-                    isLoadingImage = false
+                selectedItems = []
+                guard images.count + items.count <= Post.maximumImages else {
+                    imageErrorMessage = PostValidationError.invalidImageCount.localizedDescription
+                    return
                 }
+                imageErrorMessage = nil
+                pendingItems = items
+                presentNextCrop()
             }
             .fullScreenCover(item: $activeCrop, onDismiss: { presentNextCrop() }) { pending in
                 CropEditorView(data: pending.data, preview: pending.preview, frame: .post,
                                title: "Crop picture",
+                               onSkip: pendingItems.isEmpty ? nil : { activeCrop = nil },
                                onCancel: {
-                                   pendingCrops = []
+                                   pendingItems = []
                                    activeCrop = nil
                                },
                                onPrepared: { prepared in
@@ -150,8 +135,24 @@ struct CreatePostView: View {
     }
 
     private func presentNextCrop() {
-        guard activeCrop == nil, !pendingCrops.isEmpty else { return }
-        activeCrop = pendingCrops.removeFirst()
+        guard activeCrop == nil, !isLoadingImage, !pendingItems.isEmpty else { return }
+        isLoadingImage = true
+        Task { @MainActor in
+            defer { isLoadingImage = false }
+            while !pendingItems.isEmpty {
+                let item = pendingItems.removeFirst()
+                do {
+                    let data = try await item.selectedImageData()
+                    let preview = try await Task.detached(priority: .userInitiated) {
+                        try ImagePolicy.preview(data)
+                    }.value
+                    activeCrop = PendingCrop(data: data, preview: preview, frame: .post)
+                    return
+                } catch {
+                    imageErrorMessage = "A picture could not be loaded. " + error.localizedDescription
+                }
+            }
+        }
     }
 }
 

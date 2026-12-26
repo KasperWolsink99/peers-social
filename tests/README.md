@@ -263,8 +263,9 @@ support/launchers/ios.py     simctl lifecycle only
 fixtures/photo.png          Deterministic 1x1 PNG; no external download
 test_profiles.py           Readiness, creation, defaults, trimming, visibility,
                             retrieval and duplicate-profile rejection
-test_images.py             Scaling, explicit cropping, adaptive JPEG compression,
-                            profile photos, validation and signed image sync
+test_images.py             Scaling, independent gallery crops, all EXIF orientations,
+                            zoom detail, panorama profile crops, invalid rectangles,
+                            adaptive JPEG compression and signed image sync
 test_posts.py              Empty feed, post/image round-trip, authorship,
                             multiple posts and profile prerequisites
 test_http_contract.py      Invalid JSON/types/base64, unknown paths, wrong

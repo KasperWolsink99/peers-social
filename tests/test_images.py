@@ -96,6 +96,89 @@ def test_selected_crop_region_fills_post_frame(app):
         assert image.getpixel(point) == pytest.approx((0, 0, 255), abs=5)
 
 
+def test_gallery_keeps_independent_corner_and_center_crops(app):
+    app.create_profile()
+    source = Image.new('RGB', (480, 600), 'black')
+    regions = [(0, 0), (360, 0), (0, 450), (360, 450), (180, 225)]
+    colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (0, 255, 255)]
+    crops = []
+    for (x, y), color in zip(regions, colors):
+        source.paste(color, (x, y, x + 120, y + 150))
+        crops.append(dict(left=x / 480, top=y / 600, width=0.25, height=0.25))
+    post = app.create_post('Five crops', [png(source)] * 5, crops=crops)
+    assert len(post['images']) == 5
+    for item, color in zip(post['images'], colors):
+        image = checked_jpeg(base64.b64decode(item['imageBase64']))
+        for point in [(20, 20), (1179, 1479), (600, 750)]:
+            assert image.getpixel(point) == pytest.approx(color, abs=6)
+
+
+@pytest.mark.parametrize('orientation, expected', [
+    (1, 'red'), (2, 'blue'), (3, 'lime'), (4, 'yellow'),
+    (5, 'red'), (6, 'yellow'), (7, 'lime'), (8, 'blue'),
+])
+def test_large_photo_crop_uses_oriented_top_left(app, orientation, expected):
+    app.create_profile()
+    source = Image.new('RGB', (4000, 3000), 'red')
+    source.paste('blue', (2000, 0, 4000, 1500))
+    source.paste('yellow', (0, 1500, 2000, 3000))
+    source.paste('lime', (2000, 1500, 4000, 3000))
+    exif = Image.Exif()
+    exif[274] = orientation
+    buffer = BytesIO()
+    source.save(buffer, 'JPEG', exif=exif)
+    width, height = source.size if orientation <= 4 else source.size[::-1]
+    crop = dict(left=0, top=0, width=1200 / width, height=1500 / height)
+    post = app.create_post('Oriented corner', buffer.getvalue(), crops=[crop])
+    image = checked_jpeg(base64.b64decode(post['images'][0]['imageBase64']))
+    color = Image.new('RGB', (1, 1), expected).getpixel((0, 0))
+    for point in [(20, 20), (1179, 1479)]:
+        assert image.getpixel(point) == pytest.approx(color, abs=8)
+
+
+def test_zoomed_crop_preserves_single_pixel_detail(app):
+    app.create_profile()
+    source = Image.new('RGB', (4000, 3000), 'black')
+    # Whole-image downsampling loses the alternating lines in this 1:1 crop.
+    for x in range(1400, 2600, 2):
+        source.paste('white', (x, 750, x + 1, 2250))
+    crop = dict(left=0.35, top=0.25, width=0.3, height=0.5)
+    post = app.create_post('Fine detail', png(source), crops=[crop])
+    image = checked_jpeg(base64.b64decode(post['images'][0]['imageBase64'])).convert('L')
+    for x in range(580, 620, 2):
+        assert image.getpixel((x, 750)) - image.getpixel((x + 1, 750)) > 180
+
+
+@pytest.mark.parametrize('size', [(8192, 302), (302, 8192)], ids=['wide', 'tall'])
+def test_profile_crop_at_far_edge_of_panorama(app, size):
+    width, height = size
+    source = Image.new('RGB', size, 'red')
+    source.paste('blue', (width - 200, height - 200, width, height))
+    crop = dict(left=1 - 200 / width, top=1 - 200 / height, width=200 / width, height=200 / height)
+    profile = app.create_profile(imageBase64=base64.b64encode(png(source)).decode(), imageCrop=crop)
+    photo = app.export_bundle(profile['id'])['profilePhotos'][0]
+    image = checked_jpeg(base64.b64decode(photo['data']), (512, 512))
+    for point in [(10, 10), (501, 501)]:
+        assert image.getpixel(point) == pytest.approx((0, 0, 255), abs=6)
+
+
+@pytest.mark.parametrize('field, value', [
+    ('width', 0), ('height', 0), ('width', -0.5), ('height', -0.5),
+    ('left', -0.1), ('top', -0.1), ('left', 0.6), ('top', 0.6),
+])
+def test_invalid_crop_leaves_feed_unchanged(app, field, value):
+    app.create_profile()
+    crop = dict(left=0, top=0, width=0.5, height=0.5)
+    crop[field] = value
+    response = app.request('POST', '/posts', json={
+        'description': 'Invalid crop',
+        'imagesBase64': [base64.b64encode(png(Image.new('RGB', (80, 100)))).decode()],
+        'imageCrops': [crop],
+    })
+    assert app.expect(response, 400)['error']['code'] == 'invalid_image'
+    assert app.get_feed() == []
+
+
 def test_missing_or_invalid_crop_is_rejected_as_invalid_image(app):
     source = png(Image.new('RGB', (1000, 600), 'red'))
     encoded = base64.b64encode(source).decode()

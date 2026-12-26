@@ -3,15 +3,20 @@
 Android and iOS open a crop editor after photo selection. The post preview,
 feed, carousel and profile grid use the same 4:5 frame. Profile avatars use a
 square frame. The editor lets the user pan and zoom (1×–5×) within the fixed
-frame; the initial frame is the centered fill crop.
+frame. The initial frame is the centered fill crop. The editor uses dimensions
+from the oriented original even when the preview has been downsampled.
+Multi-photo selections load one image at a time. Skip picture advances to the
+next selection. Cancel discards the remaining queue and keeps completed crops.
 
 | Use | JPEG dimensions | Maximum per image |
 | --- | --- | --- |
 | Post | 1200 × 1500 | 2 MiB |
 | Profile creation and updates | 512 × 512 | 2 MiB |
 
-The picker applies EXIF rotation and mirroring before cropping. It downsamples
-large sources with an intermediate pixel budget to limit memory use. Source
+The picker applies EXIF rotation and mirroring before cropping. When a
+whole-image decode within the eight-megapixel budget would lose detail, Android
+requests a decoded region and iOS renders the selected region with Core Image.
+Both fall back to a downsampled whole image when region processing is unavailable. Source
 dimensions and file size alone do not disqualify an upload. The app renders the
 chosen crop region from the original oriented source, scaling uniformly to fill
 the target frame. The crop rect must have the frame's aspect ratio and stay

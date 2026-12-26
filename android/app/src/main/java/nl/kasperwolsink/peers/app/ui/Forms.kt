@@ -173,11 +173,14 @@ fun PostForm(busy: Boolean, onCancel: () -> Unit, onSave: (String, List<ByteArra
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         FormField("Caption", TextLimit.DESCRIPTION, description, { description = it }, "What's happening?", Icons.Default.FormatQuote, !busy, 4)
         pendingCrops.firstOrNull()?.let { uri ->
-            CropDialog(uri = uri, frame = ImagePolicy.Frame.POST, onCancel = { pendingCrops = emptyList() }, onPrepared = { data ->
-                images = images + data
-                pendingCrops = pendingCrops.drop(1)
-                error = null
-            })
+            CropDialog(uri = uri, frame = ImagePolicy.Frame.POST, onCancel = { pendingCrops = emptyList() },
+                onSkip = if (pendingCrops.size > 1) ({ pendingCrops = pendingCrops.drop(1) }) else null,
+                onPrepared = { data ->
+                    images = images + data
+                    pendingCrops = pendingCrops.drop(1)
+                    error = null
+                }
+            )
         }
     }
 }
