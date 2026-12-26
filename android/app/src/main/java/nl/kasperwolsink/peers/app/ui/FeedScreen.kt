@@ -106,7 +106,9 @@ fun FeedScreen(app: PeersApplication, posts: List<Post>, content: ContentState, 
                 PostGallery(post, app, content.mediaRevision)
                 Column(modifier = Modifier.align(Alignment.End).padding(top = 10.dp, end = 16.dp), horizontalAlignment = Alignment.End) {
                     RelativeTime(post.createdAt, prefix = "Created ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    RelativeTime(content.receivedAt[post.id] ?: post.createdAt, prefix = "Synced ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (post.posterId != currentId) {
+                        RelativeTime(content.receivedAt[post.id] ?: post.createdAt, prefix = "Synced ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 val introducers = graph.introducers[post.posterId].orEmpty().mapNotNull { graph.profiles[it]?.name }
                 if (introducers.isNotEmpty()) Text("Connected through ${introducers.take(2).joinToString(" and ")}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

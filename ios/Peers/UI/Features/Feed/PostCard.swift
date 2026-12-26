@@ -54,7 +54,9 @@ struct PostCard: View {
 
             VStack(alignment: .trailing, spacing: 2) {
                 RelativeTimestamp(date: post.createdAt, prefix: "Created ")
-                RelativeTimestamp(date: receivedAt, prefix: "Synced ")
+                if post.posterId != currentProfile.id {
+                    RelativeTimestamp(date: receivedAt, prefix: "Synced ")
+                }
             }
             .font(.caption)
             .foregroundStyle(.secondary)
