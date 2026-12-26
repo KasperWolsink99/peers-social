@@ -158,10 +158,8 @@ final class PeersApplication: ObservableObject {
     }
 
     func introducers(for profileId: ProfileID) -> [Profile] {
-        guard profileDistances[profileId].map({ $0 > 1 }) == true else { return [] }
-        return profileIntroducers[profileId, default: []]
-            .compactMap { profiles[$0] }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        ConnectionGraph.Reachability(distances: profileDistances, introducers: profileIntroducers)
+            .introducerProfiles(for: profileId, profiles: profiles)
     }
 
     func profilePhoto(for profileId: ProfileID) -> Data? {

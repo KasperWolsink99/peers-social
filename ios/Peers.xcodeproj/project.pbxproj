@@ -11,8 +11,19 @@
 		A10000000000000000000006 /* SQLite in Frameworks */ = {isa = PBXBuildFile; productRef = A90000000000000000000003 /* SQLite */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		B10000000000000000000001 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A70000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A50000000000000000000001;
+			remoteInfo = Peers;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		A20000000000000000000006 /* Peers.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Peers.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B20000000000000000000001 /* PeersTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PeersTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -28,6 +39,7 @@
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A40000000000000000000002 /* Peers */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (A21000000000000000000001 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = Peers; sourceTree = "<group>"; };
+		B40000000000000000000001 /* PeersTests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = PeersTests; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -47,6 +59,7 @@
 			isa = PBXGroup;
 			children = (
 				A40000000000000000000002 /* Peers */,
+				B40000000000000000000001 /* PeersTests */,
 				A40000000000000000000004 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -55,6 +68,7 @@
 			isa = PBXGroup;
 			children = (
 				A20000000000000000000006 /* Peers.app */,
+				B20000000000000000000001 /* PeersTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -85,6 +99,18 @@
 			productName = Peers;
 			productReference = A20000000000000000000006 /* Peers.app */;
 			productType = "com.apple.product-type.application";
+		};
+		B50000000000000000000001 /* PeersTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B80000000000000000000001;
+			buildPhases = (B60000000000000000000001 /* Sources */, );
+			buildRules = ();
+			dependencies = (B70000000000000000000001, );
+			fileSystemSynchronizedGroups = (B40000000000000000000001 /* PeersTests */, );
+			name = PeersTests;
+			productName = PeersTests;
+			productReference = B20000000000000000000001 /* PeersTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
 		};
 /* End PBXNativeTarget section */
 
@@ -119,6 +145,7 @@
 			projectRoot = "";
 			targets = (
 				A50000000000000000000001 /* Peers */,
+				B50000000000000000000001 /* PeersTests */,
 			);
 		};
 /* End PBXProject section */
@@ -141,7 +168,16 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B60000000000000000000001 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		B70000000000000000000001 = {
+			isa = PBXTargetDependency;
+			target = A50000000000000000000001 /* Peers */;
+			targetProxy = B10000000000000000000001;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		A81000000000000000000001 /* Debug */ = {
@@ -288,6 +324,34 @@
 			};
 			name = Release;
 		};
+		B81000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				DEVELOPMENT_TEAM = WV5WBGW759;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = nl.kasperwolsink.peers.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Peers.app/Peers";
+			};
+			name = Debug;
+		};
+		B81000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				DEVELOPMENT_TEAM = WV5WBGW759;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = nl.kasperwolsink.peers.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Peers.app/Peers";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -305,6 +369,15 @@
 			buildConfigurations = (
 				A82000000000000000000001 /* Debug */,
 				A82000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B80000000000000000000001 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B81000000000000000000001 /* Debug */,
+				B81000000000000000000002 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

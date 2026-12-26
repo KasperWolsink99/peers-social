@@ -68,7 +68,13 @@ data class GraphState(
     val profiles: Map<String, Profile> = emptyMap(), val profilePhotos: Map<String, ByteArray> = emptyMap(),
     val connectedProfileIds: Set<String> = emptySet(), val connectionsByProfile: Map<String, Set<String>> = emptyMap(),
     val distances: Map<String, Int> = emptyMap(), val introducers: Map<String, Set<String>> = emptyMap(),
-)
+) {
+    fun introducersFor(profileId: String): List<Profile> {
+        if ((distances[profileId] ?: 0) <= 1) return emptyList()
+        return introducers[profileId].orEmpty().mapNotNull { profiles[it] }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    }
+}
 
 sealed interface ProfileState {
     data object Loading : ProfileState
@@ -693,10 +699,6 @@ class PeersApplication(
     @Synchronized
     fun connections(profileId: String): List<Profile> = mutableGraph.value.connectionsByProfile[profileId].orEmpty()
         .mapNotNull { mutableGraph.value.profiles[it] }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
-    @Synchronized
-    fun introducers(profileId: String): List<Profile> = if ((mutableGraph.value.distances[profileId] ?: 0) <= 1) emptyList() else
-        mutableGraph.value.introducers[profileId].orEmpty().mapNotNull { mutableGraph.value.profiles[it] }
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     @Synchronized
     fun profilePhoto(profileId: String): ByteArray? = if (profileId == currentProfile?.id || profileId in mutableGraph.value.distances)
         mutableGraph.value.profilePhotos[profileId] else null

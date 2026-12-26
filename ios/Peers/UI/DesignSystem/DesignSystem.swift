@@ -67,7 +67,7 @@ struct ConnectionIntroducersView: View {
 
     private var visibleProfiles: [Profile] { Array(profiles.prefix(2)) }
 
-    private var label: String {
+    var label: String {
         let names = visibleProfiles.map { $0.name.split(separator: " ").first.map(String.init) ?? $0.name }
         if profiles.count > 2 {
             return "Connected through \(names.joined(separator: ", ")) +\(profiles.count - 2)"

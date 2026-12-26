@@ -40,8 +40,7 @@ fun ProfileScreen(app: PeersApplication, profile: Profile, current: Profile, con
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(profile.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(profile.id.take(8), style = MaterialTheme.typography.labelSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        val introducers = graph.introducers[profile.id].orEmpty().mapNotNull { graph.profiles[it]?.name }
-                        if (introducers.isNotEmpty()) Text("Connected through ${introducers.take(2).joinToString(" and ")}", style = MaterialTheme.typography.labelSmall)
+                        ConnectionIntroducers(graph, profile.id)
                         if (profile.bio.isNotBlank()) Text(profile.bio, Modifier.padding(top = 3.dp))
                         Row(Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                             Column { Text("${posts.size}", fontWeight = FontWeight.Bold); Text("Posts", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }

@@ -4,6 +4,13 @@ enum ConnectionGraph {
     struct Reachability {
         let distances: [ProfileID: Int]
         let introducers: [ProfileID: Set<ProfileID>]
+
+        func introducerProfiles(for profileId: ProfileID, profiles: [ProfileID: Profile]) -> [Profile] {
+            guard distances[profileId].map({ $0 > 1 }) == true else { return [] }
+            return introducers[profileId, default: []]
+                .compactMap { profiles[$0] }
+                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
     }
 
     static func distances(from origin: ProfileID, profiles: [ProfileID: Profile],
