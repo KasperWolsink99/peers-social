@@ -43,9 +43,15 @@ final class AppState: ObservableObject {
     var profileIntroducers: [ProfileID: Set<ProfileID>] { application.profileIntroducers }
     var postErrorMessage: String? { application.postErrorMessage }
     var currentProfile: Profile? { application.currentProfile }
+    var recentPeers: [NearbyPeer] { application.recentPeers }
+    var radioStatus: [RadioService: String] { application.radioStatus }
+    var nearbyEvents: [String] { application.nearbyEvents }
+    func refreshNearby() { application.refreshNearby() }
+    func setNearbyVisible(_ visible: Bool) { application.setNearbyVisible(visible) }
+
     var nearbyPeers: [NearbyPeer] { application.nearbyPeers }
     var incomingNearbyRequest: IncomingNearbyRequest? { application.incomingNearbyRequest }
-    var nearbyErrorMessage: String? { application.nearbyErrorMessage }
+    var nearbyErrorMessage: String? { application.transportError }
     func lastSyncDate(for profileId: ProfileID) -> Date? {
         application.lastSyncDate(for: profileId)
     }

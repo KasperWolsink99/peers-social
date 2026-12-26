@@ -143,7 +143,7 @@ fun PeersRoot(app: PeersApplication) {
                         connectionsId != null -> ConnectionsScreen(connectionsId!!, graph, openProfile)
                         profileId != null || tab == 2 -> ProfileScreen(app, shownProfile, state.profile, content, graph, busy, openPost,
                             { rememberRoute(); connectionsId = shownProfile.id }, { form = "post" })
-                        tab == 1 -> NearbyScreen(peers, graph, busy, openProfile) { endpoint -> perform({ app.requestNearbyConnection(endpoint) }, {}) }
+                        tab == 1 -> NearbyScreen(peers, graph, busy, openProfile, app::refreshNearby, app::setNearbyVisible) { endpoint -> perform({ app.requestNearbyConnection(endpoint) }, {}) }
                         else -> {
                             FeedScreen(app, content.posts, content, graph, state.profile.id, busy, openProfile, openComments,
                                 { id -> perform({ app.toggleLike(id) }, {}) }, { deletePostId = it.toString() },

@@ -46,6 +46,127 @@ class SyncEngine(
     private val discovered = mutableSetOf<String>()
     private val endpointPeers = linkedMapOf<String, NearbyPeer>()
     private val fallbackTimers = mutableMapOf<String, ScheduledTask>()
+    private val expiry = mutableMapOf<String, ScheduledTask>()
+    private val retries = mutableMapOf<String, ScheduledTask>()
+    private val attempts = mutableMapOf<String, Int>()
+    private val blocked = mutableSetOf<String>()
+
+    private fun log(message: String) {
+        val state = mutableState.value
+        mutableState.value = state.copy(events = (state.events + "${java.time.Instant.now()} $message").takeLast(100))
+    }
+    private fun watchRequest(endpoint: String, session: Session) {
+        session.deadline = schedule(20.0) {
+            if (sessions[endpoint] === session) fail(endpoint, "Connection timed out.", retry = true)
+        }
+    }
+    private fun autoConnect(id: String, retry: Boolean = false) {
+        val local = profile ?: return
+        fun candidate() = mutableState.value.peers.firstOrNull {
+            it.profileId == id && it.endpointId in discovered && id !in blocked &&
+                callbacks.isExistingConnection(id) && sessions.values.none { s -> s.expectedProfileId == id }
+        }
+        if (id in retries) return
+        val target = candidate() ?: return
+        val count = attempts[id] ?: 0
+        if (!retry && count == 0 && local.id < id) { connect(target); return }
+        // Stagger retries after a shared disconnect so only one peer usually dials.
+        val backoff = listOf(2, 5, 10, 30, 60)[count]
+        val delay = if (retry || count > 0) backoff + (if (local.id > id) 2 else 0) else (8..12).random()
+        if (retry) attempts[id] = minOf(count + 1, 4)
+        log("Connect in ${delay}s @${target.username}")
+        retries[id] = schedule(delay.toDouble()) {
+            retries.remove(id)
+            candidate()?.let(::connect)
+        }
+    }
+    private var watchdog: ScheduledTask? = null
+    private var nextScan = Long.MAX_VALUE
+    private var nextReset = 0L
+    private var visible = false
+    private val starting = mutableMapOf<RadioService, Long>()
+    private val failures = mutableMapOf<RadioService, Int>()
+    private val retryAt = mutableMapOf<RadioService, Long>()
+    private val elapsed = kotlin.time.TimeSource.Monotonic.markNow()
+    private fun now() = elapsed.elapsedNow().inWholeMilliseconds
+    private fun planScan() {
+        nextScan = now() + (if (visible) 30_000 else 120_000) + (-3000..3000).random()
+    }
+    fun setNearbyVisible(value: Boolean) = synchronized(lock) {
+        visible = value
+        if (nextScan > now()) planScan()
+        if (watchdog != null) armWatchdog()
+    }
+    fun refreshNearby() = synchronized(lock) {
+        mutableState.value.peers.filter { peer ->
+            peer.endpointId in discovered && callbacks.isExistingConnection(peer.profileId) &&
+                peer.profileId !in blocked && sessions.values.none { it.expectedProfileId == peer.profileId }
+        }.forEach(::connect)
+        radioChanged("Manual refresh")
+    }
+    override fun radioChanged(reason: String): Unit = synchronized(lock) {
+        if (watchdog == null) return@synchronized
+        log(reason)
+        nextScan = 0
+        retryAt.keys.toList().forEach { retryAt[it] = 0L }
+        checkRadio()
+    }
+    private fun status(service: RadioService, value: String) {
+        mutableState.value = mutableState.value.copy(radio = mutableState.value.radio + (service to value))
+        log("$service $value")
+    }
+    override fun radioResult(service: RadioService, error: String?): Unit = synchronized(lock) {
+        if (starting.remove(service) == null) return@synchronized
+        if (error != null) {
+            val count = failures[service] ?: 0
+            failures[service] = count + 1
+            val delay = listOf(2, 5, 10, 30, 60)[minOf(count, 4)]
+            retryAt[service] = now() + delay * 1000
+            status(service, "Retrying · $error")
+        } else {
+            failures[service] = 0
+            retryAt.remove(service)
+            status(service, "Active")
+            if (service == RadioService.DISCOVERY) mutableState.value = mutableState.value.copy(transportError = null)
+        }
+        armWatchdog()
+    }
+    private fun armWatchdog() {
+        watchdog?.invalidate()
+        val delay = (retryAt.values + nextScan).map { it - now() }.filter { it > 0 }.minOrNull() ?: 10_000L
+        watchdog = schedule(minOf(delay, 10_000L) / 1000.0, ::checkRadio)
+    }
+    private fun markStarting(service: RadioService) {
+        starting[service] = now()
+        retryAt.remove(service)
+        status(service, "Starting")
+        if (service == RadioService.DISCOVERY) {
+            planScan()
+            // The new scan must establish reachability again. Keep live sessions intact.
+            discovered.toList().forEach(::expireDiscovery)
+        }
+    }
+    private fun checkRadio() {
+        val radio = transport as? RefreshableTransport ?: return
+        starting.filterValues { now() - it >= 20_000 }.keys.forEach { radioResult(it, "Start timed out") }
+        armWatchdog()
+        if (starting.isNotEmpty() || pendingApprovals.isNotEmpty() ||
+            sessions.values.any { !it.authenticated || it.busy() }) return
+        val due = RadioService.entries.filter { service ->
+            retryAt[service]?.let { it <= now() } ?: (service == RadioService.DISCOVERY && nextScan <= now())
+        }
+        val count = due.maxOfOrNull { failures[it] ?: 0 } ?: return
+        if (count >= 5 && sessions.isEmpty() && nextReset <= now()) {
+            nextReset = now() + 300_000
+            log("Reset idle transport")
+            RadioService.entries.forEach(::markStarting)
+            radio.start(announcement())
+        } else {
+            val services = if (count == 3 && sessions.isEmpty()) RadioService.entries else due
+            services.forEach { markStarting(it); radio.restart(it) }
+        }
+    }
+
     private var debounceTimer: ScheduledTask? = null
     private var maximumWaitTimer: ScheduledTask? = null
     private val changedEndpoints = mutableSetOf<String>()
@@ -101,11 +222,25 @@ class SyncEngine(
         mutableState.value = mutableState.value.copy(peers = peers)
     }
     private fun rememberPeer(peer: NearbyPeer) {
+        expiry.remove(peer.profileId)?.invalidate()
+        mutableState.value = mutableState.value.copy(recent = mutableState.value.recent - peer.profileId)
         endpointPeers.remove(peer.endpointId)
         endpointPeers[peer.endpointId] = peer
         publishPeers()
     }
-    private fun removePeer(endpoint: String) { endpointPeers.remove(endpoint); publishPeers() }
+    private fun removePeer(endpoint: String) {
+        val lost = endpointPeers.remove(endpoint) ?: return
+        val id = lost.profileId
+        if (endpointPeers.values.none { it.profileId == id }) {
+            mutableState.value = mutableState.value.copy(recent = mutableState.value.recent + (id to lost))
+            expiry[id] = schedule(20.0) {
+                mutableState.value = mutableState.value.copy(recent = mutableState.value.recent - id)
+                expiry.remove(id)
+                attempts.remove(id)
+            }
+        }
+        publishPeers()
+    }
     private fun updatePeer(endpoint: String, status: PeerStatus, error: String? = null) {
         endpointPeers[endpoint]?.let { endpointPeers[endpoint] = it.copy(status = status, error = error) }
         publishPeers()
@@ -118,12 +253,27 @@ class SyncEngine(
         require(identity.profileId == profile.id && verifyProfile(profile))
         this.profile = profile
         this.identity = identity
-        try { transport.start(announcement()) } catch (failure: Exception) { setError(failure.message ?: "Could not start peer transport.") }
+        if (transport is RefreshableTransport) {
+            RadioService.entries.forEach(::markStarting)
+            armWatchdog()
+        }
+        try { transport.start(announcement()) } catch (failure: Exception) { didFail(failure) }
     }
     fun updateCurrentProfile(profile: Profile): Unit = synchronized(lock) { this.profile = profile }
     fun stop(): Unit = synchronized(lock) { stopInternal() }
     private fun stopInternal() {
         generation++
+        watchdog?.invalidate()
+        watchdog = null
+        starting.clear()
+        retryAt.clear()
+        failures.clear()
+        expiry.values.forEach { it.invalidate() }
+        retries.values.forEach { it.invalidate() }
+        expiry.clear()
+        retries.clear()
+        attempts.clear()
+        blocked.clear()
         profile = null
         identity = null
         val handlers = pendingApprovals.values.toList()
@@ -146,6 +296,7 @@ class SyncEngine(
     }
     fun requestConnection(endpoint: String): Unit = synchronized(lock) {
         peer(endpoint)?.let { requested ->
+            blocked.remove(requested.profileId)
             mutableState.value.peers.firstOrNull { it.profileId == requested.profileId }?.let { connect(it) }
         }
     }
@@ -158,23 +309,27 @@ class SyncEngine(
             return
         }
         if (pendingApprovals.keys.any { endpointPeers[it]?.profileId == peer.profileId }) return
+        if (peer.endpointId !in discovered) return
+        retries.remove(peer.profileId)?.invalidate()
         fallbackTimers.remove(peer.endpointId)?.invalidate()
         updatePeer(peer.endpointId, PeerStatus.REQUESTING)
         val session = Session(peer.profileId)
         sessions[peer.endpointId] = session
+        log("Request @${peer.username}")
+        watchRequest(peer.endpointId, session)
         publishPeers()
         try {
             transport.requestConnection(peer.endpointId, announcement()) { failure -> synchronized(lock) {
-                if (failure != null && sessions[peer.endpointId] === session) fail(peer.endpointId, failure.message ?: "Connection failed.")
+                if (failure != null && sessions[peer.endpointId] === session && session.localChallenge == null) fail(peer.endpointId, failure.message ?: "Connection failed.", retry = true)
             } }
-        } catch (failure: Exception) { fail(peer.endpointId, failure.message ?: "Connection failed.") }
+        } catch (failure: Exception) { fail(peer.endpointId, failure.message ?: "Connection failed.", retry = true) }
     }
     fun respondToIncomingRequest(accept: Boolean): Unit = synchronized(lock) {
         val request = mutableState.value.incomingRequest ?: return@synchronized
         val handler = pendingApprovals.remove(request.endpointId) ?: return@synchronized
         mutableState.value = mutableState.value.copy(incomingRequest = null)
         if (accept) {
-            sessions[request.endpointId] = Session(request.profileId)
+            sessions[request.endpointId] = Session(request.profileId).also { watchRequest(request.endpointId, it) }
             updatePeer(request.endpointId, PeerStatus.AUTHENTICATING)
         }
         publishPeers()
@@ -223,10 +378,10 @@ class SyncEngine(
                 if (sessions[endpoint] !== session) break
                 val chunk = data.copyOfRange(index * CHUNK_SIZE, minOf((index + 1) * CHUNK_SIZE, data.size))
                 transport.send(endpoint, SyncCodec.encodePacket(TransportPacket(id, index, count, chunk))) { failure -> synchronized(lock) {
-                    if (failure != null && sessions[endpoint] === session) fail(endpoint, failure.message ?: "Could not send sync data.")
+                    if (failure != null && sessions[endpoint] === session) fail(endpoint, failure.message ?: "Could not send sync data.", retry = true)
                 } }
             }
-        } catch (failure: Exception) { fail(endpoint, failure.message ?: "Could not send sync data.") }
+        } catch (failure: Exception) { fail(endpoint, failure.message ?: "Could not send sync data.", retry = true) }
     }
     private fun authenticate(endpoint: String) {
         val local = profile ?: return
@@ -300,7 +455,7 @@ class SyncEngine(
         session.deadline = schedule(timing.inactivity) {
             if (sessions[endpoint] === session) {
                 if (session.busy()) didCompleteSync?.invoke(endpoint, false)
-                fail(endpoint, "Nearby transfer timed out.")
+                fail(endpoint, "Nearby transfer timed out.", retry = true)
             }
         }
     }
@@ -494,6 +649,10 @@ class SyncEngine(
         if (!callbacks.establishConnection(remote, localConnection, remoteConnection)) { fail(endpoint, "Could not save the nearby connection."); return }
         session.deadline?.invalidate()
         session.authenticated = true
+        attempts.remove(remote.id)
+        blocked.remove(remote.id)
+        mutableState.value = mutableState.value.copy(error = null)
+        log("Authenticated @${remote.username}")
         updatePeer(endpoint, PeerStatus.CONNECTED)
         if (local.id < remote.id) beginSync(endpoint, SyncReason.PEER_CONNECTED)
     }
@@ -508,10 +667,12 @@ class SyncEngine(
         val id = UUID.randomUUID()
         session.exchange = Exchange(id)
         updatePeer(endpoint, PeerStatus.SYNCING)
+        log("Sync ${reason.value} $endpoint")
         didStartSync?.invoke(endpoint, reason)
         send(endpoint, WireMessage.Start(id))
     }
     private fun finishSync(endpoint: String, succeeded: Boolean) {
+        log("Sync ${if (succeeded) "completed" else "failed"} $endpoint")
         didCompleteSync?.invoke(endpoint, succeeded)
         scheduleFallback(endpoint)
         val session = sessions[endpoint] ?: return
@@ -536,30 +697,46 @@ class SyncEngine(
         publishPeers()
         handler?.invoke(false)
     }
-    private fun fail(endpoint: String, message: String) {
+    private fun fail(endpoint: String, message: String, retry: Boolean = false) {
+        val id = peer(endpoint)?.profileId
+        log("Failed $endpoint $message")
+        if (!retry && id != null && callbacks.isExistingConnection(id)) {
+            blocked.add(id)
+            retries.remove(id)?.invalidate()
+        }
         sessions.remove(endpoint)?.deadline?.invalidate()
         fallbackTimers.remove(endpoint)?.invalidate()
         if (endpoint !in discovered) removePeer(endpoint) else updatePeer(endpoint, PeerStatus.FAILED, message)
         setError(message)
         transport.disconnect(endpoint)
+        if (retry && id != null) autoConnect(id, retry = true)
     }
 
     override fun didFail(error: Exception): Unit = synchronized(lock) {
-        if (profile != null) setError(error.message ?: "Peer transport failed.")
+        if (profile != null) {
+            val message = error.message ?: "Peer transport failed."
+            log("Transport error: $message")
+            mutableState.value = mutableState.value.copy(transportError = message, error = message)
+        }
     }
     override fun didFind(endpoint: String, context: ByteArray): Unit = synchronized(lock) {
         val local = profile ?: return@synchronized
         val announcement = runCatching { SyncCodec.decodeAnnouncement(context) }.getOrNull() ?: return@synchronized
         if (!TextLimit.USERNAME.acceptsSigned(announcement.username) ||
             announcement.protocolVersion != PROTOCOL_VERSION || announcement.profileId == local.id) return@synchronized
+        mutableState.value = mutableState.value.copy(transportError = null)
+        log("Found @${announcement.username} $endpoint")
         discovered.add(endpoint)
         val found = peer(endpoint)?.takeIf { it.profileId == announcement.profileId }?.copy(username = announcement.username)
             ?: NearbyPeer(endpoint, announcement.profileId, announcement.username)
         rememberPeer(found)
-        if (callbacks.isExistingConnection(found.profileId) && local.id < found.profileId &&
-            sessions.values.none { it.expectedProfileId == found.profileId }) connect(found)
+        autoConnect(found.profileId)
     }
     override fun didLose(endpoint: String): Unit = synchronized(lock) {
+        log("Lost $endpoint")
+        expireDiscovery(endpoint)
+    }
+    private fun expireDiscovery(endpoint: String) {
         discovered.remove(endpoint)
         if (endpoint !in sessions && endpoint !in pendingApprovals) {
             fallbackTimers.remove(endpoint)?.invalidate()
@@ -578,9 +755,21 @@ class SyncEngine(
             pendingApprovals.keys.any { it != endpoint && peer(it)?.profileId == announcement.profileId }) {
             respond(false); return@synchronized
         }
-        if (peer(endpoint) == null) rememberPeer(NearbyPeer(endpoint, announcement.profileId, announcement.username))
+        log("Incoming @${announcement.username} $endpoint")
+        val known = peer(endpoint)
+        if (known != null && known.profileId != announcement.profileId) {
+            respond(false); return@synchronized
+        }
+        if (known == null) rememberPeer(NearbyPeer(endpoint, announcement.profileId, announcement.username))
         if (callbacks.isExistingConnection(announcement.profileId)) {
-            sessions[endpoint] = Session(announcement.profileId)
+            sessions[endpoint]?.let {
+                if (it.localChallenge != null || local.id < announcement.profileId) {
+                    respond(false); return@synchronized
+                }
+                it.deadline?.invalidate()
+            }
+            retries.remove(announcement.profileId)?.invalidate()
+            sessions[endpoint] = Session(announcement.profileId).also { watchRequest(endpoint, it) }
             updatePeer(endpoint, PeerStatus.AUTHENTICATING)
             respond(true)
         } else {
@@ -613,6 +802,7 @@ class SyncEngine(
     }
     override fun didChange(endpoint: String, state: PeerConnectionState): Unit = synchronized(lock) {
         if (profile == null) return@synchronized
+        log("$state $endpoint")
         when (state) {
             PeerConnectionState.CONNECTING -> updatePeer(endpoint, PeerStatus.AUTHENTICATING)
             PeerConnectionState.CONNECTED -> authenticate(endpoint)
@@ -622,9 +812,8 @@ class SyncEngine(
                 clearApproval(endpoint); sessions.remove(endpoint)?.deadline?.invalidate()
                 fallbackTimers.remove(endpoint)?.invalidate()
                 if (endpoint !in discovered) removePeer(endpoint)
-                else updatePeer(endpoint, PeerStatus.AVAILABLE)
-                val found = mutableState.value.peers.firstOrNull { it.profileId == departedProfileId }
-                if (found != null && callbacks.isExistingConnection(found.profileId) && checkNotNull(profile).id < found.profileId) connect(found)
+                else if (peer(endpoint)?.status != PeerStatus.FAILED) updatePeer(endpoint, PeerStatus.AVAILABLE)
+                if (departedProfileId != null) autoConnect(departedProfileId, retry = true)
             }
         }
     }

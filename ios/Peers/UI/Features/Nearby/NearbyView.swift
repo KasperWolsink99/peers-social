@@ -1,7 +1,15 @@
 import SwiftUI
+import UIKit
 
 struct NearbyView: View {
     @ObservedObject var appState: AppState
+
+    @State private var showDiagnostics = false
+
+    private var report: String {
+        let status = RadioService.allCases.map { "\($0.rawValue): \(appState.radioStatus[$0] ?? "Off")" }
+        return (status + appState.nearbyEvents).joined(separator: "\n")
+    }
 
     private var connectedPeers: [NearbyPeer] {
         appState.nearbyPeers.filter { appState.isConnected(to: $0.profileId) }
@@ -22,6 +30,11 @@ struct NearbyView: View {
     var body: some View {
         NavigationStack {
             List {
+                ForEach(RadioService.allCases, id: \.self) { service in
+                    if let status = appState.radioStatus[service], status.hasPrefix("Retrying") {
+                        Text("\(service.rawValue.capitalized) · \(status)").foregroundStyle(.secondary)
+                    }
+                }
                 if !connectedPeers.isEmpty || !offlineConnections.isEmpty {
                     Section("Already connected") {
                         ForEach(connectedPeers, id: \.profileId) { peer in
@@ -34,14 +47,22 @@ struct NearbyView: View {
                 }
 
                 Section("Not connected") {
-                    if newPeers.isEmpty {
+                    let recent = appState.recentPeers.filter { !appState.isConnected(to: $0.profileId) }
+                    ForEach(recent) { peer in
+                        HStack {
+                            Text("@\(peer.username)")
+                            Spacer()
+                            Text("Recently seen").foregroundStyle(.secondary)
+                        }
+                    }
+                    if newPeers.isEmpty && recent.isEmpty {
                         VStack(spacing: 8) {
                             Image(systemName: "dot.radiowaves.left.and.right")
                                 .font(.title2)
                                 .foregroundStyle(.secondary)
                             Text(appState.nearbyErrorMessage == nil
                                  ? (connectedPeers.isEmpty ? "No nearby users" : "No new nearby users")
-                                 : "Nearby unavailable")
+                                 : "Nearby issue")
                                 .font(.headline)
                             Text(appState.nearbyErrorMessage
                                  ?? "Keep this screen open while looking for people nearby.")
@@ -59,6 +80,32 @@ struct NearbyView: View {
                 }
             }
             .navigationTitle("Nearby")
+            .onAppear { appState.setNearbyVisible(true) }
+            .onDisappear { appState.setNearbyVisible(false) }
+            .refreshable { await MainActor.run { appState.refreshNearby() } }
+            .toolbar {
+                Button { showDiagnostics = true } label: {
+                    Label("Nearby diagnostics", systemImage: "waveform.path.ecg")
+                }
+            }
+            .sheet(isPresented: $showDiagnostics) {
+                NavigationStack {
+                    ScrollView {
+                        Text(report).font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding()
+                    }
+                    .navigationTitle("Nearby diagnostics")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showDiagnostics = false }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Copy logs") { UIPasteboard.general.string = report }
+                        }
+                    }
+                }
+            }
             .alert(
                 "Connection request",
                 isPresented: Binding(
@@ -93,7 +140,7 @@ struct NearbyView: View {
                 }
             }
             Spacer()
-            Text("Not nearby")
+            Text(appState.recentPeers.contains { $0.profileId == profile.id } ? "Recently seen" : "Not nearby")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -133,6 +180,9 @@ struct NearbyView: View {
                 }
             }
             Spacer()
+            if case let .failed(message) = peer.status {
+                Text(message).font(.caption).foregroundStyle(.secondary)
+            }
             switch peer.status {
             case .requesting, .authenticating:
                 ProgressView()
@@ -152,6 +202,9 @@ struct NearbyView: View {
             PeerAvatar(name: peer.username, size: 38)
             Text("@\(peer.username)")
             Spacer()
+            if case let .failed(message) = peer.status {
+                Text(message).font(.caption).foregroundStyle(.secondary)
+            }
             switch peer.status {
             case .available, .failed:
                 Button("Connect") { appState.requestNearbyConnection(to: peer) }

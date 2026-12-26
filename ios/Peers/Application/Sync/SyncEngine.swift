@@ -10,6 +10,7 @@ final class SyncEngine: ObservableObject {
     @Published private(set) var peers: [NearbyPeer] = []
     @Published private(set) var incomingRequest: IncomingNearbyRequest?
     @Published private(set) var errorMessage: String?
+    @Published private(set) var transportError: String?
     @Published private(set) var lastSyncDates: [ProfileID: Date] = [:]
 
     var didEstablishConnection: ((Profile, ProfileConnection, ProfileConnection) -> Void)?
@@ -47,6 +48,152 @@ final class SyncEngine: ObservableObject {
     private var pendingIncomingHandlers: [PeerEndpointID: (Bool) -> Void] = [:]
     private var sessions: [PeerEndpointID: Session] = [:]
     private var syncTimers: [PeerEndpointID: ScheduledTask] = [:]
+    @Published private(set) var recentPeers: [ProfileID: NearbyPeer] = [:]
+    @Published private(set) var events: [String] = []
+    private var expiry: [ProfileID: ScheduledTask] = [:]
+    private var retries: [ProfileID: ScheduledTask] = [:]
+    private var attempts: [ProfileID: Int] = [:]
+    private var blocked: Set<ProfileID> = []
+
+    private func log(_ message: String) {
+        events = Array((events + [ISO8601DateFormatter().string(from: Date()) + " " + message]).suffix(100))
+    }
+
+    private func watchRequest(_ endpoint: String, _ session: Session) {
+        session.deadline = scheduler.schedule(after: 20) { [weak self, weak session] in
+            guard let self, let session, self.sessions[endpoint] === session else { return }
+            self.fail(endpointId: endpoint, message: "Connection timed out.", retry: true)
+        }
+    }
+
+    private func autoConnect(_ id: ProfileID, retry: Bool = false) {
+        guard let local = currentProfile, isExistingConnection?(id) == true,
+              !blocked.contains(id), retries[id] == nil,
+              let target = peers.first(where: { $0.profileId == id }),
+              discoveredEndpoints.contains(target.endpointId),
+              !sessions.values.contains(where: { $0.expectedProfileId == id }) else { return }
+        let count = attempts[id, default: 0]
+        if !retry && count == 0 && local.id < id { connect(to: target); return }
+        // Stagger retries after a shared disconnect so only one peer usually dials.
+        let backoff = [2, 5, 10, 30, 60][min(count, 4)]
+        let delay = retry || count > 0 ? backoff + (local.id > id ? 2 : 0) : Int.random(in: 8...12)
+        if retry { attempts[id] = min(count + 1, 4) }
+        log("Connect in \(delay)s @\(target.username)")
+        retries[id] = scheduler.schedule(after: Double(delay)) { [weak self] in
+            guard let self else { return }
+            self.retries[id] = nil
+            guard let peer = self.peers.first(where: { $0.profileId == id }),
+                  self.discoveredEndpoints.contains(peer.endpointId), !self.blocked.contains(id),
+                  self.isExistingConnection?(id) == true,
+                  !self.sessions.values.contains(where: { $0.expectedProfileId == id }) else { return }
+            self.connect(to: peer)
+        }
+    }
+
+    private var watchdog: ScheduledTask?
+    private var nextScan = Date.distantFuture
+    private var nextReset = Date.distantPast
+    private var visible = false
+    private var announcementData = Data()
+    private var starting: [RadioService: Date] = [:]
+    private var failures: [RadioService: Int] = [:]
+    private var retryAt: [RadioService: Date] = [:]
+    @Published private(set) var radioStatus: [RadioService: String] = [:]
+
+    private func planScan() {
+        nextScan = Date().addingTimeInterval((visible ? 30 : 120) + Double.random(in: -3...3))
+    }
+
+    func setNearbyVisible(_ value: Bool) {
+        visible = value
+        if nextScan > Date() { planScan() }
+        if watchdog != nil { armWatchdog() }
+    }
+
+    func refreshNearby() {
+        for peer in peers where discoveredEndpoints.contains(peer.endpointId) &&
+            isExistingConnection?(peer.profileId) == true && !blocked.contains(peer.profileId) &&
+            !sessions.values.contains(where: { $0.expectedProfileId == peer.profileId }) {
+            connect(to: peer)
+        }
+        radioChanged("Manual refresh")
+    }
+
+    func radioChanged(_ reason: String) {
+        guard transport is RefreshableTransport, watchdog != nil else { return }
+        log(reason)
+        nextScan = .distantPast
+        for service in Array(retryAt.keys) { retryAt[service] = .distantPast }
+        checkRadio()
+    }
+
+    func radioResult(_ service: RadioService, error: String?) {
+        guard starting.removeValue(forKey: service) != nil else { return }
+        if let error {
+            let count = failures[service, default: 0]
+            failures[service] = count + 1
+            let delay = [2, 5, 10, 30, 60][min(count, 4)]
+            retryAt[service] = Date().addingTimeInterval(Double(delay))
+            radioStatus[service] = "Retrying · " + error
+            log("\(service.rawValue) failed: \(error)")
+        } else {
+            failures[service] = 0
+            retryAt[service] = nil
+            radioStatus[service] = "Active"
+            if service == .discovery { transportError = nil }
+            log("\(service.rawValue) active")
+        }
+        armWatchdog()
+    }
+
+    private func armWatchdog() {
+        watchdog?.invalidate()
+        let deadlines = Array(retryAt.values) + [nextScan]
+        let delay = min(10, max(0.1, deadlines.map(\.timeIntervalSinceNow).filter { $0 > 0 }.min() ?? 10))
+        watchdog = scheduler.schedule(after: delay) { [weak self] in self?.checkRadio() }
+    }
+
+    private func markStarting(_ service: RadioService) {
+        starting[service] = Date()
+        retryAt[service] = nil
+        radioStatus[service] = "Starting"
+        log("Starting " + service.rawValue)
+        if service == .discovery {
+            planScan()
+            // The new scan must establish reachability again. Keep live sessions intact.
+            for endpoint in Array(discoveredEndpoints) { expireDiscovery(endpoint) }
+        }
+    }
+
+    private func checkRadio() {
+        guard let radio = transport as? RefreshableTransport else { return }
+        for (service, date) in starting where date.timeIntervalSinceNow <= -20 {
+            radioResult(service, error: "Start timed out")
+        }
+        armWatchdog()
+        guard starting.isEmpty, pendingIncomingHandlers.isEmpty,
+              sessions.values.allSatisfy({ $0.didFinish && $0.exchange == nil }) else { return }
+        let due = RadioService.allCases.filter { service in
+            if let date = retryAt[service] { return date <= Date() }
+            return service == .discovery && nextScan <= Date()
+        }
+        guard !due.isEmpty else { return }
+        let count = due.map { failures[$0, default: 0] }.max() ?? 0
+        if count >= 5 && sessions.isEmpty && nextReset <= Date() {
+            nextReset = Date().addingTimeInterval(300)
+            log("Reset idle transport")
+            radio.stop()
+            RadioService.allCases.forEach(markStarting)
+            radio.start(context: announcementData)
+        } else {
+            let services = count == 3 && sessions.isEmpty ? RadioService.allCases : due
+            for service in services {
+                markStarting(service)
+                radio.restart(service)
+            }
+        }
+    }
+
     private var debounceTimer: ScheduledTask?
     private var maximumWaitTimer: ScheduledTask?
     private var changedEndpoints: Set<PeerEndpointID> = []
@@ -65,9 +212,15 @@ final class SyncEngine: ObservableObject {
                 profileId: profile.id,
                 protocolVersion: Self.protocolVersion
             ))
+            if let radio = transport as? RefreshableTransport, radio.supportsRecovery {
+                announcementData = context
+                RadioService.allCases.forEach(markStarting)
+                armWatchdog()
+            }
             transport.start(context: context)
         } catch {
             errorMessage = error.localizedDescription
+            transportError = errorMessage
         }
     }
 
@@ -76,6 +229,19 @@ final class SyncEngine: ObservableObject {
     }
 
     func stop() {
+        watchdog?.invalidate()
+        watchdog = nil
+        starting.removeAll()
+        failures.removeAll()
+        retryAt.removeAll()
+        radioStatus.removeAll()
+        [expiry, retries].forEach { $0.values.forEach { $0.invalidate() } }
+        expiry.removeAll()
+        retries.removeAll()
+        attempts.removeAll()
+        blocked.removeAll()
+        recentPeers.removeAll()
+        events.removeAll()
         pendingIncomingHandlers.values.forEach { $0(false) }
         transport.stop()
         peers.removeAll()
@@ -83,6 +249,7 @@ final class SyncEngine: ObservableObject {
         discoveredEndpoints.removeAll()
         incomingRequest = nil
         errorMessage = nil
+        transportError = nil
         pendingIncomingHandlers.removeAll()
         syncTimers.values.forEach { $0.invalidate() }
         syncTimers.removeAll()
@@ -93,6 +260,7 @@ final class SyncEngine: ObservableObject {
 
     func requestConnection(to peer: NearbyPeer) {
         guard let current = peers.first(where: { $0.profileId == peer.profileId }) else { return }
+        blocked.remove(current.profileId)
         connect(to: current)
     }
 
@@ -102,6 +270,8 @@ final class SyncEngine: ObservableObject {
             return
         }
         guard !pendingIncomingHandlers.keys.contains(where: { self.peer($0)?.profileId == peer.profileId }) else { return }
+        guard discoveredEndpoints.contains(peer.endpointId) else { return }
+        retries.removeValue(forKey: peer.profileId)?.invalidate()
         syncTimers.removeValue(forKey: peer.endpointId)?.invalidate()
         guard let currentProfile,
               peer.profileId != currentProfile.id,
@@ -112,11 +282,14 @@ final class SyncEngine: ObservableObject {
               )) else { return }
 
         updatePeer(endpointId: peer.endpointId, status: .requesting)
-        sessions[peer.endpointId] = Session(expectedProfileId: peer.profileId)
+        let session = Session(expectedProfileId: peer.profileId)
+        sessions[peer.endpointId] = session
+        log("Request @\(peer.username)")
+        watchRequest(peer.endpointId, session)
         publishPeers()
-        transport.requestConnection(to: peer.endpointId, using: context) { [weak self] error in
-            guard let error else { return }
-            self?.fail(endpointId: peer.endpointId, message: error.localizedDescription)
+        transport.requestConnection(to: peer.endpointId, using: context) { [weak self, weak session] error in
+            guard let error, let session, self?.sessions[peer.endpointId] === session, session.localChallenge == nil else { return }
+            self?.fail(endpointId: peer.endpointId, message: error.localizedDescription, retry: true)
         }
     }
 
@@ -127,7 +300,9 @@ final class SyncEngine: ObservableObject {
 
         incomingRequest = nil
         if accept {
-            sessions[request.endpointId] = Session(expectedProfileId: request.profileId)
+            let session = Session(expectedProfileId: request.profileId)
+            sessions[request.endpointId] = session
+            watchRequest(request.endpointId, session)
             updatePeer(endpointId: request.endpointId, status: .authenticating)
         }
         publishPeers()
@@ -203,7 +378,7 @@ final class SyncEngine: ObservableObject {
                 let encodedPacket = try JSONEncoder().encode(packet)
                 transport.send(encodedPacket, to: endpointId) { [weak self, weak session] error in
                     guard let error, let session, self?.sessions[endpointId] === session else { return }
-                    self?.fail(endpointId: endpointId, message: error.localizedDescription)
+                    self?.fail(endpointId: endpointId, message: error.localizedDescription, retry: true)
                 }
             }
         } catch {
@@ -213,7 +388,7 @@ final class SyncEngine: ObservableObject {
 
     private func beginAuthentication(endpointId: PeerEndpointID) {
         guard let profile = currentProfile else { return }
-        let session = sessions[endpointId] ?? Session(expectedProfileId: nil)
+        guard let session = sessions[endpointId], session.localChallenge == nil else { return }
         session.localChallenge = randomChallenge()
         sessions[endpointId] = session
         updatePeer(endpointId: endpointId, status: .authenticating)
@@ -330,7 +505,7 @@ final class SyncEngine: ObservableObject {
         session.deadline = scheduler.schedule(after: timing.inactivity) { [weak self, weak session] in
             guard let self, let session, self.sessions[endpoint] === session else { return }
             if session.exchange != nil { self.didCompleteSync?(endpoint, false) }
-            self.fail(endpointId: endpoint, message: "Nearby transfer timed out.")
+            self.fail(endpointId: endpoint, message: "Nearby transfer timed out.", retry: true)
         }
     }
 
@@ -532,6 +707,10 @@ final class SyncEngine: ObservableObject {
 
         session.deadline?.invalidate()
         session.didFinish = true
+        attempts[profile.id] = nil
+        blocked.remove(profile.id)
+        errorMessage = nil
+        log("Authenticated @\(profile.username)")
         updatePeer(endpointId: endpointId, status: .connected)
         didEstablishConnection?(profile, localConnection, remoteConnection)
         if currentProfile.id < profile.id {
@@ -550,22 +729,19 @@ final class SyncEngine: ObservableObject {
         let syncId = UUID()
         session.exchange = Exchange(syncId)
         updatePeer(endpointId: endpointId, status: .syncing)
+        log("Sync \(reason.rawValue) \(endpointId)")
         didStartSync?(endpointId, reason)
         send(.syncStart(id: syncId), to: endpointId)
     }
 
     private func finishSync(endpointId: PeerEndpointID, succeeded: Bool) {
+        log("Sync \(succeeded ? "completed" : "failed") \(endpointId)")
         didCompleteSync?(endpointId, succeeded)
         // Also retry failed exchanges at the fallback interval, avoiding a hot loop.
         scheduleNextSync(endpointId: endpointId)
         guard let session = sessions[endpointId], let reason = session.followUpReason else { return }
         session.followUpReason = nil
         beginSync(endpointId: endpointId, reason: reason)
-    }
-
-    private func scheduleAutomaticConnection(to peer: NearbyPeer) {
-        guard !sessions.values.contains(where: { $0.expectedProfileId == peer.profileId }) else { return }
-        connect(to: peer)
     }
 
     private func recordSuccessfulSync(with profileId: ProfileID) {
@@ -604,13 +780,25 @@ final class SyncEngine: ObservableObject {
     }
 
     private func rememberPeer(_ peer: NearbyPeer) {
+        expiry.removeValue(forKey: peer.profileId)?.invalidate()
+        recentPeers[peer.profileId] = nil
         endpointPeers.removeAll { $0.endpointId == peer.endpointId }
         endpointPeers.append(peer)
         publishPeers()
     }
 
     private func removePeer(_ endpointId: PeerEndpointID) {
+        guard let lost = peer(endpointId) else { return }
         endpointPeers.removeAll { $0.endpointId == endpointId }
+        if !endpointPeers.contains(where: { $0.profileId == lost.profileId }) {
+            let id = lost.profileId
+            recentPeers[id] = lost
+            expiry[id] = scheduler.schedule(after: 20) { [weak self] in
+                self?.recentPeers[id] = nil
+                self?.expiry[id] = nil
+                self?.attempts[id] = nil
+            }
+        }
         publishPeers()
     }
 
@@ -624,7 +812,13 @@ final class SyncEngine: ObservableObject {
         publishPeers()
     }
 
-    private func fail(endpointId: PeerEndpointID, message: String) {
+    private func fail(endpointId: PeerEndpointID, message: String, retry: Bool = false) {
+        let id = peer(endpointId)?.profileId
+        log("Failed \(endpointId) \(message)")
+        if let id, !retry, isExistingConnection?(id) == true {
+            blocked.insert(id)
+            retries.removeValue(forKey: id)?.invalidate()
+        }
         updatePeer(endpointId: endpointId, status: .failed(message))
         errorMessage = message
         sessions.removeValue(forKey: endpointId)?.deadline?.invalidate()
@@ -632,17 +826,24 @@ final class SyncEngine: ObservableObject {
         else { publishPeers() }
         syncTimers.removeValue(forKey: endpointId)?.invalidate()
         transport.disconnect(from: endpointId)
+        if retry, let id { autoConnect(id, retry: true) }
     }
 }
 
 extension SyncEngine: PeerTransportDelegate {
-    func transportDidFail(_ error: Error) { errorMessage = error.localizedDescription }
+    func transportDidFail(_ error: Error) {
+        log("Transport error: \(error.localizedDescription)")
+        errorMessage = error.localizedDescription
+        transportError = errorMessage
+    }
 
     func transportDidFind(_ endpointID: PeerEndpointID, context: Data) {
         guard let announcement = try? JSONDecoder().decode(Announcement.self, from: context),
               TextLimit.username.acceptsSigned(announcement.username),
               announcement.protocolVersion == Self.protocolVersion,
               announcement.profileId != currentProfile?.id else { return }
+        transportError = nil
+        log("Found @\(announcement.username) \(endpointID)")
         discoveredEndpoints.insert(endpointID)
 
         let found = NearbyPeer(
@@ -653,14 +854,15 @@ extension SyncEngine: PeerTransportDelegate {
         )
         rememberPeer(found)
 
-        guard isExistingConnection?(announcement.profileId) == true,
-              let currentProfile,
-              currentProfile.id < announcement.profileId
-        else { return }
-        scheduleAutomaticConnection(to: found)
+        autoConnect(announcement.profileId)
     }
 
     func transportDidLose(_ endpointID: PeerEndpointID) {
+        log("Lost \(endpointID)")
+        expireDiscovery(endpointID)
+    }
+
+    private func expireDiscovery(_ endpointID: PeerEndpointID) {
         discoveredEndpoints.remove(endpointID)
         // Discovery loss alone does not end an established or pending connection.
         guard sessions[endpointID] == nil, pendingIncomingHandlers[endpointID] == nil else { return }
@@ -693,12 +895,27 @@ extension SyncEngine: PeerTransportDelegate {
             connectionRequestHandler(false)
             return
         }
+        log("Incoming @\(announcement.username) \(endpointID)")
+        if let known = peer(endpointID), known.profileId != announcement.profileId {
+            connectionRequestHandler(false)
+            return
+        }
         if peer(endpointID) == nil {
             rememberPeer(NearbyPeer(endpointId: endpointID, profileId: announcement.profileId,
                                    username: announcement.username, status: .available))
         }
         if isExistingConnection?(announcement.profileId) == true {
-            sessions[endpointID] = Session(expectedProfileId: announcement.profileId)
+            if let active = sessions[endpointID] {
+                guard active.localChallenge == nil, let local = currentProfile, local.id > announcement.profileId else {
+                    connectionRequestHandler(false)
+                    return
+                }
+                active.deadline?.invalidate()
+            }
+            retries.removeValue(forKey: announcement.profileId)?.invalidate()
+            let session = Session(expectedProfileId: announcement.profileId)
+            sessions[endpointID] = session
+            watchRequest(endpointID, session)
             updatePeer(endpointId: endpointID, status: .authenticating)
             connectionRequestHandler(true)
             return
@@ -745,6 +962,7 @@ extension SyncEngine: PeerTransportDelegate {
     }
 
     func transportDidChange(to state: PeerConnectionState, for endpointID: PeerEndpointID) {
+        log("\(state) \(endpointID)")
         switch state {
         case .connected:
             beginAuthentication(endpointId: endpointID)
@@ -758,14 +976,13 @@ extension SyncEngine: PeerTransportDelegate {
             syncTimers.removeValue(forKey: endpointID)?.invalidate()
             if !discoveredEndpoints.contains(endpointID) {
                 removePeer(endpointID)
-            } else {
-                updatePeer(endpointId: endpointID, status: .available)
+            } else if let previous = peer(endpointID) {
+                switch previous.status {
+                case .failed: break // Keep the reason visible until the next attempt.
+                default: updatePeer(endpointId: endpointID, status: .available)
+                }
             }
-            if let nearbyPeer = peers.first(where: { $0.profileId == departedProfileId }),
-               isExistingConnection?(nearbyPeer.profileId) == true,
-               let currentProfile, currentProfile.id < nearbyPeer.profileId {
-                scheduleAutomaticConnection(to: nearbyPeer)
-            }
+            if let departedProfileId { autoConnect(departedProfileId, retry: true) }
         case .connecting:
             updatePeer(endpointId: endpointID, status: .authenticating)
         }

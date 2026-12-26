@@ -45,6 +45,11 @@ class MainActivity : ComponentActivity() {
         else requestNearbyPermissions()
     }
 
+    override fun onStart() {
+        super.onStart()
+        peers?.nearbyForeground()
+    }
+
     private fun requestNearbyPermissions() { permissionRequest.launch(nearbyPermissions().toTypedArray()) }
     private fun startApplication() {
         startupError = null

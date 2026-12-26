@@ -15,7 +15,13 @@ interface PeerTransport {
 }
 
 enum class PeerConnectionState { CONNECTING, CONNECTED, REJECTED, DISCONNECTED }
+enum class RadioService { ADVERTISING, DISCOVERY }
+interface RefreshableTransport : PeerTransport {
+    fun restart(service: RadioService)
+}
 interface PeerTransportDelegate {
+    fun radioResult(service: RadioService, error: String?)
+    fun radioChanged(reason: String)
     fun didFail(error: Exception)
     fun didFind(endpoint: String, context: ByteArray)
     fun didLose(endpoint: String)
@@ -43,5 +49,8 @@ enum class PeerStatus(val value: String) {
 data class NearbyPeer(val endpointId: String, val profileId: String, val username: String,
                       val status: PeerStatus = PeerStatus.AVAILABLE, val error: String? = null)
 data class IncomingNearbyRequest(val endpointId: String, val profileId: String, val username: String)
-data class PeerState(val peers: List<NearbyPeer> = emptyList(), val incomingRequest: IncomingNearbyRequest? = null,
+data class PeerState(val transportError: String? = null,
+                     val radio: Map<RadioService, String> = emptyMap(),
+                     val recent: Map<String, NearbyPeer> = emptyMap(), val events: List<String> = emptyList(),
+                     val peers: List<NearbyPeer> = emptyList(), val incomingRequest: IncomingNearbyRequest? = null,
                      val error: String? = null, val lastSyncDates: Map<String, Long> = emptyMap())

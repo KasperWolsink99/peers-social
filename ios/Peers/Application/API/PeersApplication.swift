@@ -125,8 +125,15 @@ final class PeersApplication: ObservableObject {
         bootstrapStorage()
     }
 
+    var recentPeers: [NearbyPeer] { Array(syncEngine.recentPeers.values) }
+    var radioStatus: [RadioService: String] { syncEngine.radioStatus }
+    var nearbyEvents: [String] { syncEngine.events }
+    func refreshNearby() { syncEngine.refreshNearby() }
+    func setNearbyVisible(_ visible: Bool) { syncEngine.setNearbyVisible(visible) }
+
     var nearbyPeers: [NearbyPeer] { syncEngine.peers }
     var incomingNearbyRequest: IncomingNearbyRequest? { syncEngine.incomingRequest }
+    var transportError: String? { syncEngine.transportError }
     var nearbyErrorMessage: String? { syncEngine.errorMessage }
 
     func lastSyncDate(for profileId: ProfileID) -> Date? {

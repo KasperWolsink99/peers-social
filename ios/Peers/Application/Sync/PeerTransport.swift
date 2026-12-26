@@ -21,7 +21,16 @@ protocol PeerTransport: AnyObject {
     func disconnect(from endpoint: PeerEndpointID)
 }
 
+enum RadioService: String, CaseIterable { case advertising, discovery }
+
+protocol RefreshableTransport: PeerTransport {
+    var supportsRecovery: Bool { get }
+    func restart(_ service: RadioService)
+}
+
 protocol PeerTransportDelegate: AnyObject {
+    func radioResult(_ service: RadioService, error: String?)
+    func radioChanged(_ reason: String)
     func transportDidFail(_ error: Error)
     func transportDidFind(_ endpoint: PeerEndpointID, context: Data)
     func transportDidLose(_ endpoint: PeerEndpointID)

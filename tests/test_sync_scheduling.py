@@ -269,3 +269,46 @@ def test_stalled_exchange_expires_and_reconnects(peer_apps, photo_bytes):
     wait_synced(alice)
     wait_synced(bob)
     assert not bob.peers().get("incomingRequest")
+
+
+def separated_friends(peer_apps):
+    alice, bob, relay = connected(peer_apps)
+    relay.set_nearby("alice", "bob", False)
+    for app in (alice, bob):
+        wait_until(app.peers, lambda state: not state["peers"])
+    ordered = sorted([(alice, "alice"), (bob, "bob")], key=lambda pair: pair[0].get_profile()["id"])
+    return ordered[0], ordered[1], relay
+
+
+@pytest.mark.parametrize("fault", [None, "fail", "stall"], ids=["one-way", "transient", "timeout"])
+def test_one_way_rediscovery_recovers(peer_apps, photo_bytes, fault):
+    lower, higher, relay = separated_friends(peer_apps)
+    # Only the fallback initiator sees the peer in the one-way case.
+    (observer, source), (other, target) = (higher, lower) if fault is None else (lower, higher)
+    post = observer.create_post("After one-way discovery", photo_bytes)
+    before = len(relay.requests())
+    relay.rediscover(source, target, fault=fault)
+    if fault:
+        wait_until(observer.peers, lambda state: bool(state.get("error")), timeout=26)
+    wait_post(other, post)
+    wait_synced(observer)
+    wait_synced(other)
+    assert relay.requests()[before:] == [(source, target)] * (2 if fault else 1)
+    assert not observer.peers().get("error")
+    assert not other.peers().get("incomingRequest")
+
+
+def test_rejected_reconnect_requires_manual_retry(peer_apps):
+    (observer, source), (other, target), relay = separated_friends(peer_apps)
+    before = len(relay.requests())
+    relay.rediscover(source, target, fault="reject")
+    wait_until(observer.peers, lambda state: bool(state.get("error")))
+    # Observe past the first transient retry deadline.
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        assert relay.requests()[before:] == [(source, target)]
+        time.sleep(0.1)
+    observer.connect(target)
+    wait_synced(observer)
+    wait_synced(other)
+    assert not observer.peers().get("error")

@@ -44,6 +44,8 @@ class PeerRelay:
         self._peers: dict[str, Peer] = {}
         self._visible: set[frozenset[str]] = set()
         self._links: dict[frozenset[str], Link] = {}
+        self._next_request: dict[frozenset[str], str] = {}
+        self._requests: list[tuple[str, str]] = []
         self._held: dict[frozenset[str], list[tuple[str, dict]]] = {}
         self._captures: dict[frozenset[str], list[tuple[str, str]]] = {}
         self._writers: set[asyncio.StreamWriter] = set()
@@ -99,6 +101,22 @@ class PeerRelay:
         if first == second:
             raise ValueError("A peer cannot discover itself")
         return self._call(self._set_nearby(first, second, nearby))
+
+    def rediscover(self, observer: str, other: str, *, fault: str | None = None):
+        """Restore reachability but send a single, one-way discovery callback."""
+        async def change():
+            pair = frozenset((observer, other))
+            assert pair not in self._visible and fault in (None, "fail", "stall", "reject")
+            self._visible.add(pair)
+            if fault:
+                self._next_request[pair] = fault
+            self._emit(observer, type="found", endpoint=other, context=self._peers[other].context)
+        self._call(change())
+
+    def requests(self):
+        async def snapshot():
+            return list(self._requests)
+        return self._call(snapshot())
 
     def capture_payloads(self, first: str, second: str):
         """Start recording opaque payloads for a single link."""
@@ -263,6 +281,11 @@ class PeerRelay:
 
         if kind == "request":
             context = self._bytes(frame, "context")
+            self._requests.append((peer.endpoint, endpoint))
+            fault = self._next_request.pop(pair, None)
+            if fault == "fail":
+                ack("Transient connection failure")
+                return
             if endpoint == peer.endpoint or endpoint not in self._peers or pair not in self._visible:
                 ack("Peer is not discoverable")
                 return
@@ -273,6 +296,11 @@ class PeerRelay:
             self._links[pair] = link
             ack()
             self._emit(peer.endpoint, type="connecting", endpoint=endpoint, link=link.id)
+            if fault == "stall":
+                return
+            if fault == "reject":
+                self._end(pair, "rejected")
+                return
             self._emit(endpoint, type="incoming", endpoint=peer.endpoint, link=link.id, context=context)
             return
 

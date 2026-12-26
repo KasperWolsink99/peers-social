@@ -677,6 +677,10 @@ class PeersApplication(
     override fun close() { syncEngine.close(); repositories?.close(); repositories = null }
 
     @Synchronized
+    fun nearbyForeground() = syncEngine.radioChanged("Foreground")
+    fun refreshNearby() = syncEngine.refreshNearby()
+    fun setNearbyVisible(value: Boolean) = syncEngine.setNearbyVisible(value)
+    @Synchronized
     fun requestNearbyConnection(endpoint: String) = syncEngine.requestConnection(endpoint)
     @Synchronized
     fun respondToNearbyRequest(accept: Boolean) = syncEngine.respondToIncomingRequest(accept)
