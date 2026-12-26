@@ -1,10 +1,24 @@
 import SwiftUI
 
+struct FeedTabTaps {
+    private var lastTap: TimeInterval?
+
+    mutating func record(isFeed: Bool, now: TimeInterval) -> Bool {
+        let doubleTap = isFeed && lastTap.map { now - $0 <= 0.35 } == true
+        lastTap = isFeed && !doubleTap ? now : nil
+        return doubleTap
+    }
+}
+
 struct MainView: View {
     @ObservedObject var appState: AppState
     let profile: Profile
 
-    @State private var tab = 0
+    private enum Tab { case feed, nearby, activity, profile }
+    @State private var selectedTab = Tab.feed
+    @State private var feedTaps = FeedTabTaps()
+    @State private var scrollRequest = 0
+
     @State private var feedVisit = 0
     @State private var activityVisible = false
     @State private var visitSeen: Int64 = 0
@@ -12,32 +26,41 @@ struct MainView: View {
 
     private func recordVisit() {
         do {
-            if tab == 0 { try appState.closePostBatch() }
-            if tab == 2 && activityVisible { try appState.markActivitySeen(appState.activity.latest) }
+            if selectedTab == .feed { try appState.closePostBatch() }
+            if selectedTab == .activity && activityVisible { try appState.markActivitySeen(appState.activity.latest) }
         } catch { activityError = error.localizedDescription }
     }
 
     var body: some View {
-        TabView(selection: $tab) {
-            FeedView(appState: appState, profile: profile)
+        TabView(selection: Binding(
+            get: { selectedTab },
+            set: { tab in
+                selectedTab = tab
+                if feedTaps.record(isFeed: tab == .feed, now: ProcessInfo.processInfo.systemUptime) {
+                    scrollRequest += 1
+                }
+            }
+        )) {
+            FeedView(appState: appState, profile: profile, scrollRequest: scrollRequest)
                 .id(feedVisit)
                 .tabItem {
                     Label("Feed", systemImage: "house.fill")
                 }
-                .tag(0)
+                .tag(Tab.feed)
+
             NearbyView(appState: appState)
                 .tabItem {
                     Label("Nearby", systemImage: "dot.radiowaves.left.and.right")
                 }
-                .tag(1)
+                .tag(Tab.nearby)
             ActivityView(appState: appState, profile: profile, seen: visitSeen, visible: $activityVisible) {
                 appState.showNewPosts()
                 feedVisit += 1
-                tab = 0
+                selectedTab = .feed
             }
             .tabItem { Label("Activity", systemImage: "bell.fill") }
             .badge(appState.activity.unseen ? Text("•") : nil)
-            .tag(2)
+            .tag(Tab.activity)
 
             NavigationStack {
                 ProfileView(
@@ -49,18 +72,18 @@ struct MainView: View {
                 .tabItem {
                     Label("Profile", systemImage: "person.crop.circle.fill")
                 }
-                .tag(3)
+                .tag(Tab.profile)
         }
         .onAppear { recordVisit() }
-        .onChange(of: tab) { selection in
-            if selection == 2 { visitSeen = appState.activity.seen }
+        .onChange(of: selectedTab) { selection in
+            if selection == .activity { visitSeen = appState.activity.seen }
             recordVisit()
         }
         .onChange(of: activityVisible) { visible in
-            if visible && tab == 2 { recordVisit() }
+            if visible && selectedTab == .activity { recordVisit() }
         }
         .onChange(of: appState.activity.latest) { _ in
-            if tab == 2 { recordVisit() }
+            if selectedTab == .activity { recordVisit() }
         }
         .alert("Couldn’t save activity", isPresented: Binding(
             get: { activityError != nil }, set: { if !$0 { activityError = nil } }
