@@ -1,7 +1,10 @@
 import Foundation
 import SQLite
 
-enum DatabaseSchema {
+// Keep the V1 declarations frozen. Introduce separate live mappings when they diverge.
+typealias DatabaseSchema = BaselineSchema
+
+enum BaselineSchema {
     enum Profiles {
         static let table = Table("profiles")
         static let id = SQLite.Expression<String>("id")
@@ -102,121 +105,159 @@ final class DatabaseManager {
             databaseDirectory.appendingPathComponent("peers.sqlite3").path
         )
         try connection.execute("PRAGMA foreign_keys = ON")
-        try createSchema()
+        try DatabaseMigrations.apply(to: connection)
+    }
+}
+
+private enum DatabaseMigrations {
+    // Position is the version, starting at 1. Append only.
+    static let migrations: [(Connection) throws -> Void] = [baseline, feedIndexes, authorIndexes]
+
+    static func apply(to connection: Connection) throws {
+        try connection.transaction(.immediate) {
+            guard let version = try connection.scalar("PRAGMA user_version") as? Int64,
+                  (0...Int64(migrations.count)).contains(version) else {
+                throw failure("Unsupported Peers database version")
+            }
+            for index in Int(version)..<migrations.count {
+                try migrations[index](connection)
+                try connection.execute("PRAGMA user_version = \(index + 1)")
+            }
+        }
     }
 
-    private func createSchema() throws {
-        try connection.run(DatabaseSchema.Profiles.table.create(ifNotExists: true) { table in
-            table.column(DatabaseSchema.Profiles.id, primaryKey: true)
-            table.column(DatabaseSchema.Profiles.username)
-            table.column(DatabaseSchema.Profiles.name)
-            table.column(DatabaseSchema.Profiles.bio)
-            table.column(DatabaseSchema.Profiles.postVisibility)
-            table.column(DatabaseSchema.Profiles.connectionCount, defaultValue: 0)
-            table.column(DatabaseSchema.Profiles.publicKey)
-            table.column(DatabaseSchema.Profiles.revision)
-            table.column(DatabaseSchema.Profiles.formatVersion)
-            table.column(DatabaseSchema.Profiles.signature)
-        })
+    private static func failure(_ message: String) -> NSError {
+        NSError(domain: "Peers.Database", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+    }
 
-        try connection.run(DatabaseSchema.Posts.table.create(ifNotExists: true) { table in
-            table.column(DatabaseSchema.Posts.id, primaryKey: true)
-            table.column(DatabaseSchema.Posts.posterId)
-            table.column(DatabaseSchema.Posts.description)
-            table.column(DatabaseSchema.Posts.postVisibility)
-            table.column(DatabaseSchema.Posts.images)
-            table.column(DatabaseSchema.Posts.receivedAt)
-            table.column(DatabaseSchema.Posts.createdAt)
-            table.column(DatabaseSchema.Posts.formatVersion)
-            table.column(DatabaseSchema.Posts.signature)
-        })
-
-        for column in ["receivedAt", "createdAt"] {
-            try connection.execute("CREATE INDEX IF NOT EXISTS feed_\(column) ON posts(\(column) DESC, id DESC)")
-            try connection.execute("CREATE INDEX IF NOT EXISTS author_\(column) ON posts(posterId, \(column) DESC, id DESC)")
+    private static func baseline(_ connection: Connection) throws {
+        if let existing = try tableDefinitions(connection) {
+            let reference = try Connection(.inMemory)
+            try createBaseline(reference)
+            guard existing == (try tableDefinitions(reference)) else {
+                throw failure("Unrecognized unversioned Peers database")
+            }
         }
+        try createBaseline(connection)
+    }
+
+    private static func tableDefinitions(_ connection: Connection) throws -> String? {
+        try connection.scalar("""
+            SELECT group_concat(sql, char(10)) FROM (
+                SELECT sql FROM sqlite_master WHERE type = 'table'
+                AND name NOT GLOB 'sqlite_*' ORDER BY name
+            )
+            """) as? String
+    }
+
+    private static func createBaseline(_ connection: Connection) throws {
+        try connection.run(BaselineSchema.Profiles.table.create(ifNotExists: true) { table in
+            table.column(BaselineSchema.Profiles.id, primaryKey: true)
+            table.column(BaselineSchema.Profiles.username)
+            table.column(BaselineSchema.Profiles.name)
+            table.column(BaselineSchema.Profiles.bio)
+            table.column(BaselineSchema.Profiles.postVisibility)
+            table.column(BaselineSchema.Profiles.connectionCount, defaultValue: 0)
+            table.column(BaselineSchema.Profiles.publicKey)
+            table.column(BaselineSchema.Profiles.revision)
+            table.column(BaselineSchema.Profiles.formatVersion)
+            table.column(BaselineSchema.Profiles.signature)
+        })
+
+        try connection.run(BaselineSchema.Posts.table.create(ifNotExists: true) { table in
+            table.column(BaselineSchema.Posts.id, primaryKey: true)
+            table.column(BaselineSchema.Posts.posterId)
+            table.column(BaselineSchema.Posts.description)
+            table.column(BaselineSchema.Posts.postVisibility)
+            table.column(BaselineSchema.Posts.images)
+            table.column(BaselineSchema.Posts.receivedAt)
+            table.column(BaselineSchema.Posts.createdAt)
+            table.column(BaselineSchema.Posts.formatVersion)
+            table.column(BaselineSchema.Posts.signature)
+        })
+
         try connection.execute("""
             CREATE TABLE IF NOT EXISTS postFiles (
                 postId TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
                 name TEXT NOT NULL, PRIMARY KEY(postId, name)
             )
             """)
-        try connection.run(DatabaseSchema.ProfilePhotos.table.create(ifNotExists: true) { table in
-            table.column(DatabaseSchema.ProfilePhotos.profileId, primaryKey: true)
-            table.column(DatabaseSchema.ProfilePhotos.imageHash)
-            table.column(DatabaseSchema.ProfilePhotos.revision)
-            table.column(DatabaseSchema.ProfilePhotos.formatVersion)
-            table.column(DatabaseSchema.ProfilePhotos.signature)
-            table.foreignKey(DatabaseSchema.ProfilePhotos.profileId,
-                             references: DatabaseSchema.Profiles.table,
-                             DatabaseSchema.Profiles.id, delete: .cascade)
+        try connection.run(BaselineSchema.ProfilePhotos.table.create(ifNotExists: true) { table in
+            table.column(BaselineSchema.ProfilePhotos.profileId, primaryKey: true)
+            table.column(BaselineSchema.ProfilePhotos.imageHash)
+            table.column(BaselineSchema.ProfilePhotos.revision)
+            table.column(BaselineSchema.ProfilePhotos.formatVersion)
+            table.column(BaselineSchema.ProfilePhotos.signature)
+            table.foreignKey(BaselineSchema.ProfilePhotos.profileId,
+                             references: BaselineSchema.Profiles.table,
+                             BaselineSchema.Profiles.id, delete: .cascade)
         })
 
-        try connection.run(DatabaseSchema.Likes.table.create(ifNotExists: true) { table in
-            table.column(DatabaseSchema.Likes.postId)
-            table.column(DatabaseSchema.Likes.profileId)
-            table.column(DatabaseSchema.Likes.isLiked)
-            table.column(DatabaseSchema.Likes.sequence)
-            table.column(DatabaseSchema.Likes.formatVersion)
-            table.column(DatabaseSchema.Likes.signature)
-            table.primaryKey(DatabaseSchema.Likes.postId, DatabaseSchema.Likes.profileId)
+        try connection.run(BaselineSchema.Likes.table.create(ifNotExists: true) { table in
+            table.column(BaselineSchema.Likes.postId)
+            table.column(BaselineSchema.Likes.profileId)
+            table.column(BaselineSchema.Likes.isLiked)
+            table.column(BaselineSchema.Likes.sequence)
+            table.column(BaselineSchema.Likes.formatVersion)
+            table.column(BaselineSchema.Likes.signature)
+            table.primaryKey(BaselineSchema.Likes.postId, BaselineSchema.Likes.profileId)
             table.foreignKey(
-                DatabaseSchema.Likes.postId,
-                references: DatabaseSchema.Posts.table,
-                DatabaseSchema.Posts.id,
+                BaselineSchema.Likes.postId,
+                references: BaselineSchema.Posts.table,
+                BaselineSchema.Posts.id,
                 delete: .cascade
             )
             table.foreignKey(
-                DatabaseSchema.Likes.profileId,
-                references: DatabaseSchema.Profiles.table,
-                DatabaseSchema.Profiles.id,
+                BaselineSchema.Likes.profileId,
+                references: BaselineSchema.Profiles.table,
+                BaselineSchema.Profiles.id,
                 delete: .cascade
             )
         })
 
-        try connection.run(DatabaseSchema.Connections.table.create(ifNotExists: true) { table in
-            table.column(DatabaseSchema.Connections.profileId)
-            table.column(DatabaseSchema.Connections.connectedProfileId)
-            table.column(DatabaseSchema.Connections.isConnected)
-            table.column(DatabaseSchema.Connections.sequence)
-            table.column(DatabaseSchema.Connections.formatVersion)
-            table.column(DatabaseSchema.Connections.signature)
+        try connection.run(BaselineSchema.Connections.table.create(ifNotExists: true) { table in
+            table.column(BaselineSchema.Connections.profileId)
+            table.column(BaselineSchema.Connections.connectedProfileId)
+            table.column(BaselineSchema.Connections.isConnected)
+            table.column(BaselineSchema.Connections.sequence)
+            table.column(BaselineSchema.Connections.formatVersion)
+            table.column(BaselineSchema.Connections.signature)
             table.primaryKey(
-                DatabaseSchema.Connections.profileId,
-                DatabaseSchema.Connections.connectedProfileId
+                BaselineSchema.Connections.profileId,
+                BaselineSchema.Connections.connectedProfileId
             )
             table.foreignKey(
-                DatabaseSchema.Connections.profileId,
-                references: DatabaseSchema.Profiles.table,
-                DatabaseSchema.Profiles.id,
+                BaselineSchema.Connections.profileId,
+                references: BaselineSchema.Profiles.table,
+                BaselineSchema.Profiles.id,
                 delete: .cascade
             )
             table.foreignKey(
-                DatabaseSchema.Connections.connectedProfileId,
-                references: DatabaseSchema.Profiles.table,
-                DatabaseSchema.Profiles.id,
+                BaselineSchema.Connections.connectedProfileId,
+                references: BaselineSchema.Profiles.table,
+                BaselineSchema.Profiles.id,
                 delete: .cascade
             )
         })
 
-        try connection.run(DatabaseSchema.Comments.table.create(ifNotExists: true) { table in
-            table.column(DatabaseSchema.Comments.id, primaryKey: true)
-            table.column(DatabaseSchema.Comments.postId)
-            table.column(DatabaseSchema.Comments.authorId)
-            table.column(DatabaseSchema.Comments.body)
-            table.column(DatabaseSchema.Comments.createdAt)
-            table.column(DatabaseSchema.Comments.formatVersion)
-            table.column(DatabaseSchema.Comments.signature)
+        try connection.run(BaselineSchema.Comments.table.create(ifNotExists: true) { table in
+            table.column(BaselineSchema.Comments.id, primaryKey: true)
+            table.column(BaselineSchema.Comments.postId)
+            table.column(BaselineSchema.Comments.authorId)
+            table.column(BaselineSchema.Comments.body)
+            table.column(BaselineSchema.Comments.createdAt)
+            table.column(BaselineSchema.Comments.formatVersion)
+            table.column(BaselineSchema.Comments.signature)
             table.foreignKey(
-                DatabaseSchema.Comments.postId,
-                references: DatabaseSchema.Posts.table,
-                DatabaseSchema.Posts.id,
+                BaselineSchema.Comments.postId,
+                references: BaselineSchema.Posts.table,
+                BaselineSchema.Posts.id,
                 delete: .cascade
             )
             table.foreignKey(
-                DatabaseSchema.Comments.authorId,
-                references: DatabaseSchema.Profiles.table,
-                DatabaseSchema.Profiles.id,
+                BaselineSchema.Comments.authorId,
+                references: BaselineSchema.Profiles.table,
+                BaselineSchema.Profiles.id,
                 delete: .cascade
             )
         })
@@ -238,10 +279,21 @@ final class DatabaseManager {
         try connection.execute("CREATE INDEX IF NOT EXISTS comments_postId ON comments(postId)")
         try connection.execute("CREATE INDEX IF NOT EXISTS connections_profileId ON connections(profileId)")
 
-        try connection.run(DatabaseSchema.AppState.table.create(ifNotExists: true) { table in
-            table.column(DatabaseSchema.AppState.key, primaryKey: true)
-            table.column(DatabaseSchema.AppState.value)
+        try connection.run(BaselineSchema.AppState.table.create(ifNotExists: true) { table in
+            table.column(BaselineSchema.AppState.key, primaryKey: true)
+            table.column(BaselineSchema.AppState.value)
         })
     }
 
+    private static func feedIndexes(_ connection: Connection) throws {
+        for column in ["receivedAt", "createdAt"] {
+            try connection.execute("CREATE INDEX IF NOT EXISTS feed_\(column) ON posts(\(column) DESC, id DESC)")
+        }
+    }
+
+    private static func authorIndexes(_ connection: Connection) throws {
+        for column in ["receivedAt", "createdAt"] {
+            try connection.execute("CREATE INDEX IF NOT EXISTS author_\(column) ON posts(posterId, \(column) DESC, id DESC)")
+        }
+    }
 }

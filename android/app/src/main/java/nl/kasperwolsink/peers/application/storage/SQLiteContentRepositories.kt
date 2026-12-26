@@ -19,37 +19,6 @@ import nl.kasperwolsink.peers.application.domain.Like
 import nl.kasperwolsink.peers.application.domain.Post
 import nl.kasperwolsink.peers.application.domain.PostVisibility
 
-internal fun createContentSchema(database: SQLiteDatabase) {
-    database.execSQL("""CREATE TABLE IF NOT EXISTS posts (
-        id TEXT PRIMARY KEY NOT NULL, poster_id TEXT NOT NULL REFERENCES profiles(id),
-        description TEXT NOT NULL, post_visibility INTEGER NOT NULL CHECK(post_visibility IN (1, 2)),
-        images TEXT NOT NULL, received_at INTEGER NOT NULL,
-        created_at INTEGER NOT NULL, format_version INTEGER NOT NULL, signature BLOB NOT NULL)""")
-    for (column in listOf("received_at", "created_at")) {
-        database.execSQL("CREATE INDEX IF NOT EXISTS feed_$column ON posts($column DESC, id DESC)")
-        database.execSQL("CREATE INDEX IF NOT EXISTS author_$column ON posts(poster_id, $column DESC, id DESC)")
-    }
-    database.execSQL("CREATE TABLE IF NOT EXISTS feed_settings (id INTEGER PRIMARY KEY, sort TEXT NOT NULL)")
-    database.execSQL("""CREATE TABLE IF NOT EXISTS post_files (
-        post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE, name TEXT NOT NULL,
-        PRIMARY KEY(post_id, name))""")
-    database.execSQL("""CREATE TABLE IF NOT EXISTS comments (
-        id TEXT PRIMARY KEY NOT NULL, post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
-        author_id TEXT NOT NULL REFERENCES profiles(id), body TEXT NOT NULL,
-        created_at INTEGER NOT NULL, format_version INTEGER NOT NULL, signature BLOB NOT NULL)""")
-    database.execSQL("CREATE INDEX IF NOT EXISTS comments_post ON comments(post_id)")
-    database.execSQL("""CREATE TABLE IF NOT EXISTS likes (
-        post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
-        profile_id TEXT NOT NULL REFERENCES profiles(id), is_liked INTEGER NOT NULL,
-        sequence INTEGER NOT NULL, format_version INTEGER NOT NULL, signature BLOB NOT NULL,
-        PRIMARY KEY(post_id, profile_id))""")
-    database.execSQL("""CREATE TABLE IF NOT EXISTS deletions (
-        entity_kind TEXT NOT NULL CHECK(entity_kind IN ('post', 'comment')), entity_id TEXT NOT NULL,
-        author_id TEXT NOT NULL REFERENCES profiles(id), deleted_at INTEGER NOT NULL,
-        sequence INTEGER NOT NULL, format_version INTEGER NOT NULL, signature BLOB NOT NULL,
-        PRIMARY KEY(entity_kind, entity_id, author_id))""")
-}
-
 private fun UUID.storageId() = toString().uppercase(java.util.Locale.ROOT)
 private fun Cursor.string(name: String) = getString(getColumnIndexOrThrow(name))
 private fun Cursor.bytes(name: String) = getBlob(getColumnIndexOrThrow(name))

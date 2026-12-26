@@ -21,28 +21,14 @@ object SQLiteRepositories {
         decorateInteractions: (InteractionRepository) -> InteractionRepository = { it },
     ): ApplicationRepositories {
         check(directory.isDirectory || directory.mkdirs()) { "Could not create database directory." }
-        val database = SQLiteDatabase.openOrCreateDatabase(File(directory, "peers.sqlite"), null)
+        val database = SQLiteDatabase.openOrCreateDatabase(
+            File(directory, "peers.sqlite").path, null,
+            // Android's default corruption handler deletes the database.
+            { throw android.database.sqlite.SQLiteDatabaseCorruptException("Cannot open corrupt Peers database") },
+        )
         try {
             database.setForeignKeyConstraintsEnabled(true)
-            database.execSQL("""CREATE TABLE IF NOT EXISTS profiles (
-                id TEXT PRIMARY KEY NOT NULL, public_key BLOB NOT NULL,
-                username TEXT NOT NULL, name TEXT NOT NULL, bio TEXT NOT NULL,
-                post_visibility INTEGER NOT NULL CHECK(post_visibility BETWEEN 1 AND 2),
-                connection_count INTEGER NOT NULL, revision INTEGER NOT NULL,
-                format_version INTEGER NOT NULL, signature BLOB NOT NULL)""")
-            database.execSQL("""CREATE TABLE IF NOT EXISTS app_state (
-                key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL REFERENCES profiles(id))""")
-            database.execSQL("""CREATE TABLE IF NOT EXISTS profile_photos (
-                profile_id TEXT PRIMARY KEY NOT NULL REFERENCES profiles(id), image_hash BLOB NOT NULL,
-                revision INTEGER NOT NULL, format_version INTEGER NOT NULL, signature BLOB NOT NULL)""")
-            createContentSchema(database)
-            database.execSQL("""CREATE TABLE IF NOT EXISTS connections (
-                profile_id TEXT NOT NULL REFERENCES profiles(id), connected_profile_id TEXT NOT NULL REFERENCES profiles(id),
-                is_connected INTEGER NOT NULL, sequence INTEGER NOT NULL,
-                format_version INTEGER NOT NULL, signature BLOB NOT NULL,
-                PRIMARY KEY(profile_id, connected_profile_id))""")
-            database.execSQL("""CREATE TABLE IF NOT EXISTS sync_metadata (
-                profile_id TEXT PRIMARY KEY NOT NULL, last_sync_at INTEGER NOT NULL)""")
+            DatabaseMigrations.apply(database)
             return ApplicationRepositories(SQLiteProfileRepository(database),
                 SQLiteProfilePhotoRepository(database, File(directory, "ProfilePhotos")),
                 SQLitePostRepository(database, File(directory, "Images")),

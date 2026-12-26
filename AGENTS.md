@@ -9,7 +9,7 @@
 - Use the commit message format `scope: <commit message>`, where the scope names the feature touched, for example `UI: Add button` or `Data sync: Send only missing records`.
 - Whenever you commit changes, also push the commit to the remote. If pushing fails, clearly report that the commit remains local.
 
-- This app is still a pre-1.0.0 release, is in development, and has not been deployed anywhere. Breaking changes are allowed in any part of the app, without backward-compatibility constraints. Do not add or preserve database migrations, legacy-data compatibility, or migration tests; target only the current schema and data formats.
+- Peers is deployed on real phones. Preserve existing identities, data and files across upgrades on both platforms. Keep released database migrations immutable, append new versions in order, and add matching native upgrade and fresh-install unit tests on Android and iOS for schema or persisted format changes. Never reset storage on migration failure or downgrade. See docs/database-migrations.md.
 
 ## Shared Android and iOS test suite
 

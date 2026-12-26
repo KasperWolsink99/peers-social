@@ -103,7 +103,7 @@
 		B50000000000000000000001 /* PeersTests */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = B80000000000000000000001;
-			buildPhases = (B60000000000000000000001 /* Sources */, );
+			buildPhases = (B60000000000000000000001 /* Sources */, B60000000000000000000002 /* Resources */, );
 			buildRules = ();
 			dependencies = (B70000000000000000000001, );
 			fileSystemSynchronizedGroups = (B40000000000000000000001 /* PeersTests */, );
@@ -158,6 +158,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B60000000000000000000002 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
