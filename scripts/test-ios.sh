@@ -5,10 +5,10 @@ set -Eeuo pipefail
 usage() {
     cat <<'HELP'
 Usage: ./scripts/test-ios.sh [--device SIMULATOR_UDID] [--peer-device SIMULATOR_UDID] [--third-device SIMULATOR_UDID]
-                         [--skip-onward-propagation] [pytest options]
+                         [--skip-onward-propagation] [--single-device | --two-device | --three-device] [pytest options]
 
-Sets up Python, starts three dedicated iOS simulators, builds and installs
-Peers on all three, and runs the whole test suite. Stops the dedicated slots afterward.
+Sets up Python, starts the required iOS simulators, builds and installs
+Peers on each, and runs the selected tests. Stops the dedicated slots afterward.
 Use --device, --peer-device, and --third-device to specify already-booted simulators.
 Use --skip-onward-propagation to explicitly skip three-device scenarios and use two simulators.
 
@@ -54,6 +54,9 @@ fi
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$project_root"
+source scripts/lib/test-selection.sh
+read_device_selection ${pytest_args[@]+"${pytest_args[@]}"}
+platform_device_count
 step="checking prerequisites"
 logs=""
 test_platform=ios
@@ -132,7 +135,7 @@ run_logged 'Dependency installation' "$logs/dependencies.log" \
 
 step="simulator setup"
 # The interoperability runner keeps setup/cleanup here and supplies a callback.
-simulator_count="${PEERS_TEST_DEVICE_COUNT:-3}"
+simulator_count="$device_count"
 if [[ "$skip_onward_propagation" == 1 && "$simulator_count" == 3 ]]; then simulator_count=2; fi
 progress "[3/7] Selecting and booting $simulator_count simulators..."
 requested=("$requested_device" "$requested_peer_device" "$requested_third_device")

@@ -4,11 +4,12 @@ set -Eeuo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: ./scripts/test.sh [--android] [--ios] [--interoperability] [-- pytest options]
+Usage: ./scripts/test.sh [--android] [--ios] [--interoperability] [--single-device | --two-device | --three-device] [-- pytest options]
 
 Runs the full Android and iOS suites concurrently, then iOS–Android two-device
 communication tests by default. Use --android, --ios, or --interoperability to
 select suites; multiple flags run those suites.
+Device counts select same-platform scenarios by default. For mixed pairs, use --interoperability.
 Additional arguments are forwarded to each selected platform script.
 Each platform uses its own Python environment and devices. Tests within each
 platform suite run serially. Requires the prerequisites of the selected scripts.
@@ -17,6 +18,7 @@ Examples:
   ./scripts/test.sh
   ./scripts/test.sh --android
   ./scripts/test.sh --ios
+  ./scripts/test.sh --single-device --android
   ./scripts/test.sh -- -k profiles
 
 For platform-specific device selection or setup options when running both,
@@ -38,14 +40,20 @@ while (($#)); do
         *) suite_args+=("$1"); shift ;;
     esac
 done
+project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$project_root"
+source scripts/lib/test-selection.sh
+read_device_selection ${suite_args[@]+"${suite_args[@]}"}
+if [[ "$run_interoperability" == 1 && -n "$device_selection" && "$device_selection" != --two-device ]]; then
+    echo "ERROR: $device_selection conflicts with --interoperability." >&2
+    exit 2
+fi
 if [[ "$run_android" == 0 && "$run_ios" == 0 && "$run_interoperability" == 0 ]]; then
     run_android=1
     run_ios=1
-    run_interoperability=1
+    if [[ -z "$device_selection" ]]; then run_interoperability=1; fi
 fi
 
-project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$project_root"
 android_pid=""
 ios_pid=""
 interoperability_pid=""

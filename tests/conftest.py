@@ -18,8 +18,13 @@ from support.launchers.android import AndroidLauncher
 from support.relay import PeerRelay
 
 
+DEVICE_COUNTS = {"--single-device": 1, "--two-device": 2, "--three-device": 3}
+
+
 def pytest_addoption(parser):
     group = parser.getgroup("peers")
+    for flag, count in DEVICE_COUNTS.items():
+        group.addoption(flag, action="store_true", help=f"Run only {count}-device application scenarios")
     group.addoption("--interoperability", action="store_true",
                     help="Select only two-device communication scenarios")
     group.addoption("--platform", choices=["ios", "android"], default="ios")
@@ -40,13 +45,31 @@ def pytest_addoption(parser):
     group.addoption("--request-timeout", type=float, default=30, help="Seconds to wait for each application HTTP request")
 
 
+def required_devices(item):
+    # fixturenames includes indirect dependencies. Larger groups take priority.
+    if "three_peer_apps" in item.fixturenames:
+        return 3
+    if "peer_apps" in item.fixturenames:
+        return 2
+    return 1 if "app" in item.fixturenames else 0
+
+
 def pytest_collection_modifyitems(config, items):
-    if not config.getoption("--interoperability"):
+    flags = [flag for flag in DEVICE_COUNTS if config.getoption(flag)]
+    if len(flags) > 1:
+        raise pytest.UsageError(f"{flags[0]} conflicts with {flags[1]}")
+    count = DEVICE_COUNTS[flags[0]] if flags else None
+    if config.getoption("--interoperability"):
+        if count not in (None, 2):
+            raise pytest.UsageError(f"{flags[0]} conflicts with --interoperability")
+        count = 2
+    if count == 3 and config.getoption("--skip-onward-propagation"):
+        raise pytest.UsageError("--three-device conflicts with --skip-onward-propagation")
+    if count is None:
         return
     selected, deselected = [], []
     for item in items:
-        fixtures = item.fixturenames
-        target = selected if "peer_apps" in fixtures and "three_peer_apps" not in fixtures else deselected
+        target = selected if required_devices(item) == count else deselected
         target.append(item)
     items[:] = selected
     config.hook.pytest_deselected(items=deselected)

@@ -38,8 +38,18 @@ image eviction and gesture behavior still need device inspection.
 ./scripts/test.sh --android # Full Android suite only
 ./scripts/test.sh --ios     # Full iOS suite only
 ./scripts/test.sh --interoperability # Two-device iOS–Android communication only
+./scripts/test.sh --single-device # One Android device and one iOS simulator
+./scripts/test.sh --android --single-device # One Android device only
+./scripts/test.sh --ios --two-device # Two iOS simulators only
+./scripts/test.sh --three-device # Three-device scenarios on each platform
 ./scripts/test.sh -- -k profiles # Filter both suites
 ```
+
+The device-count flags select application scenarios requiring exactly that many
+devices and exclude device-free unit tests. Single-device runs include restart
+scenarios. Each platform prepares only the selected number of devices. Mixed
+pairs require explicit `--interoperability` when filtering by device count.
+The same flags work with the individual platform scripts and direct pytest runs.
 
 With no options, all tests run on each platform, including two- and three-device
 scenarios. Tests within each platform run serially on that platform's devices.
