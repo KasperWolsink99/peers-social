@@ -1,7 +1,7 @@
 # Agent Instructions
 
 - Do not run builds or tests unless the user explicitly asks you to do so.
-- When the user asks for a compile, compile both platforms in parallel without running tests and without producing packaged build artifacts: run Android `:app:compileDebugKotlin` (via `scripts/lib/android-env.sh` plus the Gradle wrapper) and an unsigned iOS Simulator `xcodebuild` build (`CODE_SIGNING_ALLOWED=NO`). Do not run the full `scripts/build.sh`, install apps, launch devices, or run test suites unless explicitly asked.
+- When the user asks for a compile, compile both platforms in parallel without running tests and without producing packaged build artifacts: run Android `:app:compileDebugKotlin` (via `scripts/lib/android-env.sh` plus the Gradle wrapper) and an unsigned iOS Simulator `xcodebuild` build using `-scheme PeersSimulator` (`CODE_SIGNING_ALLOWED=NO`). Do not run the full `scripts/build.sh`, install apps, launch devices, or run test suites unless explicitly asked.
 - Android Studio is not installed. Use command-line tools (the Gradle wrapper, Android SDK tools, and `adb`) for Android development, builds, installation, and launching. Do not suggest Android Studio workflows or require its installation.
 - Pull request descriptions do not need to mention that builds or tests were not run under this instruction. Do not claim they passed unless they were run successfully.
 - Every pull request description must list all tests added or modified by the PR. Use each test’s name or a short plain-language description, including distinct parameterized scenarios where relevant. Keep the implementation summary brief; make the test coverage visible to reviewers. Listing a test does not imply it was run.

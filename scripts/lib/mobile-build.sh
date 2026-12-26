@@ -47,10 +47,10 @@ ios_build() {
         version_settings+=("MARKETING_VERSION=$version" "CURRENT_PROJECT_VERSION=$build_number"
             "PEERS_DISPLAY_VERSION=$display_version")
     fi
-    xcodebuild -project ios/Peers.xcodeproj -scheme Peers \
+    xcodebuild -project ios/Peers.xcodeproj \
         ${version_settings[@]+"${version_settings[@]}"} "$@"
 }
 
 ios_simulator_build() {
-    ios_build -configuration Debug -destination "$2" -derivedDataPath "$1" CODE_SIGNING_ALLOWED=NO build
+    ios_build -scheme PeersSimulator -configuration Debug -destination "$2" -derivedDataPath "$1" CODE_SIGNING_ALLOWED=NO build
 }

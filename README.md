@@ -146,6 +146,12 @@ adb shell am start -n nl.kasperwolsink.peers/.app.MainActivity
 2. Select the `Peers` target and choose your development team under Signing & Capabilities.
 3. Run on a physical iPhone or iPad. Nearby communication cannot be fully tested in the simulator.
 
+For iOS Simulator, select the `PeersSimulator` scheme. The debug simulator build and
+shared test scripts select it automatically. It builds the same app and native test
+sources without compiling Nearby. Test mode uses the socket transport, and normal
+simulator launches report that Nearby requires a physical device. Use `Peers` to
+compile changes to the native Nearby integration.
+
 Xcode resolves `https://github.com/google/nearby.git` from its `main` branch. The bundle identifier is `nl.kasperwolsink.peers`. The initial Nearby service ID remains `com.example.peers`. These identifiers do not need to match.
 
 ### Reset local state during iOS development

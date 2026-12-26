@@ -108,7 +108,7 @@ build_ios() {
         collect "$derived/Build/Products/Debug-iphonesimulator/Peers.app" "$out/$name.app"
     else
         if [[ "$signed" == 1 ]]; then signing=-allowProvisioningUpdates; fi
-        ios_build -configuration Release -destination 'generic/platform=iOS' \
+        ios_build -scheme Peers -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath "$derived" -archivePath "$archive" "$signing" archive
         collect "$archive" "$out/$name.xcarchive"
         if [[ "$signed" == 1 ]]; then

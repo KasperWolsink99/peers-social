@@ -1,4 +1,36 @@
 import Foundation
+
+#if targetEnvironment(simulator)
+/// Simulator builds use the socket transport in test mode and have no native radio.
+final class NearbyTransport: RefreshableTransport {
+    weak var delegate: PeerTransportDelegate?
+    let supportsRecovery = false
+
+    init(serviceID: String) {}
+
+    func start(context: Data) {
+        delegate?.transportDidFail(NearbyTransportError.physicalDeviceRequired)
+    }
+
+    func stop() {}
+    func restart(_ service: RadioService) {}
+    func disconnect(from endpoint: PeerEndpointID) {}
+
+    func requestConnection(to endpoint: PeerEndpointID, using context: Data,
+                           completion: @escaping (Error?) -> Void) {
+        completion(NearbyTransportError.physicalDeviceRequired)
+    }
+
+    func send(_ data: Data, to endpoint: PeerEndpointID, completion: @escaping (Error?) -> Void) {
+        completion(NearbyTransportError.physicalDeviceRequired)
+    }
+}
+
+private enum NearbyTransportError: LocalizedError {
+    case physicalDeviceRequired
+    var errorDescription: String? { "Nearby connections require a physical device." }
+}
+#else
 import Network
 import UIKit
 import CoreBluetooth
@@ -21,18 +53,9 @@ final class NearbyTransport: NSObject, RefreshableTransport, CBCentralManagerDel
 
     init(serviceID: String) { self.serviceID = serviceID }
 
-    var supportsRecovery: Bool {
-#if targetEnvironment(simulator)
-        false
-#else
-        true
-#endif
-    }
+    let supportsRecovery = true
 
     func start(context: Data) {
-#if targetEnvironment(simulator)
-        delegate?.transportDidFail(NearbyTransportError.physicalDeviceRequired)
-#else
         let manager = ConnectionManager(serviceID: serviceID, strategy: .cluster, queue: .main)
         manager.delegate = self
         let advertiser = Advertiser(connectionManager: manager)
@@ -58,7 +81,6 @@ final class NearbyTransport: NSObject, RefreshableTransport, CBCentralManagerDel
         monitor.start(queue: .main)
         bluetooth = CBCentralManager(delegate: self, queue: .main,
                                      options: [CBCentralManagerOptionShowPowerAlertKey: false])
-#endif
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -204,8 +226,4 @@ extension NearbyTransport: ConnectionManagerDelegate {
         delegate?.transportDidChange(to: peerState, for: endpointID)
     }
 }
-
-private enum NearbyTransportError: LocalizedError {
-    case physicalDeviceRequired
-    var errorDescription: String? { "Nearby connections require a physical device." }
-}
+#endif
