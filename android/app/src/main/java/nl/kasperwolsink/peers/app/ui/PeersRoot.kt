@@ -1,5 +1,6 @@
 package nl.kasperwolsink.peers.app.ui
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
@@ -21,6 +22,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nl.kasperwolsink.peers.application.api.*
 import java.util.UUID
+
+internal class FeedTabTaps {
+    private var lastTap: Long? = null
+
+    fun record(isFeed: Boolean, nowMillis: Long): Boolean {
+        val doubleTap = isFeed && lastTap?.let { nowMillis - it <= 350L } == true
+        lastTap = if (isFeed && !doubleTap) nowMillis else null
+        return doubleTap
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,6 +62,7 @@ fun PeersRoot(app: PeersApplication) {
     var connectionsId by rememberSaveable { mutableStateOf<String?>(null) }
     var postId by rememberSaveable { mutableStateOf<String?>(null) }
     var commentsId by rememberSaveable { mutableStateOf<String?>(null) }
+    val feedTaps = remember { FeedTabTaps() }
     val feedState = androidx.compose.foundation.lazy.rememberLazyListState()
     LaunchedEffect(postId, commentsId) {
         val detail = (postId ?: commentsId)?.let(UUID::fromString)
@@ -125,7 +137,17 @@ fun PeersRoot(app: PeersApplication) {
                     val labels = listOf("Feed", "Nearby", "Profile")
                     val icons = listOf(Icons.Default.Home, Icons.Default.WifiTethering, Icons.Default.AccountCircle)
                     labels.forEachIndexed { index, label ->
-                        NavigationBarItem(colors = NavigationBarItemDefaults.colors(selectedIconColor = Accent, selectedTextColor = Accent, indicatorColor = Color.Transparent, unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant, unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant), selected = tab == index, onClick = { tab = index; history = ""; profileId = null; connectionsId = null; postId = null; commentsId = null }, icon = { Icon(icons[index], label, Modifier.size(28.dp)) }, label = { Text(label) })
+                        NavigationBarItem(colors = NavigationBarItemDefaults.colors(selectedIconColor = Accent, selectedTextColor = Accent, indicatorColor = Color.Transparent, unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant, unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant), selected = tab == index, onClick = {
+                            if (feedTaps.record(index == 0, SystemClock.uptimeMillis())) {
+                                scope.launch { feedState.animateScrollToItem(0) }
+                            }
+                            tab = index
+                            history = ""
+                            profileId = null
+                            connectionsId = null
+                            postId = null
+                            commentsId = null
+                        }, icon = { Icon(icons[index], label, Modifier.size(28.dp)) }, label = { Text(label) })
                     }
                 }
             }) { padding ->
