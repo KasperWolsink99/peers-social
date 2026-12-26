@@ -199,4 +199,4 @@ A message fits in at most 16 packets of 20,000 payload bytes each. Each endpoint
 
 The lower profile ID schedules periodic syncs. Either user can request a sync. If both initiate together, the lower profile ID's exchange wins. Each exchange has its own sync ID.
 
-Peers keeps the sync protocol at version 1 until the first release. Development builds can have incompatible message formats even when their protocol versions match. Use matching builds on both devices. After release, increment the protocol version for breaking changes. Devices with different protocol versions ignore each other during discovery and connection requests.
+Peers is deployed on real devices that may update at different times. Keep sync messages backward compatible within each protocol version. If a breaking change is unavoidable, increment the protocol version on both platforms and document the impact on older peers. Devices with different protocol versions ignore each other during discovery and connection requests.
