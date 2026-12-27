@@ -49,7 +49,7 @@ internal class TestHTTPRouter(
             "/profile" -> listOf("GET", "POST")
             "/profile/visibility" -> listOf("POST")
             "/feed", "/test/storage", "/peers", "/test/sync/inventory", "/test/sync/events" -> listOf("GET")
-            "/peers/connect", "/peers/respond", "/sync", "/test/sync/export", "/test/sync/import", "/posts", "/test/feed", "/test/posts", "/posts/delete", "/comments", "/comments/delete", "/likes/toggle", "/test/images" -> listOf("POST")
+            "/peers/connect", "/peers/respond", "/sync", "/test/sync/export", "/test/sync/import", "/posts", "/test/feed", "/test/activity", "/test/posts", "/posts/delete", "/comments", "/comments/delete", "/likes/toggle", "/test/images" -> listOf("POST")
             else -> throw HTTPFailure(404, "not_found", "No endpoint exists at this path.")
         }
         if (request.method !in methods) {
@@ -205,6 +205,18 @@ internal class TestHTTPRouter(
                     val bundle = decode(request) { SyncCodec.decodeBundle(it) }
                     if (!application.importSyncBundle(bundle)) throw HTTPFailure(500, "sync_failed", "Could not apply bundle.")
                     HTTPResponse(200, mapOf("applied" to true))
+                }
+                "/test/activity" -> {
+                    when (decode(request) { it.string("action", true)!! }) {
+                        "snapshot" -> Unit
+                        "visit" -> application.markActivitySeen(application.activity.value.latest)
+                        "feed" -> application.closePostBatch()
+                        else -> throw HTTPFailure(400, "invalid_json", "Unknown activity action.")
+                    }
+                    val snapshot = application.activity.value
+                    HTTPResponse(200, mapOf("unseen" to snapshot.unseen, "items" to snapshot.items.map {
+                        mapOf("kind" to it.latest.kind, "count" to it.count)
+                    }))
                 }
                 "/test/feed" -> {
                     val (action, batch) = decode(request) { it.string("action", true)!! to it.string("batchId") }

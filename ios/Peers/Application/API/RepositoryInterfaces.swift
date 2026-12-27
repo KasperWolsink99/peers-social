@@ -63,6 +63,9 @@ struct FeedRow {
 }
 
 protocol PostRepositoryProtocol: AnyObject {
+    func activity(distances: [ProfileID: Int]) throws -> ActivitySnapshot
+    func markActivitySeen(_ id: Int64) throws
+    func closePostBatch(_ id: Int64) throws
     var mediaRevision: Int { get }
     var inserted: Set<UUID> { get set }
     func loadSort() throws -> FeedSort

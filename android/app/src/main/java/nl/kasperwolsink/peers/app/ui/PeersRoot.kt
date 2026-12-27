@@ -1,5 +1,6 @@
 package nl.kasperwolsink.peers.app.ui
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
@@ -21,6 +22,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nl.kasperwolsink.peers.application.api.*
 import java.util.UUID
+
+internal class FeedTabTaps {
+    private var lastTap: Long? = null
+
+    fun record(isFeed: Boolean, nowMillis: Long): Boolean {
+        val doubleTap = isFeed && lastTap?.let { nowMillis - it <= 350L } == true
+        lastTap = if (isFeed && !doubleTap) nowMillis else null
+        return doubleTap
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,10 +58,13 @@ fun PeersRoot(app: PeersApplication) {
         }
     }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    val activity by app.activity.collectAsStateWithLifecycle()
+    var visitSeen by rememberSaveable { mutableLongStateOf(0L) }
     var profileId by rememberSaveable { mutableStateOf<String?>(null) }
     var connectionsId by rememberSaveable { mutableStateOf<String?>(null) }
     var postId by rememberSaveable { mutableStateOf<String?>(null) }
     var commentsId by rememberSaveable { mutableStateOf<String?>(null) }
+    val feedTaps = remember { FeedTabTaps() }
     val feedState = androidx.compose.foundation.lazy.rememberLazyListState()
     LaunchedEffect(postId, commentsId) {
         val detail = (postId ?: commentsId)?.let(UUID::fromString)
@@ -92,6 +106,18 @@ fun PeersRoot(app: PeersApplication) {
             perform({ app.createProfile(username, name, bio, visibility, image) }, {})
         }
         is ProfileState.Ready -> {
+            LaunchedEffect(tab, activity.latest, history) {
+                if (tab == 2 && history.isEmpty()) {
+                    try { withContext(Dispatchers.IO) { app.markActivitySeen(activity.latest) } }
+                    catch (e: android.database.SQLException) { error = e.message }
+                }
+            }
+            LaunchedEffect(tab) {
+                if (tab == 0) {
+                    try { withContext(Dispatchers.IO) { app.closePostBatch() } }
+                    catch (e: android.database.SQLException) { error = e.message }
+                }
+            }
             val shownProfile = graph.profiles[profileId ?: state.profile.id] ?: state.profile
             val title = when {
                 commentsId != null -> "Comments"
@@ -100,12 +126,13 @@ fun PeersRoot(app: PeersApplication) {
                 profileId != null -> shownProfile.name
                 tab == 0 -> "Peers"
                 tab == 1 -> "Nearby"
+                tab == 2 -> "Activity"
                 else -> "Profile"
             }
             Scaffold(containerColor = Color.Transparent, topBar = {
                 LargeTopAppBar(title = { Text(title, fontWeight = FontWeight.Bold) }, navigationIcon = {
                     if (profileId != null || connectionsId != null || postId != null || commentsId != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-                    else if (tab == 2) {
+                    else if (tab == 3) {
                         var visibilityMenu by remember { mutableStateOf(false) }
                         Box {
                             IconButton(onClick = { visibilityMenu = true }) { Icon(Icons.Default.Groups, "Post visibility", tint = Accent) }
@@ -117,15 +144,30 @@ fun PeersRoot(app: PeersApplication) {
                         }
                     }
                 }, actions = {
-                    if (profileId == null && postId == null && tab != 1 && commentsId == null && connectionsId == null) IconButton(onClick = { form = "post" }) { Icon(Icons.Default.Add, "Create post", tint = Color.White, modifier = Modifier.size(34.dp).background(Accent, CircleShape).padding(5.dp)) }
-                    if (tab == 2 && profileId == null && postId == null && commentsId == null && connectionsId == null) IconButton(onClick = { form = "edit" }) { Icon(Icons.Default.Edit, "Edit profile", tint = Accent) }
+                    if (profileId == null && postId == null && (tab == 0 || tab == 3) && commentsId == null && connectionsId == null) IconButton(onClick = { form = "post" }) { Icon(Icons.Default.Add, "Create post", tint = Color.White, modifier = Modifier.size(34.dp).background(Accent, CircleShape).padding(5.dp)) }
+                    if (tab == 3 && profileId == null && postId == null && commentsId == null && connectionsId == null) IconButton(onClick = { form = "edit" }) { Icon(Icons.Default.Edit, "Edit profile", tint = Accent) }
                 }, colors = TopAppBarDefaults.largeTopAppBarColors(containerColor = Color.Transparent))
             }, bottomBar = {
                 NavigationBar(containerColor = Color.Transparent, tonalElevation = 0.dp) {
-                    val labels = listOf("Feed", "Nearby", "Profile")
-                    val icons = listOf(Icons.Default.Home, Icons.Default.WifiTethering, Icons.Default.AccountCircle)
+                    val labels = listOf("Feed", "Nearby", "Activity", "Profile")
+                    val icons = listOf(Icons.Default.Home, Icons.Default.WifiTethering, Icons.Default.Notifications, Icons.Default.AccountCircle)
                     labels.forEachIndexed { index, label ->
-                        NavigationBarItem(colors = NavigationBarItemDefaults.colors(selectedIconColor = Accent, selectedTextColor = Accent, indicatorColor = Color.Transparent, unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant, unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant), selected = tab == index, onClick = { tab = index; history = ""; profileId = null; connectionsId = null; postId = null; commentsId = null }, icon = { Icon(icons[index], label, Modifier.size(28.dp)) }, label = { Text(label) })
+                        NavigationBarItem(colors = NavigationBarItemDefaults.colors(selectedIconColor = Accent, selectedTextColor = Accent, indicatorColor = Color.Transparent, unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant, unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant), selected = tab == index, onClick = {
+                            if (index == 2 && tab != 2) visitSeen = activity.seen
+                            if (feedTaps.record(index == 0, SystemClock.uptimeMillis())) {
+                                scope.launch { feedState.animateScrollToItem(0) }
+                            }
+                            tab = index
+                            history = ""
+                            profileId = null
+                            connectionsId = null
+                            postId = null
+                            commentsId = null
+                        }, icon = {
+                            BadgedBox(badge = {
+                                if (index == 2 && activity.unseen) Badge(containerColor = Accent)
+                            }) { Icon(icons[index], if (index == 2 && activity.unseen) "Activity, new items" else label, Modifier.size(28.dp)) }
+                        }, label = { Text(label) })
                     }
                 }
             }) { padding ->
@@ -141,8 +183,18 @@ fun PeersRoot(app: PeersApplication) {
                                 { id -> perform({ app.toggleLike(id) }, {}) }, { deletePostId = it.toString() }, {}, showHeading = false)
                         }
                         connectionsId != null -> ConnectionsScreen(connectionsId!!, graph, openProfile)
-                        profileId != null || tab == 2 -> ProfileScreen(app, shownProfile, state.profile, content, graph, busy, openPost,
+                        profileId != null || tab == 3 -> ProfileScreen(app, shownProfile, state.profile, content, graph, busy, openPost,
                             { rememberRoute(); connectionsId = shownProfile.id }, { form = "post" })
+                        tab == 2 -> ActivityScreen(activity.items, graph, visitSeen) { item ->
+                            when (item.latest.kind) {
+                                "post" -> perform({ app.showNewPosts() }, {
+                                    feedState.requestScrollToItem(0)
+                                    tab = 0
+                                })
+                                "comment" -> openComments(item.latest.postId)
+                                else -> openPost(item.latest.postId)
+                            }
+                        }
                         tab == 1 -> NearbyScreen(peers, graph, busy, openProfile, app::refreshNearby, app::setNearbyVisible) { endpoint -> perform({ app.requestNearbyConnection(endpoint) }, {}) }
                         else -> {
                             FeedScreen(app, content.posts, content, graph, state.profile.id, busy, openProfile, openComments,

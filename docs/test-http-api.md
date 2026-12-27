@@ -67,6 +67,7 @@ sync endpoints below intentionally expose signed bundle fields.
 | POST | `/profile/visibility` | Set the default for future posts with `{"postVisibility":1}` or `{"postVisibility":2}` and return the updated profile (200) |
 | POST | `/posts` | Create a signed post using the current identity; 201 on success |
 | GET | `/feed` | Return the currently loaded visible posts with image bytes |
+| POST | `/test/activity` | Read grouped activity or record a tab visit |
 | POST | `/test/feed` | Read or extend the native feed window, or change the device sort |
 | POST | `/test/posts` | Create a signed post at a specified local clock time for deterministic scenarios |
 | GET | `/peers` | Discovered peers, incoming approval, last successful sync dates and error |
@@ -123,6 +124,10 @@ received. The device remembers a switch to recently created. Both orders use
 descending time, then descending canonical UUID. Own posts use creation time for
 both keys. A peer post gets a local receipt time only on its first successful save.
 Receipt time stays outside signatures, inventories and synchronization records.
+
+POST `/test/activity` accepts `{"action":"snapshot"}`, `visit` (mark current activity seen)
+or `feed` (close the current batch of new posts). Returns `unseen` and newest-first
+`items`, each with `kind` (post, comment or like) and `count`.
 
 POST `/test/feed` accepts `{"action":"snapshot"}` to inspect the loaded window.
 The response contains `sort`, `hasNewPosts`, `canRetry`, `timeline` and `posts`.

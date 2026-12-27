@@ -15,6 +15,11 @@ final class AppState: ObservableObject {
         }
     }
 
+    var activity: ActivitySnapshot { application.activity }
+    func activityPost(_ id: UUID) -> Post? { application.visiblePost(id) }
+    func markActivitySeen(_ id: Int64) throws { try application.markActivitySeen(id) }
+    func closePostBatch() throws { try application.closePostBatch() }
+
     var profileState: ProfileState { application.profileState }
     var posts: [Post] { application.posts }
     var feed: [FeedRow] { application.timeline }

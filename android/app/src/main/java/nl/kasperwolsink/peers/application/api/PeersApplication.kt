@@ -103,6 +103,22 @@ class PeersApplication(
 ) : AutoCloseable {
     private val mutableState = MutableStateFlow<ProfileState>(ProfileState.Loading)
     val profileState: StateFlow<ProfileState> = mutableState.asStateFlow()
+    private val mutableActivity = MutableStateFlow(ActivitySnapshot())
+    val activity = mutableActivity.asStateFlow()
+
+    @Synchronized
+    fun markActivitySeen(id: Long) {
+        if (id <= activity.value.seen) return
+        storage().posts.markActivitySeen(id)
+        mutableActivity.value = activity.value.copy(seen = id)
+    }
+
+    @Synchronized
+    fun closePostBatch() {
+        val id = activity.value.latest
+        if (id > 0) storage().posts.closePostBatch(id)
+    }
+
     private val mutableContent = MutableStateFlow(ContentState())
     val contentState: StateFlow<ContentState> = mutableContent.asStateFlow()
     private val mutableGraph = MutableStateFlow(GraphState())
@@ -162,6 +178,7 @@ class PeersApplication(
     fun retryStartup() {
         syncEngine.stop()
         mutableState.value = ProfileState.Loading
+        mutableActivity.value = ActivitySnapshot()
         mutableContent.value = ContentState()
         mutableGraph.value = GraphState()
         try {
@@ -547,6 +564,9 @@ class PeersApplication(
         val changed = (old.keys + distances.keys).filter { old[it] != distances[it] }
         val deleted = interactions.deletedPosts
         val structural = window.distances == null || deleted.isNotEmpty() || changed.isNotEmpty() || repo.inserted.isNotEmpty()
+        if (structural || interactions.changedInteractions.isNotEmpty()) {
+            mutableActivity.value = repo.activity(distances)
+        }
         if (!structural) {
             if (interactions.changedInteractions.isNotEmpty() || repo.mediaRevision != mutableContent.value.mediaRevision) {
                 publish(window)

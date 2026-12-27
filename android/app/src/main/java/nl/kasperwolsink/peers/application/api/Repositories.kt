@@ -41,6 +41,9 @@ data class FeedRow(val post: Post, val receivedAt: Long, val batch: SyncBatch? =
 }
 
 interface PostRepository {
+    fun activity(distances: Map<String, Int>): ActivitySnapshot
+    fun markActivitySeen(id: Long)
+    fun closePostBatch(id: Long)
     val mediaRevision: Long
     var sort: FeedSort
     val inserted: MutableSet<UUID>

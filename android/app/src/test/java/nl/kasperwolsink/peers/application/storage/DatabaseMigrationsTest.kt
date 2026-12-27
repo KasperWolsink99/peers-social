@@ -24,7 +24,7 @@ import org.robolectric.annotation.SQLiteMode
 class DatabaseMigrationsTest {
     @get:Rule val folder = TemporaryFolder()
     private lateinit var db: SQLiteDatabase
-    private val latest = 4
+    private val latest = 5
     private val indexes = listOf("author_created_at", "author_received_at", "feed_created_at", "feed_received_at")
 
     @Before
@@ -99,7 +99,9 @@ class DatabaseMigrationsTest {
     fun freshInstallCreatesCurrentSchema() {
         open()
         assertCurrent()
-        assertEquals(11, snapshot().size)
+        assertEquals(13, snapshot().size)
+        assertTrue(rows("SELECT * FROM activities").isEmpty())
+        assertEquals(listOf(listOf("0", "0")), rows("SELECT seen, feed_boundary FROM activity_state"))
     }
 
     @Test
@@ -108,7 +110,7 @@ class DatabaseMigrationsTest {
         val before = snapshot()
         open()
         assertCurrent()
-        assertEquals(before, snapshot())
+        assertEquals(before, snapshot() - setOf("activity_state", "activities"))
     }
 
     @Test
@@ -117,12 +119,17 @@ class DatabaseMigrationsTest {
         val before = snapshot()
         open()
         assertCurrent()
-        assertEquals(before, snapshot())
+        assertEquals(before, snapshot() - setOf("activity_state", "activities"))
     }
 
     @Test
-    fun upgradeFromV3PreservesStandalonePosts() {
+    fun upgradeFromV4PreservesStandalonePosts() {
         seed(3)
+        open()
+        // Recreate the V4 layout with its activity triggers and existing posts.
+        db.execSQL("DROP TABLE sync_members")
+        db.execSQL("DROP TABLE sync_batches")
+        db.version = 4
         val before = snapshot()
         open()
         assertCurrent()
@@ -130,13 +137,37 @@ class DatabaseMigrationsTest {
     }
 
     @Test
-    fun upgradeFromV2SkipsV2() {
+    fun upgradeFromV2SkipsFeedIndexes() {
         seed(2)
         // Leave one V2 index missing to detect an unexpected replay.
         for (name in indexes - "feed_received_at") db.execSQL("DROP INDEX $name")
         open()
         assertEquals(latest, db.version)
         assertEquals(indexes - "feed_created_at", postIndexes())
+    }
+
+    @Test
+    fun upgradeFromV3RecordsOnlyFutureActivityAndCascadesDeletes() {
+        seed(3)
+        val before = snapshot()
+        open()
+        assertCurrent()
+        assertEquals(before, snapshot() - setOf("activity_state", "activities"))
+        assertTrue(rows("SELECT * FROM activities").isEmpty())
+        db.execSQL("INSERT INTO comments VALUES ('new','post','peer','Hello',100,1,X'03')")
+        db.execSQL("INSERT INTO comments VALUES ('own','post','me','Reply',101,1,X'04')")
+        db.execSQL("INSERT OR REPLACE INTO likes VALUES ('post','peer',1,3,1,X'05')")
+        db.execSQL("UPDATE activity_state SET seen=2, feed_boundary=2")
+        open()
+        assertEquals(listOf(listOf("2", "2")), rows("SELECT seen, feed_boundary FROM activity_state"))
+        assertEquals(listOf(listOf("comment"), listOf("like")), rows("SELECT kind FROM activities ORDER BY id"))
+        db.execSQL("INSERT OR REPLACE INTO likes VALUES ('post','peer',0,4,1,X'06')")
+        db.execSQL("DELETE FROM comments WHERE id='new'")
+        assertTrue(rows("SELECT * FROM activities").isEmpty())
+        db.execSQL("INSERT INTO posts VALUES ('other','peer','Hi',2,'[]',100,90,1,X'07')")
+        assertEquals(listOf(listOf("post", "2")), rows("SELECT kind, batch FROM activities"))
+        db.execSQL("DELETE FROM posts WHERE id='other'")
+        assertTrue(rows("SELECT * FROM activities").isEmpty())
     }
 
     @Test
@@ -160,7 +191,7 @@ class DatabaseMigrationsTest {
         db.execSQL("ALTER TABLE posts RENAME COLUMN missing TO poster_id")
         open()
         assertCurrent()
-        assertEquals(before, snapshot())
+        assertEquals(before, snapshot() - setOf("activity_state", "activities"))
     }
 
     private fun assertRejected() {

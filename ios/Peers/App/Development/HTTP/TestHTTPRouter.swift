@@ -17,7 +17,7 @@ final class TestHTTPRouter {
         do {
             let allowed: [String: [String]] = [
                 "/health": ["GET"], "/profile": ["GET", "POST"], "/profile/visibility": ["POST"],
-                "/posts": ["POST"], "/test/posts": ["POST"], "/test/feed": ["POST"], "/feed": ["GET"], "/peers": ["GET"],
+                "/posts": ["POST"], "/test/posts": ["POST"], "/test/activity": ["POST"], "/test/feed": ["POST"], "/feed": ["GET"], "/peers": ["GET"],
                 "/peers/connect": ["POST"], "/peers/respond": ["POST"], "/sync": ["POST"],
                 "/posts/delete": ["POST"], "/comments": ["POST"],
                 "/comments/delete": ["POST"], "/likes/toggle": ["POST"],
@@ -203,6 +203,18 @@ final class TestHTTPRouter {
                 }
                 try checkOperationError()
                 return try .json(["applied": true])
+            case ("POST", "/test/activity"):
+                _ = try requireProfile()
+                let input: ActivityInput = try decode(request)
+                switch input.action {
+                case .snapshot: break
+                case .visit: try application.markActivitySeen(application.activity.latest)
+                case .feed: try application.closePostBatch()
+                }
+                let snapshot = application.activity
+                return try .json(ActivityResponse(unseen: snapshot.unseen, items: snapshot.items.map {
+                    ActivityResponse.Item(kind: $0.latest.kind, count: $0.count)
+                }))
             case ("POST", "/test/feed"):
                 _ = try requireProfile()
                 let input: FeedInput = try decode(request)
@@ -425,6 +437,20 @@ private struct PostDTO: Encodable {
 
 private struct ProfileEnvelope: Encodable { let profile: ProfileDTO }
 private struct TestTimestamp: Decodable { let createdAt: Int64 }
+private struct ActivityInput: Decodable {
+    enum Action: String, Decodable { case snapshot, visit, feed }
+    let action: Action
+}
+
+private struct ActivityResponse: Encodable {
+    struct Item: Encodable {
+        let kind: String
+        let count: Int
+    }
+    let unseen: Bool
+    let items: [Item]
+}
+
 private struct FeedInput: Decodable {
     enum Action: String, Decodable { case snapshot, more, moreGroups, expand, collapse, received, created, reading, top, showNew, failNextRead, retry, dismiss }
     let action: Action

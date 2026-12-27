@@ -41,6 +41,7 @@ struct FeedView: View {
     @State private var failedTail: UUID?
     @ObservedObject var appState: AppState
     let profile: Profile
+    let scrollRequest: Int
     @State private var isCreatingPost = false
 
     private var timeline: some View {
@@ -137,6 +138,9 @@ struct FeedView: View {
                     let space = viewport.size.height - rect.height
                     let fraction = abs(space) < 1 ? 0 : rect.minY / space
                     reader.scrollTo(anchor, anchor: UnitPoint(x: 0.5, y: fraction))
+                }
+                .onChange(of: scrollRequest) { _ in
+                    withAnimation { reader.scrollTo("heading", anchor: .top) }
                 }
                 .onChange(of: appState.feedGeneration) { value in
                     generation = value
