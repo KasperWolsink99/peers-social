@@ -207,13 +207,19 @@ internal class TestHTTPRouter(
                     HTTPResponse(200, mapOf("applied" to true))
                 }
                 "/test/feed" -> {
-                    val action = decode(request) { it.string("action", true)!! }
+                    val (action, batch) = decode(request) { it.string("action", true)!! to it.string("batchId") }
                     when (action) {
                         "snapshot" -> Unit
                         "failNextRead" -> feedFailure.createNewFile()
                         "retry" -> application.retryFeed()
                         "dismiss" -> application.dismissFeedFailure()
                         "more" -> application.more()
+                        "moreGroups" -> application.more(grouped = true)
+                        "expand", "collapse" -> {
+                            val group = application.contentState.value.groups.values.firstOrNull { it.batch.id == batch }
+                                ?: throw HTTPFailure(400, "invalid_json", "Unknown batch.")
+                            application.expandBatch(group.batch.id, if (action == "collapse") 3 else group.rows.size + 10)
+                        }
                         "reading" -> application.trackReading(true)
                         "top" -> application.trackReading(false)
                         "showNew" -> application.showNewPosts()
@@ -228,9 +234,14 @@ internal class TestHTTPRouter(
                         HTTPResponse(200, mapOf("sort" to state.sort.name.lowercase(),
                             "hasNewPosts" to state.hasNewPosts,
                             "canRetry" to (state.feedFailure != null),
+                            "timeline" to state.timeline.map { post ->
+                                val group = state.groups[post.id]
+                                mapOf("id" to post.id.dto(), "batchId" to (group?.batch?.id ?: ""),
+                                    "count" to (group?.count ?: 1), "thumbnails" to group?.thumbnails.orEmpty().size)
+                            },
                             "posts" to rows.map {
                                 val id = it.post.id
-                                mapOf("id" to id.dto(), "createdAt" to it.post.createdAt, "receivedAt" to it.receivedAt,
+                                mapOf("id" to id.dto(), "batchId" to (it.batch?.id ?: ""), "createdAt" to it.post.createdAt, "receivedAt" to it.receivedAt,
                                     "likeCount" to (state.likeCounts[id] ?: 0),
                                     "commentCount" to state.commentsByPost[id].orEmpty().size)
                             }))

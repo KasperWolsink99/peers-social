@@ -95,8 +95,11 @@ class AppClient:
         })
         return self.expect(response, 201)["post"]
 
-    def feed_window(self, action: str = "snapshot") -> dict:
-        return self.expect(self.request("POST", "/test/feed", json={"action": action}), 200)
+    def feed_window(self, action: str = "snapshot", batch_id: str | None = None) -> dict:
+        fields = {"action": action}
+        if batch_id is not None:
+            fields["batchId"] = batch_id
+        return self.expect(self.request("POST", "/test/feed", json=fields), 200)
 
     def get_feed(self) -> list[dict]:
         return self.expect(self.request("GET", "/feed"), 200)["posts"]

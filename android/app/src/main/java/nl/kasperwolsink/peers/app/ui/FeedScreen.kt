@@ -9,6 +9,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.ui.draw.clip
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import nl.kasperwolsink.peers.application.domain.PostImage
@@ -40,6 +45,17 @@ fun FeedScreen(app: PeersApplication, posts: List<Post>, content: ContentState, 
                onProfile: (String) -> Unit, onComments: (UUID) -> Unit, onLike: (UUID) -> Unit, onDelete: (UUID) -> Unit,
                onCreate: () -> Unit, showHeading: Boolean = true,
                state: LazyListState = rememberLazyListState(), onSort: (FeedSort) -> Unit = {}) {
+    val timeline = if (showHeading) content.timeline else posts
+    val scope = rememberCoroutineScope()
+    fun resize(group: FeedGroup, limit: Int) {
+        scope.launch {
+            if (limit == 3) {
+                val index = timeline.indexOfFirst { it.id == group.rows.first().post.id }
+                if (index >= 0) state.scrollToItem(index + 1)
+            }
+            withContext(Dispatchers.IO) { runCatching { app.expandBatch(group.batch.id, limit) } }
+        }
+    }
     if (showHeading) {
         var generation by remember(state) { mutableLongStateOf(content.feedGeneration) }
         LaunchedEffect(state) {
@@ -47,22 +63,22 @@ fun FeedScreen(app: PeersApplication, posts: List<Post>, content: ContentState, 
                 withContext(Dispatchers.IO) { runCatching { app.trackReading(reading) } }
             }
         }
-        LaunchedEffect(state, posts.lastOrNull()?.id, content.feedGeneration, content.revision) {
+        LaunchedEffect(state, timeline.size, posts.lastOrNull()?.id, content.feedGeneration, content.revision) {
             if (generation != content.feedGeneration) {
                 state.scrollToItem(0)
                 generation = content.feedGeneration
             }
             snapshotFlow {
                 val last = state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                posts.size >= 10 && last >= posts.size - 2
+                posts.size >= 10 && last >= timeline.size - 1
             }.collect { nearEnd ->
                 if (nearEnd) withContext(Dispatchers.IO) {
-                    runCatching { app.more(posts.lastOrNull()?.id, content.feedGeneration) }
+                    runCatching { app.more(posts.lastOrNull()?.id, content.feedGeneration, grouped = true) }
                 }
             }
         }
     }
-    LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (showHeading && posts.isNotEmpty()) item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -85,9 +101,22 @@ fun FeedScreen(app: PeersApplication, posts: List<Post>, content: ContentState, 
             }
         }
         if (posts.isEmpty()) item { EmptyState("Start the conversation", "Share a moment and give your nearby peers something to talk about.", "Share your first post", onCreate) }
-        items(posts, key = { it.id.toString() }) { post ->
+        items(timeline, key = { it.id.toString() }) { post ->
+            val group = if (showHeading) content.groups[post.id] else null
+            if (group == null && showHeading) Spacer(Modifier.height(10.dp))
+            if (group != null && group.rows.first().post.id == post.id) {
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(min = 48.dp)
+                    .then(if (group.expanded) Modifier.clickable { resize(group, 3) } else Modifier),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Sync, null, tint = Accent, modifier = Modifier.size(18.dp))
+                    RelativeTime(group.batch.started, "Synced ", Modifier.weight(1f), MaterialTheme.typography.labelLarge)
+                    Text("${group.count} posts", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (group.expanded) Icon(Icons.Default.ExpandLess, "Show less", tint = Accent)
+                }
+            }
             val author = graph.profiles[post.posterId]
-            Card(shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = .07f)), elevation = CardDefaults.cardElevation(defaultElevation = 2.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(modifier = Modifier.animateItem(), shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = .07f)), elevation = CardDefaults.cardElevation(defaultElevation = 2.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Row(Modifier.fillMaxWidth().clickable { onProfile(post.posterId) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Avatar(author?.name ?: "Peer", graph.profilePhotos[post.posterId], 44)
                     Column(Modifier.weight(1f)) {
@@ -106,7 +135,7 @@ fun FeedScreen(app: PeersApplication, posts: List<Post>, content: ContentState, 
                 PostGallery(post, app, content.mediaRevision)
                 Column(modifier = Modifier.align(Alignment.End).padding(top = 10.dp, end = 16.dp), horizontalAlignment = Alignment.End) {
                     RelativeTime(post.createdAt, prefix = "Created ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (post.posterId != currentId) {
+                    if (post.posterId != currentId && group == null) {
                         RelativeTime(content.receivedAt[post.id] ?: post.createdAt, prefix = "Synced ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -125,6 +154,27 @@ fun FeedScreen(app: PeersApplication, posts: List<Post>, content: ContentState, 
                     Row(Modifier.fillMaxWidth().clickable { onComments(post.id) }.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(graph.profiles[comment.authorId]?.name ?: "Peer", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelSmall)
                         Text(comment.body, maxLines = 2, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            if (group != null && group.count > 3 && group.rows.last().post.id == post.id) {
+                if (group.expanded && group.rows.size < group.count) {
+                    LaunchedEffect(group.batch.id, group.rows.size) { resize(group, group.rows.size + 10) }
+                } else {
+                    TextButton(onClick = { resize(group, if (group.expanded) 3 else 13) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                        if (!group.expanded) {
+                            Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
+                                group.thumbnails.forEach { picture ->
+                                    PostPhoto(app, content.mediaRevision, picture, "",
+                                        Modifier.size(32.dp).clip(CircleShape))
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                        }
+                        val n = group.count - 3
+                        Text(if (group.expanded) "Show less" else if (n == 1) "+ 1 other post" else "+ $n other posts")
+                        Icon(if (group.expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
                     }
                 }
             }

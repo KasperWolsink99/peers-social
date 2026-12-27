@@ -47,7 +47,7 @@ struct FeedView: View {
         GeometryReader { viewport in
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
+                    LazyVStack(alignment: .leading, spacing: 8) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("YOUR CIRCLE")
                                 .font(.caption2.bold())
@@ -71,19 +71,27 @@ struct FeedView: View {
 
                         ForEach(appState.feed, id: \.post.id) { row in
                             if let author = appState.profiles[row.post.posterId] {
+                                let group = appState.groups[row.post.id]
+                                if let group, group.rows.first?.post.id == row.post.id {
+                                    batchHeader(group)
+                                }
                                 PostCard(
                                     post: row.post,
                                     receivedAt: row.receivedAt,
                                     profile: author,
                                     currentProfile: profile,
-                                    appState: appState
+                                    appState: appState, grouped: group != nil
                                 )
+                                    .padding(.top, group == nil ? 10 : 0)
                                     .background(GeometryReader { card in
                                         Color.clear.preference(key: CardFrames.self, value: [
                                             row.post.id: card.frame(in: .named("timeline"))
                                         ])
                                     })
                                     .id(row.post.id)
+                                if let group, group.count > 3, group.rows.last?.post.id == row.post.id {
+                                    batchFooter(group, reader: reader)
+                                }
                             }
                         }
                     }
@@ -113,10 +121,10 @@ struct FeedView: View {
                     requestNext(frames, height: viewport.size.height)
                 }
                 .onAppear {
-                    previousIDs = appState.posts.map(\.id)
+                    previousIDs = appState.feed.map { $0.post.id }
                     generation = appState.feedGeneration
                 }
-                .onChange(of: appState.posts.map(\.id)) { ids in
+                .onChange(of: appState.feed.map { $0.post.id }) { ids in
                     let old = previousIDs
                     previousIDs = ids
                     // Restore the first surviving visible card at its previous pixel offset.
@@ -141,11 +149,66 @@ struct FeedView: View {
         }
     }
 
+    private func batchHeader(_ group: FeedGroup) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(PeersTheme.accent)
+            RelativeTimestamp(date: group.batch.started, prefix: "Synced ")
+            Spacer()
+            Text("\(group.count) posts").foregroundStyle(.secondary)
+            if group.expanded {
+                Button {
+                    appState.expandBatch(group.batch.id, limit: 3)
+                } label: {
+                    Image(systemName: "chevron.up").frame(width: 44, height: 44)
+                }.accessibilityLabel("Show less")
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .frame(minHeight: 44)
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+    }
+
+    @ViewBuilder
+    private func batchFooter(_ group: FeedGroup, reader: ScrollViewProxy) -> some View {
+        if group.expanded && group.rows.count < group.count {
+            ProgressView().frame(maxWidth: .infinity)
+                .task(id: group.rows.count) {
+                    appState.expandBatch(group.batch.id, limit: group.rows.count + 10)
+                }
+        } else {
+            let other = group.count - 3
+            Button {
+                if group.expanded, let first = group.rows.first {
+                    reader.scrollTo(first.post.id, anchor: .top)
+                }
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    appState.expandBatch(group.batch.id, limit: group.expanded ? 3 : 13)
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    HStack(spacing: -8) {
+                        ForEach(Array(group.thumbnails.enumerated()), id: \.offset) { _, picture in
+                            LazyPostPicture(picture: picture, appState: appState)
+                                .frame(width: 32, height: 32).clipShape(Circle()).accessibilityHidden(true)
+                        }
+                    }
+                    Text(group.expanded ? "Show less" : (other == 1 ? "+ 1 other post" : "+ \(other) other posts"))
+                    Image(systemName: group.expanded ? "chevron.up" : "chevron.down")
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(PeersTheme.accent)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .contentShape(Rectangle())
+            }
+        }
+    }
+
     private func requestNext(_ positions: [UUID: CGRect], height: CGFloat) {
         guard generation == appState.feedGeneration, appState.posts.count >= 10,
               let tail = appState.posts.last?.id else { return }
-        let nearEnd = appState.posts.suffix(3).contains { post in
-            guard let frame = positions[post.id] else { return false }
+        let nearEnd = appState.feed.suffix(2).contains { row in
+            guard let frame = positions[row.post.id] else { return false }
             return frame.minY < height && frame.maxY > 0
         }
         guard nearEnd else {

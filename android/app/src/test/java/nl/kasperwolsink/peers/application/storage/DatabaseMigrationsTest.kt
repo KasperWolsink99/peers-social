@@ -24,7 +24,7 @@ import org.robolectric.annotation.SQLiteMode
 class DatabaseMigrationsTest {
     @get:Rule val folder = TemporaryFolder()
     private lateinit var db: SQLiteDatabase
-    private val latest = 3
+    private val latest = 4
     private val indexes = listOf("author_created_at", "author_received_at", "feed_created_at", "feed_received_at")
 
     @Before
@@ -60,7 +60,7 @@ class DatabaseMigrationsTest {
     }
 
     private fun snapshot() = rows(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name!='android_metadata'"
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT IN ('android_metadata','sync_batches','sync_members')"
     ).associate { (name) -> name to rows("SELECT rowid, * FROM \"$name\" ORDER BY rowid") }
 
     private fun postIndexes() = rows(
@@ -69,8 +69,30 @@ class DatabaseMigrationsTest {
 
     private fun assertCurrent() {
         assertEquals(latest, db.version)
+        assertTrue(rows("SELECT id, peer, started, activity, completed FROM sync_batches").isEmpty())
+        assertTrue(rows("SELECT post, batch, receipt FROM sync_members").isEmpty())
         assertEquals(indexes, postIndexes())
         assertTrue(rows("PRAGMA foreign_key_check").isEmpty())
+    }
+
+    @Test
+    fun interruptedBatchSurvivesReopenUntilInactivityOrSuccess() {
+        val storage = SQLiteRepositories.open(folder.root)
+        val batch = storage.posts.resumeBatch("peer", 0)
+        storage.posts.progressBatch(batch.id, 60_000)
+        storage.close()
+        val reopened = SQLiteRepositories.open(folder.root)
+        try {
+            val posts = reopened.posts
+            assertEquals(batch, posts.resumeBatch("peer", 1_860_000))
+            assertTrue(batch != posts.resumeBatch("other", 1_860_000))
+            val expired = posts.resumeBatch("peer", 1_860_001)
+            assertTrue(batch != expired)
+            posts.finishBatch("peer", 1_860_002)
+            assertTrue(expired != posts.resumeBatch("peer", 1_860_003))
+        } finally {
+            reopened.close()
+        }
     }
 
     @Test
@@ -99,7 +121,16 @@ class DatabaseMigrationsTest {
     }
 
     @Test
-    fun upgradeFromV2RunsOnlyV3() {
+    fun upgradeFromV3PreservesStandalonePosts() {
+        seed(3)
+        val before = snapshot()
+        open()
+        assertCurrent()
+        assertEquals(before, snapshot())
+    }
+
+    @Test
+    fun upgradeFromV2SkipsV2() {
         seed(2)
         // Leave one V2 index missing to detect an unexpected replay.
         for (name in indexes - "feed_received_at") db.execSQL("DROP INDEX $name")

@@ -28,11 +28,14 @@ final class PostRepository: PostRepositoryProtocol {
         try rows(DatabaseSchema.Posts.table.filter(DatabaseSchema.Posts.id == id.uuidString)).first
     }
 
-    func page(sort: FeedSort, after: FeedRow?, limit: Int, author: ProfileID?) throws -> [FeedRow] {
+    func page(sort: FeedSort, after: FeedRow?, limit: Int, author: ProfileID?, skipBatch: String?) throws -> [FeedRow] {
         let posts = DatabaseSchema.Posts.self
         let time = sort == .received ? posts.receivedAt : posts.createdAt
         var query = posts.table
         if let author { query = query.filter(posts.posterId == author) }
+        if let skipBatch {
+            query = query.filter(SQLite.Expression<Bool>("id NOT IN (SELECT post FROM sync_members WHERE batch=?)", [skipBatch]))
+        }
         if let after {
             let column = sort == .received ? "receivedAt" : "createdAt"
             query = query.filter(SQLite.Expression<Bool>("(\(column), id) < (?, ?)",
@@ -55,10 +58,10 @@ final class PostRepository: PostRepositoryProtocol {
     }
 
     private func loadPosts(query: Table) throws -> [Post] {
-        try rows(query).map(\.post)
+        try rows(query, metadata: false).map(\.post)
     }
 
-    private func rows(_ query: Table) throws -> [FeedRow] {
+    private func rows(_ query: Table, metadata: Bool = true) throws -> [FeedRow] {
         try database.prepare(query).map { row in
             guard
                 let id = UUID(uuidString: row[DatabaseSchema.Posts.id])
@@ -79,11 +82,57 @@ final class PostRepository: PostRepositoryProtocol {
                 formatVersion: Int(row[DatabaseSchema.Posts.formatVersion]),
                 signature: Data(row[DatabaseSchema.Posts.signature].bytes)
             )
-            return FeedRow(post: post, receivedAt: Date(timeIntervalSince1970: row[DatabaseSchema.Posts.receivedAt]))
+            // The indexed feed cursor uses the batch start, independently of actual receipt.
+            let time = Date(timeIntervalSince1970: row[DatabaseSchema.Posts.receivedAt])
+            guard metadata else { return FeedRow(post: post, receivedAt: time) }
+            for member in try database.prepare("SELECT batch, receipt FROM sync_members WHERE post=?", id.uuidString) {
+                if let batch = member[0] as? String, let receipt = member[1] as? Double {
+                    return FeedRow(post: post, receivedAt: Date(timeIntervalSince1970: receipt),
+                                   batch: SyncBatch(id: batch, started: time))
+                }
+            }
+            return FeedRow(post: post, receivedAt: time)
         }
     }
 
-    func save(_ post: Post, receivedAt: Date) throws {
+    func members(_ id: String, distances: [ProfileID: Int]) throws -> [UUID] {
+        let query = try database.prepare("""
+            SELECT id, posterId, postVisibility FROM sync_members JOIN posts ON post=id
+            WHERE batch=? ORDER BY createdAt DESC, id DESC
+            """, id)
+        return query.compactMap { row in
+            guard let author = row[1] as? String, let distance = distances[author],
+                  let visibility = row[2] as? Int64, distance <= visibility,
+                  let value = row[0] as? String else { return nil }
+            return UUID(uuidString: value)
+        }
+    }
+
+    func resumeBatch(peer: ProfileID, now: Date) throws -> SyncBatch {
+        let time = now.timeIntervalSince1970
+        for row in try database.prepare("SELECT id, started, activity FROM sync_batches WHERE peer=? AND completed IS NULL", peer) {
+            if let id = row[0] as? String, let start = row[1] as? Double, let activity = row[2] as? Double,
+               (0...1800).contains(time - activity) {
+                return SyncBatch(id: id, started: Date(timeIntervalSince1970: start))
+            }
+        }
+        try finishBatch(peer: peer, now: now)
+        let batch = SyncBatch(id: UUID().uuidString, started: now)
+        try database.run("INSERT INTO sync_batches(id, peer, started, activity) VALUES (?, ?, ?, ?)",
+                         batch.id, peer, time, time)
+        return batch
+    }
+
+    func finishBatch(peer: ProfileID, now: Date) throws {
+        try database.run("UPDATE sync_batches SET completed=? WHERE peer=? AND completed IS NULL",
+                         now.timeIntervalSince1970, peer)
+    }
+
+    func progressBatch(id: String, now: Date) throws {
+        try database.run("UPDATE sync_batches SET activity=? WHERE id=?", now.timeIntervalSince1970, id)
+    }
+
+    func save(_ post: Post, receivedAt: Date, batch: SyncBatch?) throws {
         let postId = post.id.uuidString
         let table = DatabaseSchema.Posts.table
         let values: [Setter] = [
@@ -99,9 +148,14 @@ final class PostRepository: PostRepositoryProtocol {
         try database.transaction {
             try database.run(table.upsert(
                 [DatabaseSchema.Posts.id <- postId,
-                 DatabaseSchema.Posts.receivedAt <- receivedAt.timeIntervalSince1970] + values,
+                 DatabaseSchema.Posts.receivedAt <- (batch?.started ?? receivedAt).timeIntervalSince1970] + values,
                 onConflictOf: DatabaseSchema.Posts.id, set: values
             ))
+            if let batch {
+                try database.run("INSERT OR IGNORE INTO sync_members VALUES (?, ?, ?)",
+                                 postId, batch.id, receivedAt.timeIntervalSince1970)
+                try progressBatch(id: batch.id, now: receivedAt)
+            }
             try database.run("DELETE FROM postFiles WHERE postId = ?", postId)
             for image in post.images {
                 try database.run("INSERT OR IGNORE INTO postFiles VALUES (?, ?)", postId, image.fileName)

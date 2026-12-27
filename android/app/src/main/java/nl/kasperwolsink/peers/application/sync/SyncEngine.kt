@@ -14,7 +14,7 @@ interface SyncCallbacks {
     fun establishConnection(profile: Profile, local: ProfileConnection, remote: ProfileConnection): Boolean
     fun inventory(scope: InventoryScope): SyncInventory?
     fun data(): SyncDataService
-    fun applyRecords(records: List<SyncRecord>, photoData: ByteArray?): Boolean
+    fun applyRecords(records: List<SyncRecord>, photoData: ByteArray?, incoming: IncomingBatch): Boolean
 }
 
 /** Application actions, callbacks and timers share one monitor.
@@ -176,7 +176,7 @@ class SyncEngine(
     private enum class Awaiting { OFFER, REQUEST, RECORDS, FETCH_OR_ACK, IMAGE }
 
     // Responder graph, initiator graph, responder content, initiator content.
-    private class Exchange(val id: UUID) {
+    private class Exchange(val id: UUID, val incomingBatch: IncomingBatch) {
         var missingMedia = false
         var phase = 0
         var page = 0
@@ -436,7 +436,7 @@ class SyncEngine(
                     val remote = checkNotNull(session.remoteProfile)
                     if (active != null && (active.phase != 0 || active.page != 0 ||
                             active.awaiting != Awaiting.OFFER || local.id <= remote.id)) return
-                    val exchange = Exchange(message.id)
+                    val exchange = Exchange(message.id, IncomingBatch(remote.id, clock.now()))
                     session.exchange = exchange
                     updatePeer(endpoint, PeerStatus.SYNCING)
                     offer(endpoint, exchange, remote.id)
@@ -552,11 +552,11 @@ class SyncEngine(
                     x.record++
                     x.image = 0
                 } else if (record is SyncRecord.Publication) {
-                    callbacks.data().stage(record.value, x.image, bytes)
+                    callbacks.data().stage(record.value, x.image, bytes, x.incomingBatch)
                     x.image++
                 } else {
                     require(record is SyncRecord.Photo && PostImage(record.value.imageHash).matches(bytes))
-                    check(callbacks.applyRecords(listOf(record), bytes))
+                    check(callbacks.applyRecords(listOf(record), bytes, x.incomingBatch))
                     x.record++
                     x.image = 0
                 }
@@ -600,7 +600,7 @@ class SyncEngine(
             }
             val start = x.record++
             while (x.record < x.records.size && x.records[x.record].info.hashes.isEmpty()) x.record++
-            check(callbacks.applyRecords(x.records.subList(start, x.record), null))
+            check(callbacks.applyRecords(x.records.subList(start, x.record), null, x.incomingBatch))
             x.image = 0
         }
         send(endpoint, WireMessage.Ack(x.id, x.page))
@@ -626,6 +626,7 @@ class SyncEngine(
             if (x.missingMedia) {
                 updatePeer(endpoint, PeerStatus.FAILED, "Some nearby images were unavailable.")
             } else {
+                callbacks.data().finishBatch(remote.id)
                 recordSync(remote.id)
                 updatePeer(endpoint, PeerStatus.CONNECTED)
             }
@@ -665,7 +666,7 @@ class SyncEngine(
             return
         }
         val id = UUID.randomUUID()
-        session.exchange = Exchange(id)
+        session.exchange = Exchange(id, IncomingBatch(checkNotNull(session.remoteProfile).id, clock.now()))
         updatePeer(endpoint, PeerStatus.SYNCING)
         log("Sync ${reason.value} $endpoint")
         didStartSync?.invoke(endpoint, reason)

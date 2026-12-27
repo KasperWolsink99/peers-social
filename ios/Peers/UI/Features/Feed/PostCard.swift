@@ -7,6 +7,7 @@ struct PostCard: View {
     let profile: Profile
     let currentProfile: Profile
     @ObservedObject var appState: AppState
+    var grouped = false
     @State private var pictureIndex = 0
     @State private var isConfirmingDeletion = false
 
@@ -54,7 +55,7 @@ struct PostCard: View {
 
             VStack(alignment: .trailing, spacing: 2) {
                 RelativeTimestamp(date: post.createdAt, prefix: "Created ")
-                if post.posterId != currentProfile.id {
+                if !grouped && post.posterId != currentProfile.id {
                     RelativeTimestamp(date: receivedAt, prefix: "Synced ")
                 }
             }

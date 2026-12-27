@@ -214,6 +214,12 @@ final class TestHTTPRouter {
                 case .retry: application.retryFeed()
                 case .dismiss: application.dismissFeedFailure()
                 case .more: application.more()
+                case .moreGroups: application.more(grouped: true)
+                case .expand, .collapse:
+                    guard let group = application.groups.values.first(where: { $0.batch.id == input.batchId }) else {
+                        throw failure(400, "invalid_json", "Unknown batch.")
+                    }
+                    application.expandBatch(group.batch.id, limit: input.action == .collapse ? 3 : group.rows.count + 10)
                 case .reading: application.trackReading(true)
                 case .top: application.trackReading(false)
                 case .showNew: application.showNewPosts()
@@ -226,11 +232,16 @@ final class TestHTTPRouter {
                 }
                 let entries = application.feed.map { row in
                     let id = row.post.id
-                    return FeedSnapshot.Entry(id: id, createdAt: row.post.createdAt, receivedAt: row.receivedAt,
+                    return FeedSnapshot.Entry(id: id, batchId: row.batch?.id ?? "", createdAt: row.post.createdAt, receivedAt: row.receivedAt,
                                               likeCount: application.likeCounts[id] ?? 0,
                                               commentCount: application.commentsByPost[id]?.count ?? 0)
                 }
-                return try .json(FeedSnapshot(sort: application.feedSort, hasNewPosts: application.hasNewPosts,
+                let timeline = application.timeline.map { row in
+                    let group = application.groups[row.post.id]
+                    return FeedSnapshot.Card(id: row.post.id, batchId: group?.batch.id ?? "",
+                                             count: group?.count ?? 1, thumbnails: group?.thumbnails.count ?? 0)
+                }
+                return try .json(FeedSnapshot(timeline: timeline, sort: application.feedSort, hasNewPosts: application.hasNewPosts,
                                               canRetry: application.feedFailureMessage != nil, posts: entries))
             case ("GET", "/feed"):
                 _ = try requireProfile()
@@ -415,12 +426,21 @@ private struct PostDTO: Encodable {
 private struct ProfileEnvelope: Encodable { let profile: ProfileDTO }
 private struct TestTimestamp: Decodable { let createdAt: Int64 }
 private struct FeedInput: Decodable {
-    enum Action: String, Decodable { case snapshot, more, received, created, reading, top, showNew, failNextRead, retry, dismiss }
+    enum Action: String, Decodable { case snapshot, more, moreGroups, expand, collapse, received, created, reading, top, showNew, failNextRead, retry, dismiss }
     let action: Action
+    let batchId: String?
 }
 private struct FeedSnapshot: Encodable {
+    struct Card: Encodable {
+        let id: UUID
+        let batchId: String
+        let count: Int
+        let thumbnails: Int
+    }
+    let timeline: [Card]
     struct Entry: Encodable {
         let id: UUID
+        let batchId: String
         let createdAt: Date
         let receivedAt: Date
         let likeCount: Int

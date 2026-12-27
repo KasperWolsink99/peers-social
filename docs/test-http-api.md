@@ -125,14 +125,22 @@ both keys. A peer post gets a local receipt time only on its first successful sa
 Receipt time stays outside signatures, inventories and synchronization records.
 
 POST `/test/feed` accepts `{"action":"snapshot"}` to inspect the loaded window.
-The response contains `sort`, `hasNewPosts`, `canRetry` and `posts`. Each row contains `id`,
+The response contains `sort`, `hasNewPosts`, `canRetry`, `timeline` and `posts`.
+The physical `posts` window includes `batchId` (empty for unbatched posts), `id`,
 `createdAt` and `receivedAt` (Unix milliseconds), plus the visible `likeCount`
 and `commentCount`. The adapter checks that cursor rows match the published
 post IDs in order. No photo bytes are read.
 
+`timeline` lists the rendered cards in order. Each has an `id`, a displayed
+`batchId` (empty on standalone cards), a visible group `count` and the number
+of preview `thumbnails`. Received groups initially show up to three posts.
+Created order always shows standalone cards.
+
 | Action | Behavior |
 | --- | --- |
-| `more` | Append up to ten visible posts after the current cursor. Native lists request this page near the last three cards. |
+| `more` | Append up to ten visible posts after the current cursor. |
+| `moreGroups` | Append the next page, skipping the rest of the final received batch as in the native feed. |
+| `expand`, `collapse` | Supply `batchId` to show ten additional cards or return to the three-card preview. |
 | `received`, `created` | Select an order. Switching loads the first ten and clears the notification. |
 | `reading` | Simulate scrolling away from the top. New posts that would shift the loaded cards set `hasNewPosts`. Older posts are available through normal pagination. |
 | `showNew` | Simulate tapping “New posts ↑” to load the first ten and clear the notification. |

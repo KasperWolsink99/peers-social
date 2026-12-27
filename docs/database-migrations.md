@@ -20,6 +20,11 @@ The tags do not establish which binaries ran on individual phones.
   Even equivalent SQL from another generator may require explicit support.
 * V2 ensures the two chronological feed indexes exist.
 * V3 ensures the two per-author indexes exist.
+* V4 adds device-local sync batches and post membership. Existing posts stay
+  standalone. For new members the indexed receipt column stores the batch
+  start, and the membership row stores the individual receipt time. Deleting
+  a post cascades to its membership. An unfinished batch can resume with
+  the same authenticated peer within 30 minutes of its last progress.
 
 The tagged layout already includes both sets of indexes. These steps use
 `IF NOT EXISTS` so adopting that layout leaves rows and existing indexes in place.

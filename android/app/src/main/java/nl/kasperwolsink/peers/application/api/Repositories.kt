@@ -34,8 +34,10 @@ enum class FeedSort(val title: String) {
 }
 
 // Device metadata stays outside the signed and serialized Post.
-data class FeedRow(val post: Post, val receivedAt: Long) {
-    fun time(sort: FeedSort) = if (sort == FeedSort.RECEIVED) receivedAt else post.createdAt
+data class SyncBatch(val id: String, val started: Long)
+
+data class FeedRow(val post: Post, val receivedAt: Long, val batch: SyncBatch? = null) {
+    fun time(sort: FeedSort) = if (sort == FeedSort.RECEIVED) batch?.started ?: receivedAt else post.createdAt
 }
 
 interface PostRepository {
@@ -43,9 +45,13 @@ interface PostRepository {
     var sort: FeedSort
     val inserted: MutableSet<UUID>
     fun row(id: UUID): FeedRow?
-    fun page(sort: FeedSort, after: FeedRow?, limit: Int, author: String? = null): List<FeedRow>
+    fun page(sort: FeedSort, after: FeedRow?, limit: Int, author: String? = null, skipBatch: String? = null): List<FeedRow>
     fun loadPosts(): List<Post>
-    fun save(post: Post, receivedAt: Long)
+    fun save(post: Post, receivedAt: Long, batch: SyncBatch? = null)
+    fun resumeBatch(peer: String, now: Long): SyncBatch
+    fun finishBatch(peer: String, now: Long)
+    fun progressBatch(id: String, now: Long)
+    fun members(id: String, distances: Map<String, Int>): List<UUID>
     fun saveImage(image: PostImage, data: ByteArray)
     fun loadImage(image: PostImage): ByteArray?
     fun stageImage(image: PostImage, data: ByteArray)
