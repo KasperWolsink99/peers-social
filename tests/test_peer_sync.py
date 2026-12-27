@@ -178,6 +178,10 @@ def test_new_two_hop_peer_receives_older_post_after_default_reduction(three_peer
     wait_synced(charlie)
 
     assert charlie.get_feed() == [older]
+    # Forwarding preserves the signed post, while receipt identity is local.
+    upstream = next(row for row in bob.feed_window()["posts"] if row["id"] == older["id"])
+    downstream = charlie.feed_window()["posts"][0]
+    assert upstream["batchId"] and downstream["batchId"] and upstream["batchId"] != downstream["batchId"]
     received = charlie.storage()
     assert [p["id"] for p in received["posts"]] == [older["id"]]
     assert received["comments"] == [reply]
@@ -347,6 +351,50 @@ def test_oversized_signed_fields_are_not_trimmed_or_allowed_to_block_other_recor
     bob.import_bundle(alice.export_bundle(bob.get_profile()["id"]))
     wait_post(bob, first)
     assert comment in bob.storage()["comments"]
+
+
+def test_interrupted_sync_keeps_one_feed_batch_until_success(peer_apps, gallery):
+    alice, bob, relay = prepare(peer_apps)
+    discover(alice, bob, relay)
+    connect(alice, bob)
+    relay.set_nearby("alice", "bob", False)
+    for app in (alice, bob):
+        wait_until(app.peers, lambda state: not state["peers"])
+    posts = [alice.create_post(str(n), picture) for n, picture in enumerate(gallery[:4])]
+    relay.hold_payloads("alice", "bob")
+    discover(alice, bob, relay)
+
+    def advance():
+        relay.step_payloads("alice", "bob")
+        return bob.feed_window()["posts"]
+
+    # Distinct images require separate fetches, so the first post is durable
+    # while the next is still waiting for its bytes.
+    partial = wait_until(advance, lambda rows: 0 < len(rows) < len(posts))
+    batch = partial[0]["batchId"]
+    assert batch
+    before = bob.feed_window("reading")
+    relay.set_nearby("alice", "bob", False)
+    for app in (alice, bob):
+        wait_until(app.peers, lambda state: not state["peers"])
+    discover(alice, bob, relay)
+    wait_until(bob.storage, lambda state: len(state["posts"]) == 4)
+    wait_synced(bob)
+    wait_synced(alice)
+    deferred = bob.feed_window()
+    assert deferred["hasNewPosts"] and deferred["timeline"] == before["timeline"]
+    window = bob.feed_window("showNew")
+    assert {row["batchId"] for row in window["posts"]} == {batch}
+    assert len(window["timeline"]) == 3
+    assert window["timeline"][0]["count"] == 4
+    assert window["timeline"][0]["thumbnails"] == 1
+
+    later = alice.create_post("Next sync", gallery[4])
+    alice.sync()
+    wait_post(bob, later)
+    newest = bob.feed_window()["posts"][0]
+    assert newest["id"] == later["id"]
+    assert newest["batchId"] and newest["batchId"] != batch
 
 
 def test_activity_groups_receipts_across_syncs_and_removes_retracted_interactions(peer_apps, photo_bytes):

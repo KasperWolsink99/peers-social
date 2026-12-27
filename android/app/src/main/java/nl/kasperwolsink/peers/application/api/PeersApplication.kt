@@ -22,6 +22,7 @@ import nl.kasperwolsink.peers.application.domain.post
 import nl.kasperwolsink.peers.application.domain.verifyDeletion
 import nl.kasperwolsink.peers.application.domain.verifyProfile
 import java.util.UUID
+import nl.kasperwolsink.peers.application.sync.IncomingBatch
 import nl.kasperwolsink.peers.application.domain.ConnectionGraph
 import nl.kasperwolsink.peers.application.domain.ContentVisibility
 import nl.kasperwolsink.peers.application.domain.ProfileConnection
@@ -33,14 +34,20 @@ fun interface ApplicationClock { fun now(): Long }
 
 sealed interface FeedRequest {
     data object Refresh : FeedRequest
-    data object More : FeedRequest
+    data class Expand(val id: String, val limit: Int) : FeedRequest
+    data class More(val grouped: Boolean) : FeedRequest
     data class Reset(val sort: FeedSort) : FeedRequest
     data class Detail(val id: UUID?) : FeedRequest
 }
 
 data class FeedFailure(val request: FeedRequest, val message: String)
 
+data class FeedGroup(val batch: SyncBatch, val count: Int, val rows: List<FeedRow>,
+                     val thumbnails: List<PostImage>, val expanded: Boolean)
+
 data class ContentState(
+    val groups: Map<UUID, FeedGroup> = emptyMap(),
+    val timeline: List<Post> = emptyList(),
     val feedFailure: FeedFailure? = null,
     val posts: List<Post> = emptyList(),
     val receivedAt: Map<UUID, Long> = emptyMap(),
@@ -120,6 +127,8 @@ class PeersApplication(
     private data class FeedWindow(
         val rows: List<FeedRow> = emptyList(),
         val capacity: Int = 10,
+        val limits: Map<String, Int> = emptyMap(),
+        val members: Map<String, List<UUID>> = emptyMap(),
         val distances: Map<String, Int>? = null,
         val detailId: UUID? = null,
     )
@@ -142,8 +151,8 @@ class PeersApplication(
         }
         override fun inventory(scope: InventoryScope) = syncRead { syncData().makeInventory(scope) }
         override fun data() = syncData()
-        override fun applyRecords(records: List<SyncRecord>, photoData: ByteArray?) = syncApply {
-            syncData().applyRecords(records, photoData, checkNotNull(currentProfile))
+        override fun applyRecords(records: List<SyncRecord>, photoData: ByteArray?, incoming: IncomingBatch) = syncApply {
+            syncData().applyRecords(records, photoData, checkNotNull(currentProfile), incoming)
             refreshConnectionCount()
         }
     }, this, timing)
@@ -420,12 +429,12 @@ class PeersApplication(
     }
 
     // Advance past rejected rows too. A short physical page is the only end marker.
-    private fun page(sort: FeedSort, after: FeedRow?, count: Int, author: String? = null): List<FeedRow> {
+    private fun page(sort: FeedSort, after: FeedRow?, count: Int, author: String? = null, skipBatch: String? = null): List<FeedRow> {
         val result = mutableListOf<FeedRow>()
         var cursor = after
         while (result.size < count) {
             val limit = minOf(10, count - result.size)
-            val rows = storage().posts.page(sort, cursor, limit, author)
+            val rows = storage().posts.page(sort, cursor, limit, author, skipBatch)
             for (row in rows) if (visible(row.post)) result.add(row)
             if (rows.size < limit) break
             cursor = rows.last()
@@ -463,7 +472,8 @@ class PeersApplication(
     fun retryFeed() {
         when (val request = mutableContent.value.feedFailure?.request) {
             FeedRequest.Refresh, null -> reloadContent()
-            FeedRequest.More -> more()
+            is FeedRequest.Expand -> expandBatch(request.id, request.limit)
+            is FeedRequest.More -> more(grouped = request.grouped)
             is FeedRequest.Reset -> resetFeed(request.sort)
             is FeedRequest.Detail -> showDetail(request.id)
         }
@@ -481,7 +491,7 @@ class PeersApplication(
             val pending = state.feedFailure?.request
             // A reset replaces the entire timeline. Detail navigation is independent.
             val resolved = pending == request ||
-                (request is FeedRequest.Reset && (pending == FeedRequest.More || pending is FeedRequest.Reset)) ||
+                (request is FeedRequest.Reset && (pending is FeedRequest.More || pending is FeedRequest.Reset || pending is FeedRequest.Expand)) ||
                 (request is FeedRequest.Detail && pending is FeedRequest.Detail)
             if (resolved || state.error != null) {
                 mutableContent.value = state.copy(error = null, feedFailure = if (resolved) null else state.feedFailure)
@@ -512,20 +522,29 @@ class PeersApplication(
         if (sort != mutableContent.value.sort) resetFeed(sort)
     }
 
+    @Synchronized
+    fun expandBatch(id: String, limit: Int) {
+        feedAction(FeedRequest.Expand(id, limit)) {
+            val limits = if (limit <= 3) window.limits - id else window.limits + (id to limit)
+            publish(window.copy(limits = limits))
+        }
+    }
+
     private fun resetFeed(sort: FeedSort) {
         feedAction(FeedRequest.Reset(sort)) {
             val first = page(sort, null, 10)
-            publish(window.copy(rows = first, capacity = 10), sort, pending = false, reset = true)
+            publish(window.copy(rows = first, capacity = 10, limits = emptyMap()), sort, pending = false, reset = true)
         }
     }
 
     @Synchronized
-    fun more(expectedTail: UUID? = null, generation: Long? = null) {
+    fun more(expectedTail: UUID? = null, generation: Long? = null, grouped: Boolean = false) {
         val current = mutableContent.value
         val tail = window.rows.lastOrNull()
         if (generation != null && (current.feedGeneration != generation || tail?.post?.id != expectedTail)) return
-        feedAction(FeedRequest.More) {
-            val next = page(current.sort, tail, 10)
+        feedAction(FeedRequest.More(grouped)) {
+            val skip = tail?.batch?.id?.takeIf { grouped && current.sort == FeedSort.RECEIVED }
+            val next = page(current.sort, tail, 10, skipBatch = skip)
             if (next.isEmpty()) return@feedAction
             val rows = window.rows + next
             publish(window.copy(rows = rows, capacity = rows.size))
@@ -565,6 +584,15 @@ class PeersApplication(
         }
         if (deleted.isNotEmpty() || changed.isNotEmpty()) {
             feed.removeAll { it.post.id in deleted || (it.post.posterId in changed && !visible(it.post)) }
+            // Group pagination can skip the rest of a batch. Keep an anchor
+            // if every physical row for it vanished but other members remain.
+            val remaining = feed.mapNotNullTo(mutableSetOf()) { it.batch?.id }
+            for ((batch, members) in window.members) {
+                if (batch in remaining) continue
+                val replacement = members.asSequence().filterNot { it in deleted }
+                    .mapNotNull { repo.row(it) }.firstOrNull { visible(it.post) } ?: continue
+                feed.add(-feed.binarySearch(replacement, order) - 1, replacement)
+            }
         }
 
         // While reading, freeze the loaded prefix. The cursor still admits older
@@ -646,7 +674,49 @@ class PeersApplication(
         val interactions = storage().interactions
         val detailRow = candidate.detailId?.let { storage().posts.row(it)?.takeIf { visible(it.post) } }
         val detail = detailRow?.post
+        // The physical page can stop anywhere in a batch. Read only member IDs
+        // for its count, and hydrate the preview or requested expansion page.
+        val groups = mutableMapOf<UUID, FeedGroup>()
+        val timeline = mutableListOf<Post>()
+        val membership = mutableMapOf<String, List<UUID>>()
+        var deferred = pending
+        val cached = previous.groups.values.distinctBy { it.batch.id }.flatMap { it.rows }
+            .associateBy { it.post.id } + feed.associateBy { it.post.id }
+        for (row in feed) {
+            val batch = row.batch?.takeIf { sort == FeedSort.RECEIVED }
+            if (batch == null) {
+                timeline.add(row.post)
+                continue
+            }
+            if (batch.id in membership) continue
+            val old = if (reset) null else window.members[batch.id]
+            var members = if (!structural && old != null) old else
+                storage().posts.members(batch.id, mutableGraph.value.distances)
+            // While reading, defer additions even when they fall beyond the
+            // physical cursor. Deletions and access changes still take effect.
+            if (reading && old != null && old != members) {
+                val known = old.toHashSet()
+                val retained = members.filter { it in known }
+                if (retained.isNotEmpty() && retained.size < members.size) {
+                    deferred = true
+                    members = retained
+                }
+            }
+            membership[batch.id] = members
+            val limit = candidate.limits[batch.id] ?: 3
+            val rows = members.take(if (limit == 3) 6 else limit).mapNotNull { id ->
+                cached[id] ?: storage().posts.row(id)?.takeIf { visible(it.post) }
+            }
+            val shown = rows.take(limit)
+            timeline.addAll(shown.map { it.post })
+            if (members.size > 1) {
+                val group = FeedGroup(batch, members.size, shown,
+                    rows.drop(limit).mapNotNull { it.post.images.firstOrNull() }, limit > 3 && members.size > 3)
+                shown.forEach { groups[it.post.id] = group }
+            }
+        }
         val ids = feed.mapTo(mutableSetOf()) { it.post.id }
+        timeline.forEach { ids.add(it.id) }
         detail?.let { ids.add(it.id) }
         val comments = previous.commentsByPost.filterKeys { it in ids }.toMutableMap()
         val counts = previous.likeCounts.filterKeys { it in ids }.toMutableMap()
@@ -663,17 +733,18 @@ class PeersApplication(
         } else feed.map { it.post }
         val receivedAt = buildMap {
             feed.forEach { put(it.post.id, it.receivedAt) }
+            groups.values.distinctBy { it.batch.id }.forEach { group -> group.rows.forEach { put(it.post.id, it.receivedAt) } }
             detailRow?.let { put(it.post.id, it.receivedAt) }
         }
-        val next = previous.copy(posts = posts, receivedAt = receivedAt, sort = sort, detail = detail,
+        val next = previous.copy(posts = posts, groups = groups, timeline = timeline, receivedAt = receivedAt, sort = sort, detail = detail,
             mediaRevision = storage().posts.mediaRevision,
-            hasNewPosts = pending, feedGeneration = previous.feedGeneration + (if (reset) 1 else 0),
+            hasNewPosts = deferred, feedGeneration = previous.feedGeneration + (if (reset) 1 else 0),
             revision = previous.revision + (if (structural) 1 else 0), commentsByPost = comments,
             likeCounts = counts, likedPostIds = liked, error = null)
 
         // The preference write is the last fallible step. No reader sees a partial page.
         if (sort != previous.sort) storage().posts.sort = sort
-        window = candidate
+        window = candidate.copy(members = membership)
         grid = nextGrid
         gridAuthor = nextAuthor
         if (reset || feed.isEmpty()) reading = false

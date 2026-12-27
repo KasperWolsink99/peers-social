@@ -268,3 +268,37 @@ def test_dismiss_failed_page_then_request_again(app, photo_bytes):
     page = app.feed_window("more")
     assert not page["canRetry"]
     assert ids(page) == posts[::-1]
+
+
+def test_received_batch_preview_expansion_and_deletion(peer_apps, photo_bytes):
+    alice, bob, relay = connected(peer_apps)
+    separate(alice, bob, relay)
+    timestamp = 1_700_000_000_000
+    older = bob.create_post_at("Standalone", photo_bytes, timestamp)["id"]
+    expected = [alice.create_post_at(str(n), photo_bytes, timestamp + n)["id"] for n in range(15, 0, -1)]
+    recipient = bob.get_profile()["id"]
+    bundle = alice.export_bundle(recipient)
+    bob.import_bundle(bundle)
+    first = bob.feed_window()
+    preview = first["timeline"]
+    batch = preview[0]["batchId"]
+    assert batch and [card["id"] for card in preview] == expected[:3]
+    assert all(card["batchId"] == batch and card["count"] == 15 and card["thumbnails"] == 3 for card in preview)
+    bob.import_bundle(bundle)
+    assert bob.feed_window() == first
+    assert all("batchId" not in p and "syncBatchId" not in p for p in bob.storage()["posts"])
+    assert all("batchId" not in p and "syncBatchId" not in p for p in bob.export_bundle(alice.get_profile()["id"])["posts"])
+
+    assert [card["id"] for card in bob.feed_window("moreGroups")["timeline"]] == expected[:3] + [older]
+    assert [card["id"] for card in bob.feed_window("expand", batch)["timeline"]] == expected[:13] + [older]
+    assert [card["id"] for card in bob.feed_window("expand", batch)["timeline"]] == expected + [older]
+    assert bob.feed_window("collapse", batch)["timeline"][:3] == preview
+    created = bob.feed_window("created")["timeline"]
+    assert [card["id"] for card in created] == expected[:10]
+    assert all(not card["batchId"] for card in created)
+    bob.feed_window("received")
+    alice.delete_post(expected.pop(0))
+    bob.import_bundle(alice.export_bundle(recipient))
+    remaining = bob.feed_window()["timeline"]
+    assert [card["id"] for card in remaining] == expected[:3]
+    assert all(card["count"] == 14 and card["batchId"] == batch for card in remaining)

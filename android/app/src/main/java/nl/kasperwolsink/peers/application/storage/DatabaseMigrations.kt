@@ -4,7 +4,14 @@ import android.database.sqlite.SQLiteDatabase
 
 internal object DatabaseMigrations {
     // Position is the version, starting at 1. Append only.
-    private val migrations = listOf(::baseline, ::feedIndexes, ::authorIndexes, ::activity)
+    private val migrations = listOf(::baseline, ::feedIndexes, ::authorIndexes, ::activity, ::syncBatches)
+
+    private fun syncBatches(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE sync_batches (id TEXT PRIMARY KEY NOT NULL, peer TEXT NOT NULL, started INTEGER NOT NULL, activity INTEGER NOT NULL, completed INTEGER)")
+        db.execSQL("CREATE UNIQUE INDEX open_batch ON sync_batches(peer) WHERE completed IS NULL")
+        db.execSQL("CREATE TABLE sync_members (post TEXT PRIMARY KEY NOT NULL REFERENCES posts(id) ON DELETE CASCADE, batch TEXT NOT NULL REFERENCES sync_batches(id), receipt INTEGER NOT NULL)")
+        db.execSQL("CREATE INDEX batch_members ON sync_members(batch)")
+    }
 
     fun apply(database: SQLiteDatabase) {
         database.beginTransaction()

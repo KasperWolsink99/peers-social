@@ -5,7 +5,7 @@ import XCTest
 final class DatabaseMigrationsTests: XCTestCase {
     private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private var db: OpaquePointer?
-    private let latest = 4
+    private let latest = 5
     private let indexes = ["author_createdAt", "author_receivedAt", "feed_createdAt", "feed_receivedAt"]
 
     override func setUpWithError() throws {
@@ -69,7 +69,7 @@ final class DatabaseMigrationsTests: XCTestCase {
 
     private func snapshot() throws -> [String: [[String]]] {
         var result = [String: [[String]]]()
-        for row in try rows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'") {
+        for row in try rows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT IN ('sync_batches','sync_members')") {
             result[row[0]] = try rows("SELECT rowid, * FROM \"\(row[0])\" ORDER BY rowid")
         }
         return result
@@ -82,8 +82,30 @@ final class DatabaseMigrationsTests: XCTestCase {
 
     private func assertCurrent() throws {
         XCTAssertEqual(try rows("PRAGMA user_version"), [[String(latest)]])
+        XCTAssertTrue(try rows("SELECT id, peer, started, activity, completed FROM sync_batches").isEmpty)
+        XCTAssertTrue(try rows("SELECT post, batch, receipt FROM sync_members").isEmpty)
         XCTAssertEqual(try postIndexes(), indexes)
         XCTAssertTrue(try rows("PRAGMA foreign_key_check").isEmpty)
+    }
+
+    func testInterruptedBatchSurvivesReopenUntilInactivityOrSuccess() throws {
+        func repository() throws -> PostRepository {
+            PostRepository(database: try DatabaseManager(directory: directory).connection, imageDirectory: directory)
+        }
+        let start = Date(timeIntervalSince1970: 0)
+        let batch: SyncBatch
+        do {
+            let posts = try repository()
+            batch = try posts.resumeBatch(peer: "peer", now: start)
+            try posts.progressBatch(id: batch.id, now: start.addingTimeInterval(60))
+        }
+        let posts = try repository()
+        XCTAssertEqual(batch, try posts.resumeBatch(peer: "peer", now: start.addingTimeInterval(1860)))
+        XCTAssertNotEqual(batch, try posts.resumeBatch(peer: "other", now: start.addingTimeInterval(1860)))
+        let expired = try posts.resumeBatch(peer: "peer", now: start.addingTimeInterval(1861))
+        XCTAssertNotEqual(batch, expired)
+        try posts.finishBatch(peer: "peer", now: start.addingTimeInterval(1862))
+        XCTAssertNotEqual(expired, try posts.resumeBatch(peer: "peer", now: start.addingTimeInterval(1863)))
     }
 
     func testFreshInstallCreatesCurrentSchema() throws {
@@ -108,6 +130,17 @@ final class DatabaseMigrationsTests: XCTestCase {
         try open()
         try assertCurrent()
         XCTAssertEqual(try snapshot().filter { !["activity_state", "activities"].contains($0.key) }, before)
+    }
+
+    func testUpgradeFromV4PreservesStandalonePosts() throws {
+        try seed(version: 3)
+        try open()
+        // Recreate the V4 layout with its activity triggers and existing posts.
+        try execute("DROP TABLE sync_members; DROP TABLE sync_batches; PRAGMA user_version = 4")
+        let before = try snapshot()
+        try open()
+        try assertCurrent()
+        XCTAssertEqual(try snapshot(), before)
     }
 
     func testUpgradeFromV2SkipsFeedIndexes() throws {

@@ -1,6 +1,7 @@
 package nl.kasperwolsink.peers.application.storage
 
 import com.google.gson.Gson
+import nl.kasperwolsink.peers.application.api.SyncBatch
 import nl.kasperwolsink.peers.application.api.ActivityEvent
 import nl.kasperwolsink.peers.application.api.ActivitySnapshot
 import nl.kasperwolsink.peers.application.api.FeedRow
@@ -83,10 +84,10 @@ internal class SQLitePostRepository(
 
     override fun row(id: UUID): FeedRow? =
         database.rawQuery("SELECT * FROM posts WHERE id=?", arrayOf(id.storageId())).use {
-            if (it.moveToFirst()) FeedRow(decode(it), it.number("received_at")) else null
+            if (it.moveToFirst()) feedRow(it) else null
         }
 
-    override fun page(sort: FeedSort, after: FeedRow?, limit: Int, author: String?): List<FeedRow> {
+    override fun page(sort: FeedSort, after: FeedRow?, limit: Int, author: String?, skipBatch: String?): List<FeedRow> {
         val column = if (sort == FeedSort.RECEIVED) "received_at" else "created_at"
         val args = mutableListOf<String>()
         val sql = buildString {
@@ -94,6 +95,10 @@ internal class SQLitePostRepository(
             if (author != null) {
                 append(" AND poster_id=?")
                 args.add(author)
+            }
+            if (skipBatch != null) {
+                append(" AND id NOT IN (SELECT post FROM sync_members WHERE batch=?)")
+                args.add(skipBatch)
             }
             if (after != null) {
                 append(" AND ($column, id) < (?, ?)")
@@ -103,7 +108,7 @@ internal class SQLitePostRepository(
             append(" ORDER BY $column DESC, id DESC LIMIT $limit")
         }
         return database.rawQuery(sql, args.toTypedArray()).use { cursor ->
-            buildList { while (cursor.moveToNext()) add(FeedRow(decode(cursor), cursor.number("received_at"))) }
+            buildList { while (cursor.moveToNext()) add(feedRow(cursor)) }
         }
     }
 
@@ -113,7 +118,52 @@ internal class SQLitePostRepository(
             gson.fromJson(it.string("images"), Array<PostImage>::class.java).toList(),
             it.number("created_at"), it.number("format_version").toInt(), it.bytes("signature"))
 
-    override fun save(post: Post, receivedAt: Long) {
+    // Keep the existing indexed feed cursor at the batch start. Membership
+    // stores each post's actual receipt independently of that ordering key.
+    private fun feedRow(cursor: Cursor): FeedRow {
+        val post = decode(cursor)
+        val time = cursor.number("received_at")
+        return database.rawQuery("SELECT batch, receipt FROM sync_members WHERE post=?",
+            arrayOf(post.id.storageId())).use {
+            if (it.moveToFirst()) FeedRow(post, it.getLong(1), SyncBatch(it.getString(0), time))
+            else FeedRow(post, time)
+        }
+    }
+
+    override fun members(id: String, distances: Map<String, Int>): List<UUID> =
+        database.rawQuery("""SELECT id, poster_id, post_visibility FROM sync_members JOIN posts ON post=id
+            WHERE batch=? ORDER BY created_at DESC, id DESC""", arrayOf(id)).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val distance = distances[cursor.getString(1)] ?: continue
+                    if (distance <= cursor.getInt(2)) add(UUID.fromString(cursor.getString(0)))
+                }
+            }
+        }
+
+    override fun resumeBatch(peer: String, now: Long): SyncBatch {
+        val existing = database.rawQuery("SELECT id, started, activity FROM sync_batches WHERE peer=? AND completed IS NULL",
+            arrayOf(peer)).use {
+            if (it.moveToFirst() && now - it.getLong(2) in 0L..1_800_000L)
+                SyncBatch(it.getString(0), it.getLong(1)) else null
+        }
+        if (existing != null) return existing
+        finishBatch(peer, now)
+        val batch = SyncBatch(UUID.randomUUID().toString(), now)
+        database.execSQL("INSERT INTO sync_batches(id, peer, started, activity) VALUES (?, ?, ?, ?)",
+            arrayOf<Any>(batch.id, peer, now, now))
+        return batch
+    }
+
+    override fun finishBatch(peer: String, now: Long) {
+        database.execSQL("UPDATE sync_batches SET completed=? WHERE peer=? AND completed IS NULL", arrayOf<Any>(now, peer))
+    }
+
+    override fun progressBatch(id: String, now: Long) {
+        database.execSQL("UPDATE sync_batches SET activity=? WHERE id=?", arrayOf<Any>(now, id))
+    }
+
+    override fun save(post: Post, receivedAt: Long, batch: SyncBatch?) {
         database.transaction {
             if (!database.isDeleted(DeletedEntityKind.POST, post.id, post.posterId)) {
                 val values = ContentValues().apply {
@@ -125,8 +175,13 @@ internal class SQLitePostRepository(
                 }
                 // Preserve comments and likes on a repeated write; REPLACE would cascade.
                 if (database.update("posts", values, "id = ?", arrayOf(post.id.storageId())) == 0) {
-                    values.put("received_at", receivedAt)
+                    values.put("received_at", batch?.started ?: receivedAt)
                     database.insertOrThrow("posts", null, values)
+                    if (batch != null) {
+                        database.execSQL("INSERT INTO sync_members VALUES (?, ?, ?)",
+                            arrayOf<Any>(post.id.storageId(), batch.id, receivedAt))
+                        progressBatch(batch.id, receivedAt)
+                    }
                 }
                 database.delete("post_files", "post_id=?", arrayOf(post.id.storageId()))
                 for (image in post.images) {

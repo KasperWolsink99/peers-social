@@ -25,6 +25,11 @@ The tags do not establish which binaries ran on individual phones.
   Android replaces like rows and iOS also updates them in place. Unlike removes
   the receipt. Post and comment deletions cascade. Existing content is not backfilled.
   Receipt IDs order the timeline and separate post groups across feed visits.
+* V5 adds device-local sync batches and post membership. Existing posts stay
+  standalone. For new members the indexed receipt column stores the batch
+  start, and the membership row stores the individual receipt time. Deleting
+  a post cascades to its membership. An unfinished batch can resume with
+  the same authenticated peer within 30 minutes of its last progress.
 
 The tagged layout already includes both sets of indexes. These steps use
 `IF NOT EXISTS` so adopting that layout leaves rows and existing indexes in place.

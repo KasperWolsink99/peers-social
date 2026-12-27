@@ -2,7 +2,12 @@ package nl.kasperwolsink.peers.application.sync
 
 import nl.kasperwolsink.peers.application.api.ApplicationRepositories
 import nl.kasperwolsink.peers.application.api.ApplicationClock
+import nl.kasperwolsink.peers.application.api.SyncBatch
 import nl.kasperwolsink.peers.application.domain.*
+
+class IncomingBatch(val peer: String, val started: Long) {
+    var batch: SyncBatch? = null
+}
 
 /** Storage reconciliation shared by peer exchanges and Debug bundle diagnostics. */
 class SyncDataService(private val repositories: ApplicationRepositories, private val clock: ApplicationClock) {
@@ -82,12 +87,19 @@ class SyncDataService(private val repositories: ApplicationRepositories, private
         require(verifyPost(post, author) && ContentVisibility.permits(post, distances[author.id]))
     }
 
-    fun stage(post: Post, index: Int, bytes: ByteArray) {
+    fun stage(post: Post, index: Int, bytes: ByteArray, incoming: IncomingBatch) {
         require(ImagePolicy.accepts(bytes, ImagePolicy.Frame.POST))
         repositories.posts.stageImage(post.images[index], bytes)
+        if (incoming.batch == null) {
+            incoming.batch = repositories.posts.resumeBatch(incoming.peer, incoming.started)
+        }
+        incoming.batch?.let { repositories.posts.progressBatch(it.id, clock.now()) }
     }
 
-    fun applyRecords(records: List<SyncRecord>, photoData: ByteArray?, current: Profile) {
+    fun finishBatch(peer: String) = repositories.posts.finishBatch(peer, clock.now())
+
+    fun applyRecords(records: List<SyncRecord>, photoData: ByteArray?, current: Profile, incoming: IncomingBatch) {
+        incoming.batch?.let { repositories.posts.progressBatch(it.id, clock.now()) }
         val graph = SyncGraph(records.filterIsInstance<SyncRecord.Person>().map { it.value },
             records.filterIsInstance<SyncRecord.Edge>().map { it.value })
         if (graph.profiles.isNotEmpty() || graph.connections.isNotEmpty()) {
@@ -105,7 +117,7 @@ class SyncDataService(private val repositories: ApplicationRepositories, private
             deletions = records.filterIsInstance<SyncRecord.Removal>().map { it.value },
             likes = records.filterIsInstance<SyncRecord.Reaction>().map { it.value },
             comments = records.filterIsInstance<SyncRecord.Reply>().map { it.value },
-        ), current, useStaging = true)
+        ), current, useStaging = true, incoming = incoming)
     }
 
     fun applyGraph(graph: SyncGraph) {
@@ -172,7 +184,9 @@ class SyncDataService(private val repositories: ApplicationRepositories, private
         )
     }
 
-    fun applyBundle(bundle: SyncBundle, currentProfile: Profile, useStaging: Boolean = false) {
+    fun applyBundle(bundle: SyncBundle, currentProfile: Profile, useStaging: Boolean = false,
+                    incoming: IncomingBatch? = null) {
+        val session = incoming ?: IncomingBatch("import:" + java.util.UUID.randomUUID(), clock.now())
         val profiles = mergeProfiles(bundle.profiles)
         val distances = ConnectionGraph.reachability(currentProfile.id, profiles, repositories.connections.loadConnections()).distances
         val savedPhotos = repositories.photos.loadPhotos().associateBy { it.profileId }.toMutableMap()
@@ -223,7 +237,12 @@ class SyncDataService(private val repositories: ApplicationRepositories, private
                 if (bytes != null) repositories.posts.saveImage(image, bytes)
             }
             if (savedSignatures.put(post.id, post.signature) == null) {
-                repositories.posts.save(post, if (post.posterId == currentProfile.id) post.createdAt else clock.now())
+                val own = post.posterId == currentProfile.id
+                if (!own && session.batch == null) {
+                    session.batch = repositories.posts.resumeBatch(session.peer, session.started)
+                    if (incoming == null) finishBatch(session.peer)
+                }
+                repositories.posts.save(post, if (own) post.createdAt else clock.now(), if (own) null else session.batch)
             }
             acceptedPostIds.add(post.id)
         }

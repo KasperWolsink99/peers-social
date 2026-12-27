@@ -22,7 +22,9 @@ final class AppState: ObservableObject {
 
     var profileState: ProfileState { application.profileState }
     var posts: [Post] { application.posts }
-    var feed: [FeedRow] { application.feed }
+    var feed: [FeedRow] { application.timeline }
+    var groups: [UUID: FeedGroup] { application.groups }
+    func expandBatch(_ id: String, limit: Int) { application.expandBatch(id, limit: limit) }
     var profiles: [ProfileID: Profile] { application.profiles }
     var feedSort: FeedSort { application.feedSort }
     var mediaRevision: Int { application.mediaRevision }
@@ -32,7 +34,7 @@ final class AppState: ObservableObject {
     var feedGeneration: Int { application.feedGeneration }
     func setReading(_ reading: Bool) { application.trackReading(reading) }
     func showNewPosts() { application.showNewPosts() }
-    func more() { application.more() }
+    func more() { application.more(grouped: true) }
     func image(_ image: PostImage) async -> Data? { await application.image(image) }
     func profilePosts(_ id: ProfileID) -> [FeedRow] { application.profilePosts(id) }
     func closeGrid(_ id: ProfileID) { application.closeGrid(id) }

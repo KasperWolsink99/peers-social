@@ -17,7 +17,7 @@ final class SyncEngine: ObservableObject {
     var isExistingConnection: ((ProfileID) -> Bool)?
     var makeSyncInventory: ((InventoryScope) -> NearbySyncInventory?)?
     var dataService: (() -> SyncDataService?)?
-    var applyRecords: (([SyncRecord], Data?) throws -> Void)?
+    var applyRecords: (([SyncRecord], Data?, IncomingBatch) throws -> Void)?
 
     var didStartSync: ((PeerEndpointID, SyncReason) -> Void)?
     var didCompleteSync: ((PeerEndpointID, Bool) -> Void)?
@@ -487,7 +487,7 @@ final class SyncEngine: ObservableObject {
                 guard active.phase == 0, active.page == 0, active.awaiting == .offer,
                       currentProfile.id > remote.id else { return }
             }
-            let exchange = Exchange(id)
+            let exchange = Exchange(id, peer: remote.id, started: clock.now)
             session.exchange = exchange
             updatePeer(endpointId: endpointId, status: .syncing)
             do { try offer(endpointId, exchange, remote.id) }
@@ -602,12 +602,12 @@ final class SyncEngine: ObservableObject {
                 x.record += 1
                 x.image = 0
             } else if case let .post(post) = item {
-                try service.stage(post, index: image, bytes: bytes)
+                try service.stage(post, index: image, bytes: bytes, incoming: x.incomingBatch)
                 x.image += 1
             } else {
                 guard case let .photo(photo) = item, PostImage(hash: photo.imageHash).matches(bytes)
                 else { throw SyncError.invalidTransfer }
-                try applyRecords([item], bytes)
+                try applyRecords([item], bytes, x.incomingBatch)
                 x.record += 1
                 x.image = 0
             }
@@ -657,7 +657,7 @@ final class SyncEngine: ObservableObject {
             let start = x.record
             x.record += 1
             while x.record < x.records.count && x.records[x.record].info.hashes.isEmpty { x.record += 1 }
-            try applyRecords(Array(x.records[start..<x.record]), nil)
+            try applyRecords(Array(x.records[start..<x.record]), nil, x.incomingBatch)
             x.image = 0
         }
         send(.syncAck(id: x.id, page: x.page), to: endpoint)
@@ -683,6 +683,7 @@ final class SyncEngine: ObservableObject {
             if x.missingMedia {
                 updatePeer(endpointId: endpoint, status: .failed("Some nearby images were unavailable."))
             } else {
+                try dataService?()?.finishBatch(remote.id)
                 recordSuccessfulSync(with: remote.id)
                 updatePeer(endpointId: endpoint, status: .connected)
             }
@@ -727,7 +728,8 @@ final class SyncEngine: ObservableObject {
             return
         }
         let syncId = UUID()
-        session.exchange = Exchange(syncId)
+        guard let remote = session.remoteProfile else { return }
+        session.exchange = Exchange(syncId, peer: remote.id, started: clock.now)
         updatePeer(endpointId: endpointId, status: .syncing)
         log("Sync \(reason.rawValue) \(endpointId)")
         didStartSync?(endpointId, reason)
@@ -1016,7 +1018,11 @@ private extension SyncEngine {
         var outgoing: Data?
         var offset = 0
         var incoming = Data()
-        init(_ id: UUID) { self.id = id }
+        let incomingBatch: IncomingBatch
+        init(_ id: UUID, peer: ProfileID, started: Date) {
+            self.id = id
+            incomingBatch = IncomingBatch(peer: peer, started: started)
+        }
     }
 
     final class Session {

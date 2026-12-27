@@ -1,5 +1,16 @@
 import Foundation
 
+final class IncomingBatch {
+    let peer: ProfileID
+    let started: Date
+    var batch: SyncBatch?
+
+    init(peer: ProfileID, started: Date) {
+        self.peer = peer
+        self.started = started
+    }
+}
+
 /// Prepares and applies sync data using the same repositories as local actions.
 /// The protocol engine never accesses storage or presentation state directly.
 final class SyncDataService {
@@ -116,13 +127,22 @@ final class SyncDataService {
         else { throw SyncError.invalidTransfer }
     }
 
-    func stage(_ post: Post, index: Int, bytes: Data) throws {
+    func stage(_ post: Post, index: Int, bytes: Data, incoming: IncomingBatch) throws {
         guard ImagePolicy.accepts(bytes, frame: .post) else { throw SyncError.invalidTransfer }
         try postRepository.stageImage(bytes, for: post.images[index])
+        if incoming.batch == nil {
+            incoming.batch = try postRepository.resumeBatch(peer: incoming.peer, now: incoming.started)
+        }
+        if let batch = incoming.batch { try postRepository.progressBatch(id: batch.id, now: clock.now) }
+    }
+
+    func finishBatch(_ peer: ProfileID) throws {
+        try postRepository.finishBatch(peer: peer, now: clock.now)
     }
 
     func applyRecords(_ records: [SyncRecord], photoData: Data?, profiles: [ProfileID: Profile],
-                      current: Profile) throws {
+                      current: Profile, incoming: IncomingBatch) throws {
+        if let batch = incoming.batch { try postRepository.progressBatch(id: batch.id, now: clock.now) }
         var people: [Profile] = [], edges: [ProfileConnection] = [], posts: [Post] = []
         var photos: [NearbySyncProfilePhoto] = [], likes: [Like] = [], comments: [Comment] = []
         var deletions: [DeletionTombstone] = []
@@ -147,7 +167,7 @@ final class SyncDataService {
         }
         let bundle = NearbySyncBundle(profiles: [], posts: posts, images: [], profilePhotos: photos,
                                       likes: likes, comments: comments, deletions: deletions)
-        try applyBundle(bundle, profiles: profiles, currentProfile: current, useStaging: true)
+        try applyBundle(bundle, profiles: profiles, currentProfile: current, useStaging: true, incoming: incoming)
     }
 
     func applyGraph(_ graph: NearbySyncGraph, profiles: [ProfileID: Profile]) throws {
@@ -235,7 +255,8 @@ final class SyncDataService {
     }
 
     func applyBundle(_ bundle: NearbySyncBundle, profiles: [ProfileID: Profile],
-                     currentProfile: Profile, useStaging: Bool = false) throws {
+                     currentProfile: Profile, useStaging: Bool = false, incoming: IncomingBatch? = nil) throws {
+        let session = incoming ?? IncomingBatch(peer: "import:" + UUID().uuidString, started: clock.now)
         var profileMap = profiles
         for profile in bundle.profiles where SignedEntityVerifier.verify(profile) {
             if profileMap[profile.id].map({ $0.revision < profile.revision }) ?? true {
@@ -314,7 +335,13 @@ final class SyncDataService {
             }
             if savedSignatures[post.id] == nil {
                 let receipt = Date(timeIntervalSince1970: (clock.now.timeIntervalSince1970 * 1000).rounded() / 1000)
-                try postRepository.save(post, receivedAt: post.posterId == currentProfile.id ? post.createdAt : receipt)
+                let own = post.posterId == currentProfile.id
+                if !own, session.batch == nil {
+                    session.batch = try postRepository.resumeBatch(peer: session.peer, now: session.started)
+                    if incoming == nil { try finishBatch(session.peer) }
+                }
+                try postRepository.save(post, receivedAt: own ? post.createdAt : receipt,
+                                        batch: own ? nil : session.batch)
                 savedSignatures[post.id] = post.signature
             }
             acceptedPostIds.insert(post.id)

@@ -111,7 +111,16 @@ final class DatabaseManager {
 
 private enum DatabaseMigrations {
     // Position is the version, starting at 1. Append only.
-    static let migrations: [(Connection) throws -> Void] = [baseline, feedIndexes, authorIndexes, activity]
+    static let migrations: [(Connection) throws -> Void] = [baseline, feedIndexes, authorIndexes, activity, syncBatches]
+
+    private static func syncBatches(_ db: Connection) throws {
+        try db.execute("""
+            CREATE TABLE sync_batches (id TEXT PRIMARY KEY NOT NULL, peer TEXT NOT NULL, started REAL NOT NULL, activity REAL NOT NULL, completed REAL);
+            CREATE UNIQUE INDEX open_batch ON sync_batches(peer) WHERE completed IS NULL;
+            CREATE TABLE sync_members (post TEXT PRIMARY KEY NOT NULL REFERENCES posts(id) ON DELETE CASCADE, batch TEXT NOT NULL REFERENCES sync_batches(id), receipt REAL NOT NULL);
+            CREATE INDEX batch_members ON sync_members(batch);
+            """)
+    }
 
     static func apply(to connection: Connection) throws {
         try connection.transaction(.immediate) {

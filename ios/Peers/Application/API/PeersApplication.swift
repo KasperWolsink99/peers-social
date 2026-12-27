@@ -17,6 +17,10 @@ final class PeersApplication: ObservableObject {
     // Swift arrays and dictionaries share their storage until a candidate changes.
     // Publishing one value keeps the cursor, visible cards and interactions together.
     private struct FeedWindow {
+        var groups: [UUID: FeedGroup] = [:]
+        var timeline: [FeedRow] = []
+        var limits: [String: Int] = [:]
+        var members: [String: [UUID]] = [:]
         var sort: FeedSort = .received
         var rows: [FeedRow] = []
         var posts: [Post] = []
@@ -35,7 +39,7 @@ final class PeersApplication: ObservableObject {
     }
 
     private enum FeedRequest: Equatable {
-        case refresh, more, reset(FeedSort), detail(UUID?)
+        case refresh, more(Bool), reset(FeedSort), detail(UUID?), expand(String, Int)
     }
     private struct FeedFailure {
         let id = UUID()
@@ -45,7 +49,7 @@ final class PeersApplication: ObservableObject {
     @Published private var feedFailure: FeedFailure?
     var feedFailureID: UUID? { feedFailure?.id }
     var feedFailureMessage: String? { feedFailure?.message }
-    var paginationFailed: Bool { feedFailure?.request == .more }
+    var paginationFailed: Bool { feedFailure?.request == .more(true) }
     @Published private(set) var activity = ActivitySnapshot()
 
     func markActivitySeen(_ id: Int64) throws {
@@ -60,6 +64,9 @@ final class PeersApplication: ObservableObject {
 
     @Published private var window = FeedWindow()
     var feed: [FeedRow] { window.rows }
+    var timeline: [FeedRow] { window.timeline }
+    var groups: [UUID: FeedGroup] { window.groups }
+    func expandBatch(_ id: String, limit: Int) { performFeedRequest(.expand(id, limit)) }
     var posts: [Post] { window.posts }
     var feedSort: FeedSort { window.sort }
     var hasNewPosts: Bool { window.hasNewPosts }
@@ -123,7 +130,7 @@ final class PeersApplication: ObservableObject {
         }
         syncEngine.makeSyncInventory = { [weak self] scope in self?.makeNearbySyncInventory(scope) }
         syncEngine.dataService = { [weak self] in self?.syncDataService }
-        syncEngine.applyRecords = { [weak self] records, photoData in
+        syncEngine.applyRecords = { [weak self] records, photoData, incoming in
             guard let self, let service = self.syncDataService, let current = self.currentProfile else {
                 throw SyncError.invalidTransfer
             }
@@ -131,7 +138,7 @@ final class PeersApplication: ObservableObject {
                 self.loadProfiles()
                 self.loadPosts()
             }
-            try service.applyRecords(records, photoData: photoData, profiles: self.profiles, current: current)
+            try service.applyRecords(records, photoData: photoData, profiles: self.profiles, current: current, incoming: incoming)
             try self.refreshCurrentProfileConnectionCount()
         }
         bootstrapStorage()
@@ -321,7 +328,7 @@ final class PeersApplication: ObservableObject {
                 for (image, data) in zip(post.images, imageData) {
                     try postRepository.saveImage(data, for: image)
                 }
-                try postRepository.save(post, receivedAt: post.createdAt)
+                try postRepository.save(post, receivedAt: post.createdAt, batch: nil)
             } catch {
                 try? postRepository.removeUnusedImages()
                 throw error
@@ -679,13 +686,13 @@ final class PeersApplication: ObservableObject {
     }
 
     // Rejected rows advance the physical cursor without consuming visible slots.
-    private func page(_ sort: FeedSort, after: FeedRow?, count: Int, author: ProfileID? = nil) throws -> [FeedRow] {
+    private func page(_ sort: FeedSort, after: FeedRow?, count: Int, author: ProfileID? = nil, skipBatch: String? = nil) throws -> [FeedRow] {
         guard let postRepository else { return [] }
         var result: [FeedRow] = []
         var cursor = after
         while result.count < count {
             let limit = min(10, count - result.count)
-            let rows = try postRepository.page(sort: sort, after: cursor, limit: limit, author: author)
+            let rows = try postRepository.page(sort: sort, after: cursor, limit: limit, author: author, skipBatch: skipBatch)
             for row in rows where visible(row.post) { result.append(row) }
             if rows.count < limit { break }
             cursor = rows.last
@@ -703,7 +710,7 @@ final class PeersApplication: ObservableObject {
         if sort != feedSort { performFeedRequest(.reset(sort)) }
     }
 
-    func more() { performFeedRequest(.more) }
+    func more(grouped: Bool = false) { performFeedRequest(.more(grouped)) }
 
     func showDetail(_ id: UUID?) { performFeedRequest(.detail(id)) }
 
@@ -716,7 +723,7 @@ final class PeersApplication: ObservableObject {
     private func completeFeedRequest(_ request: FeedRequest) {
         guard let pending = feedFailure?.request else { return }
         switch (request, pending) {
-        case (.reset, .more), (.reset, .reset), (.detail, .detail), (.refresh, .refresh), (.more, .more):
+        case (.expand, .expand), (.reset, .expand), (.reset, .more), (.reset, .reset), (.detail, .detail), (.refresh, .refresh), (.more, .more):
             feedFailure = nil
         default: break
         }
@@ -729,14 +736,18 @@ final class PeersApplication: ObservableObject {
             case .refresh:
                 loadPosts()
                 return
+            case .expand(let id, let limit):
+                next.limits[id] = limit > 3 ? limit : nil
             case .reset(let sort):
+                next.limits = [:]
                 next.rows = try page(sort, after: nil, count: 10)
                 next.sort = sort
                 next.capacity = 10
                 next.hasNewPosts = false
                 next.generation += 1
-            case .more:
-                let extra = try page(feedSort, after: feed.last, count: 10)
+            case .more(let grouped):
+                let skip = grouped && feedSort == .received ? feed.last?.batch?.id : nil
+                let extra = try page(feedSort, after: feed.last, count: 10, skipBatch: skip)
                 if !extra.isEmpty {
                     next.rows.append(contentsOf: extra)
                     next.capacity = next.rows.count
@@ -794,6 +805,17 @@ final class PeersApplication: ObservableObject {
         if !deleted.isEmpty { next.grid.removeAll { deleted.contains($0.post.id) } }
         if !deleted.isEmpty || !changed.isEmpty {
             next.rows.removeAll { deleted.contains($0.post.id) || (changed.contains($0.post.posterId) && !visible($0.post)) }
+            // A grouped page may have skipped the remaining physical rows.
+            // Replace the last removed anchor if the batch still has members.
+            let remaining = Set(next.rows.compactMap { $0.batch?.id })
+            for (batch, members) in window.members where !remaining.contains(batch) {
+                for id in members where !deleted.contains(id) {
+                    guard let row = try postRepository.row(id), visible(row.post) else { continue }
+                    let index = next.rows.firstIndex { newer(row, $0) } ?? next.rows.count
+                    next.rows.insert(row, at: index)
+                    break
+                }
+            }
         }
         // Freeze the loaded prefix while reading. Older arrivals remain reachable
         // through the cursor. One flag covers every arrival above that cursor.
@@ -816,7 +838,7 @@ final class PeersApplication: ObservableObject {
                 guard let distance = profileDistances[author], distance < (previous[author] ?? .max) else { continue }
                 var cursor: FeedRow?
                 while true {
-                    let batch = try postRepository.page(sort: feedSort, after: cursor, limit: 10, author: author)
+                    let batch = try postRepository.page(sort: feedSort, after: cursor, limit: 10, author: author, skipBatch: nil)
                     for row in batch where visible(row.post) { merge(row, through: tail, into: &next) }
                     guard batch.count == 10, let last = batch.last, newer(last, tail) else { break }
                     if next.rows.count == next.capacity, let end = next.rows.last, !newer(last, end) { break }
@@ -861,7 +883,54 @@ final class PeersApplication: ObservableObject {
         if !posts.lazy.map(\.id).elementsEqual(next.rows.lazy.map { $0.post.id }) {
             next.posts = next.rows.map(\.post)
         }
+        // A physical page may end midway through a batch. Fetch only member
+        // IDs for counts, then hydrate the preview or requested expansion page.
+        var cached = Dictionary(uniqueKeysWithValues: window.timeline.map { ($0.post.id, $0) })
+        for row in next.rows { cached[row.post.id] = row }
+        next.groups = [:]
+        next.timeline = []
+        next.members = [:]
+        for row in next.rows {
+            guard next.sort == .received, let batch = row.batch else {
+                next.timeline.append(row)
+                continue
+            }
+            guard next.members[batch.id] == nil else { continue }
+            let previous = next.generation == window.generation ? window.members[batch.id] : nil
+            var members: [UUID]
+            if let previous, next.postRevision == window.postRevision {
+                members = previous
+            } else {
+                members = try postRepository.members(batch.id, distances: profileDistances)
+            }
+            // Defer additions to a visible group while reading, including
+            // arrivals beyond the physical cursor. Always honor removals.
+            if reading, let previous, previous != members {
+                let known = Set(previous)
+                let retained = members.filter { known.contains($0) }
+                if !retained.isEmpty, retained.count < members.count {
+                    next.hasNewPosts = true
+                    members = retained
+                }
+            }
+            next.members[batch.id] = members
+            let limit = next.limits[batch.id] ?? 3
+            var loaded: [FeedRow] = []
+            for id in members.prefix(limit == 3 ? 6 : limit) {
+                if let existing = cached[id] { loaded.append(existing) }
+                else if let item = try postRepository.row(id), visible(item.post) { loaded.append(item) }
+            }
+            let shown = Array(loaded.prefix(limit))
+            next.timeline += shown
+            if members.count > 1 {
+                let group = FeedGroup(batch: batch, count: members.count, rows: shown,
+                                      thumbnails: loaded.dropFirst(limit).compactMap { $0.post.images.first },
+                                      expanded: limit > 3 && members.count > 3)
+                for item in shown { next.groups[item.post.id] = group }
+            }
+        }
         var ids = Set(next.posts.map(\.id))
+        ids.formUnion(next.timeline.map { $0.post.id })
         if let id = next.detailID, let row = try postRepository.row(id), visible(row.post) { ids.insert(id) }
         for id in Set(commentsByPost.keys).subtracting(ids) {
             next.commentsByPost[id] = nil
