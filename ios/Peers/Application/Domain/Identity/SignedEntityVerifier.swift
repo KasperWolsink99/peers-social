@@ -69,7 +69,7 @@ enum SignedEntityVerifier {
         like.formatVersion == EntityFormat.currentVersion && like.profileId == author.id &&
         verifies(like.signature, payload: SignedEntityPayload.like(
             postId: like.postId, profileId: like.profileId, isLiked: like.isLiked,
-            sequence: like.sequence, formatVersion: like.formatVersion
+            sequence: like.sequence, formatVersion: like.formatVersion, commentId: like.commentId
         ), publicKey: author.publicKey)
     }
 

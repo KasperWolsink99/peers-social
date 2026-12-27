@@ -4,7 +4,17 @@ import android.database.sqlite.SQLiteDatabase
 
 internal object DatabaseMigrations {
     // Position is the version, starting at 1. Append only.
-    private val migrations = listOf(::baseline, ::feedIndexes, ::authorIndexes, ::activity, ::syncBatches)
+    private val migrations = listOf(::baseline, ::feedIndexes, ::authorIndexes, ::activity, ::syncBatches, ::commentLikes)
+
+    private fun commentLikes(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE comment_likes (
+            comment_id TEXT NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+            post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+            profile_id TEXT NOT NULL REFERENCES profiles(id), is_liked INTEGER NOT NULL,
+            sequence INTEGER NOT NULL, format_version INTEGER NOT NULL, signature BLOB NOT NULL,
+            PRIMARY KEY(comment_id, profile_id))""")
+        db.execSQL("CREATE INDEX comment_likes_post ON comment_likes(post_id)")
+    }
 
     private fun syncBatches(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE sync_batches (id TEXT PRIMARY KEY NOT NULL, peer TEXT NOT NULL, started INTEGER NOT NULL, activity INTEGER NOT NULL, completed INTEGER)")

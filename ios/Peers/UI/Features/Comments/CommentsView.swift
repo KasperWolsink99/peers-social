@@ -31,7 +31,25 @@ struct CommentsView: View {
             } else {
                 List(comments) { comment in
                     HStack {
-                        commentRow(comment)
+                        VStack(alignment: .leading, spacing: 0) {
+                            commentRow(comment)
+                            let likers = appState.commentLikers[comment.id, default: []]
+                            let liked = likers.contains(currentProfile.id)
+                            Button {
+                                appState.toggleLike(postId: post.id, profileId: currentProfile.id, commentId: comment.id)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: liked ? "heart.fill" : "heart")
+                                    if !likers.isEmpty { Text("\(likers.count)") }
+                                }
+                                .foregroundStyle(liked ? Color.red : Color.secondary)
+                                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                            }
+                            .buttonStyle(.borderless)
+                            .padding(.leading, 48)
+                            .accessibilityLabel(liked ? "Unlike comment" : "Like comment")
+                            .accessibilityValue("\(likers.count) likes")
+                        }
                         if comment.authorId == currentProfile.id {
                             Menu {
                                 Button("Delete", role: .destructive) { confirmDeletion(comment) }

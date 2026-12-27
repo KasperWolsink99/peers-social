@@ -73,7 +73,7 @@ final class SyncDataService {
         return inventory
     }
 
-    func records(for recipient: ProfileID, graph: Bool) throws -> [SyncRecord] {
+    func records(for recipient: ProfileID, graph: Bool, commentLikes: Bool = false) throws -> [SyncRecord] {
         let profiles = try profileRepository.loadProfiles()
         let connections = try connectionRepository.loadConnections()
         if graph {
@@ -94,9 +94,14 @@ final class SyncDataService {
         for photo in try profilePhotoRepository.loadPhotos() where distances[photo.profileId] != nil {
             records.append(.photo(photo))
         }
-        for like in try interactionRepository.loadLikes() where ids.contains(like.postId) { records.append(.like(like)) }
+        var targets = Set<UUID>()
         for comment in try interactionRepository.loadComments() where ids.contains(comment.postId) && TextLimit.comment.acceptsSigned(comment.body) {
             records.append(.comment(comment))
+            targets.insert(comment.id)
+        }
+        for like in try interactionRepository.loadLikes() where ids.contains(like.postId) {
+            if let id = like.commentId, !commentLikes || !targets.contains(id) { continue }
+            records.append(.like(like))
         }
         return records
     }
@@ -346,28 +351,29 @@ final class SyncDataService {
             }
             acceptedPostIds.insert(post.id)
         }
-        let existingLikes = try Set(bundle.likes.map(\.postId)).flatMap {
-            try interactionRepository.loadLikes(postId: $0)
-        }
-        var savedLikes = Dictionary(
-            uniqueKeysWithValues: existingLikes.map {
-                ("\($0.postId.uuidString):\($0.profileId)", $0)
-            }
-        )
-        for like in bundle.likes where acceptedPostIds.contains(like.postId) {
-            guard let author = profileMap[like.profileId],
-                  SignedEntityVerifier.verify(like, author: author) else { continue }
-            let key = "\(like.postId.uuidString):\(like.profileId)"
-            guard savedLikes[key].map({ $0.sequence < like.sequence }) ?? true else { continue }
-            try interactionRepository.save(like)
-            savedLikes[key] = like
-        }
         for comment in bundle.comments where acceptedPostIds.contains(comment.postId) {
             guard try interactionRepository.comment(comment.id) == nil,
                   savedDeletions["comment:\(comment.id.uuidString):\(comment.authorId)"] == nil,
                   let author = profileMap[comment.authorId],
                   SignedEntityVerifier.verify(comment, author: author) else { continue }
             try interactionRepository.addComment(comment)
+        }
+        let existingLikes = try Set(bundle.likes.map(\.postId)).flatMap {
+            try interactionRepository.loadLikes(postId: $0)
+        }
+        var savedLikes = Dictionary(
+            uniqueKeysWithValues: existingLikes.map {
+                (NearbySyncInventory.likeKey($0), $0)
+            }
+        )
+        for like in bundle.likes where acceptedPostIds.contains(like.postId) {
+            guard let author = profileMap[like.profileId],
+                  SignedEntityVerifier.verify(like, author: author) else { continue }
+            if let id = like.commentId, try interactionRepository.comment(id)?.postId != like.postId { continue }
+            let key = NearbySyncInventory.likeKey(like)
+            guard savedLikes[key].map({ $0.sequence < like.sequence }) ?? true else { continue }
+            try interactionRepository.save(like)
+            savedLikes[key] = like
         }
     }
 }

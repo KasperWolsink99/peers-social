@@ -15,7 +15,7 @@ sealed interface WireMessage {
     data class Proof(val signature: ByteArray) : WireMessage
     data class Connection(val connection: ProfileConnection) : WireMessage
     data class Start(val id: UUID) : WireMessage
-    data class Offer(val id: UUID, val phase: Int, val page: Int, val last: Boolean, val items: List<RecordInfo>) : WireMessage
+    data class Offer(val id: UUID, val phase: Int, val page: Int, val last: Boolean, val items: List<RecordInfo>, val commentLikes: Boolean = false) : WireMessage
     data class Request(val id: UUID, val page: Int, val indices: List<Int>) : WireMessage
     data class Records(val id: UUID, val page: Int, val records: List<SyncRecord>) : WireMessage
     data class Fetch(val id: UUID, val page: Int, val record: Int, val image: Int, val offset: Int) : WireMessage
@@ -138,10 +138,12 @@ object SyncCodec {
             it.field("body").stringValue(), it.field("createdAt").dateValue(mode), it.field("formatVersion").intValue(), it.field("signature").bytesValue())
     }
     private fun encodeLike(value: Like): JsonObject = with(value) { obj("postId" to uuid(postId), "profileId" to text(profileId),
-        "isLiked" to bool(isLiked), "sequence" to number(sequence), "formatVersion" to number(formatVersion), "signature" to bytes(signature)) }
+        "isLiked" to bool(isLiked), "sequence" to number(sequence), "formatVersion" to number(formatVersion), "signature" to bytes(signature))
+        .apply { commentId?.let { add("commentId", uuid(it)) } } }
     private fun decodeLike(value: JsonElement): Like = value.objectValue().let {
         Like(it.field("postId").uuidValue(), it.field("profileId").stringValue(), it.field("isLiked").booleanValue(),
-            it.field("sequence").longValue().also { require(it >= 0) }, it.field("formatVersion").intValue(), it.field("signature").bytesValue())
+            it.field("sequence").longValue().also { require(it >= 0) }, it.field("formatVersion").intValue(), it.field("signature").bytesValue(),
+            it.get("commentId")?.uuidValue())
     }
     private fun encodeDeletion(value: DeletionTombstone, mode: SyncDateEncoding): JsonObject = with(value) { obj(
         "entityKind" to text(entityKind.value), "entityId" to uuid(entityId), "authorId" to text(authorId),
@@ -222,7 +224,7 @@ object SyncCodec {
                 "id" to uuid(value.id))
             is WireMessage.Offer -> "syncOffer" to obj(
                 "id" to uuid(value.id), "phase" to number(value.phase), "page" to number(value.page),
-                "last" to bool(value.last), "items" to array(value.items, ::encodeInfo))
+                "last" to bool(value.last), "items" to array(value.items, ::encodeInfo), "commentLikes" to bool(value.commentLikes))
             is WireMessage.Request -> "syncRequest" to obj(
                 "id" to uuid(value.id), "page" to number(value.page), "indices" to array(value.indices, ::number))
             is WireMessage.Records -> "syncRecords" to obj(
@@ -252,7 +254,8 @@ object SyncCodec {
                 fields.field("id").uuidValue())
             "syncOffer" -> WireMessage.Offer(
                 fields.field("id").uuidValue(), fields.field("phase").intValue(),
-                fields.field("page").intValue(), fields.field("last").booleanValue(), fields.list("items", ::decodeInfo))
+                fields.field("page").intValue(), fields.field("last").booleanValue(), fields.list("items", ::decodeInfo),
+                fields.get("commentLikes")?.booleanValue() == true)
             "syncRequest" -> WireMessage.Request(
                 fields.field("id").uuidValue(), fields.field("page").intValue(), fields.list("indices", { it.intValue() }))
             "syncRecords" -> WireMessage.Records(

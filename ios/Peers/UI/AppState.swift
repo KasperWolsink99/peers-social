@@ -42,6 +42,7 @@ final class AppState: ObservableObject {
     func visible(_ id: UUID) -> Bool { application.visiblePost(id) != nil }
     var profilePhotoData: [ProfileID: Data] { application.profilePhotoData }
     var likeCounts: [UUID: Int] { application.likeCounts }
+    var commentLikers: [UUID: Set<ProfileID>] { application.commentLikers }
     var likedPostIds: Set<UUID> { application.likedPostIds }
     var commentsByPost: [UUID: [Comment]] { application.commentsByPost }
     var connectedProfileIds: Set<ProfileID> { application.connectedProfileIds }
@@ -127,8 +128,8 @@ final class AppState: ObservableObject {
         application.clearPostError()
     }
 
-    func toggleLike(postId: UUID, profileId: ProfileID) {
-        application.toggleLike(postId: postId, profileId: profileId)
+    func toggleLike(postId: UUID, profileId: ProfileID, commentId: UUID? = nil) {
+        application.toggleLike(postId: postId, profileId: profileId, commentId: commentId)
     }
 
     @discardableResult

@@ -154,9 +154,11 @@ def test_new_two_hop_peer_receives_older_post_after_default_reduction(three_peer
     older = alice.create_post("Friends of friends", gallery[0])
     reply = alice.add_comment(older["id"], "Shared reply")
     alice.toggle_like(older["id"])
+    alice.toggle_like(older["id"], reply["id"])
     assert alice.update_post_visibility(1)["postVisibility"] == 1
     newer = alice.create_post("Friends only", gallery[1])
-    alice.add_comment(newer["id"], "Private reply")
+    private_reply = alice.add_comment(newer["id"], "Private reply")
+    alice.toggle_like(newer["id"], private_reply["id"])
     alice.toggle_like(newer["id"])
 
     discover(alice, bob, relay)
@@ -164,6 +166,7 @@ def test_new_two_hop_peer_receives_older_post_after_default_reduction(three_peer
     wait_post(bob, older)
     wait_post(bob, newer)
     local = bob.storage()
+    assert {like.get("commentId") for like in local["likes"]} == {None, reply["id"], private_reply["id"]}
     for field in ("comments", "likes"):
         assert {item["postId"] for item in local[field]} == {older["id"], newer["id"]}
 
@@ -276,14 +279,19 @@ def test_record_pages_and_shared_image_deduplication(peer_apps, photo_bytes):
     alice, bob, relay = prepare(peer_apps)
     first = alice.create_post("Shared photo", photo_bytes)
     second = alice.create_post("Same photo", photo_bytes)
-    for index in range(35):
-        alice.add_comment(first["id"], f"Comment {index}")
+    comments = [alice.add_comment(first["id"], f"Comment {index}") for index in range(35)]
+    target = comments[0]["id"]
+    alice.toggle_like(first["id"], target)
     relay.capture_payloads("alice", "bob")
     discover(alice, bob, relay)
     connect(alice, bob)
     wait_post(bob, first)
     wait_post(bob, second)
-    assert len(bob.storage()["comments"]) == 35
+    received = bob.storage()
+    assert len(received["comments"]) == 35
+    [like] = received["likes"]
+    assert like["commentId"] == target and like["isLiked"]
+    assert received["likes"] == alice.storage()["likes"]
     packets = relay.collected_payloads("alice", "bob")
     assert all(json.loads(base64.b64decode(data))["count"] <= 16 for _, data in packets)
     messages = list(sync_messages(packets))
@@ -296,6 +304,12 @@ def test_record_pages_and_shared_image_deduplication(peer_apps, photo_bytes):
         assert [name for _, name, fields in messages if fields.get("page") == page["page"]
                 and name not in ("syncFetch", "syncImage")] == [
                     "syncOffer", "syncRequest", "syncRecords", "syncAck"]
+
+    alice.toggle_like(first["id"], target)
+    alice.sync()
+    [unlike] = alice.storage()["likes"]
+    assert not unlike["isLiked"] and unlike["sequence"] == like["sequence"] + 1
+    wait_until(bob.storage, lambda state: state["likes"] == [unlike])
 
 
 def test_interrupted_gallery_reuses_completed_images(peer_apps, gallery):

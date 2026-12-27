@@ -59,6 +59,7 @@ data class ContentState(
     val mediaRevision: Long = 0,
     val commentsByPost: Map<UUID, List<Comment>> = emptyMap(),
     val likeCounts: Map<UUID, Int> = emptyMap(),
+    val commentLikers: Map<UUID, Set<String>> = emptyMap(),
     val likedPostIds: Set<UUID> = emptySet(),
     val error: String? = null,
 )
@@ -360,14 +361,17 @@ class PeersApplication(
     }
 
     @Synchronized
-    fun toggleLike(postId: UUID): Boolean = contentAction {
+    fun toggleLike(postId: UUID, commentId: UUID? = null): Boolean = contentAction {
         val signer = identity()
         requirePost(postId)
+        if (commentId != null && storage().interactions.comment(commentId)?.postId != postId) {
+            throw ContentRejected(ContentRejection.NOT_FOUND, "Comment not found.")
+        }
         val previous = storage().interactions.loadLikes(postId).firstOrNull {
-            it.postId == postId && it.profileId == signer.profileId
+            it.commentId == commentId && it.profileId == signer.profileId
         }
         val liked = previous?.isLiked != true
-        storage().interactions.save(signer.like(postId, liked, Math.addExact(previous?.sequence ?: 0L, 1L)))
+        storage().interactions.save(signer.like(postId, liked, Math.addExact(previous?.sequence ?: 0L, 1L), commentId))
         reloadContent()
         syncEngine.requestSync(SyncReason.LOCAL_DATA_CHANGED)
         liked
@@ -719,12 +723,18 @@ class PeersApplication(
         timeline.forEach { ids.add(it.id) }
         detail?.let { ids.add(it.id) }
         val comments = previous.commentsByPost.filterKeys { it in ids }.toMutableMap()
+        val commentLikers = previous.commentLikers.toMutableMap()
         val counts = previous.likeCounts.filterKeys { it in ids }.toMutableMap()
         val liked = previous.likedPostIds.intersect(ids).toMutableSet()
         for (id in ids) {
             if (id in comments && id !in interactions.changedInteractions) continue
             comments[id] = interactions.loadComments(id)
-            val likes = interactions.loadLikes(id).filter { it.isLiked }
+            val active = interactions.loadLikes(id).filter { it.isLiked }
+            val likes = active.filter { it.commentId == null }
+            val byComment = active.groupBy { it.commentId }
+            for (comment in comments.getValue(id)) {
+                commentLikers[comment.id] = byComment[comment.id].orEmpty().mapTo(mutableSetOf()) { it.profileId }
+            }
             counts[id] = likes.size
             if (likes.any { it.profileId == currentProfile?.id }) liked.add(id) else liked.remove(id)
         }
@@ -736,7 +746,8 @@ class PeersApplication(
             groups.values.distinctBy { it.batch.id }.forEach { group -> group.rows.forEach { put(it.post.id, it.receivedAt) } }
             detailRow?.let { put(it.post.id, it.receivedAt) }
         }
-        val next = previous.copy(posts = posts, groups = groups, timeline = timeline, receivedAt = receivedAt, sort = sort, detail = detail,
+        commentLikers.keys.retainAll(comments.values.flatten().mapTo(mutableSetOf()) { it.id })
+        val next = previous.copy(commentLikers = commentLikers, posts = posts, groups = groups, timeline = timeline, receivedAt = receivedAt, sort = sort, detail = detail,
             mediaRevision = storage().posts.mediaRevision,
             hasNewPosts = deferred, feedGeneration = previous.feedGeneration + (if (reset) 1 else 0),
             revision = previous.revision + (if (structural) 1 else 0), commentsByPost = comments,

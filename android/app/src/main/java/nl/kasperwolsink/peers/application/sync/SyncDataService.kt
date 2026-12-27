@@ -44,7 +44,7 @@ class SyncDataService(private val repositories: ApplicationRepositories, private
         )
     }
 
-    fun records(recipient: String, graph: Boolean): List<SyncRecord> = buildList {
+    fun records(recipient: String, graph: Boolean, commentLikes: Boolean = false): List<SyncRecord> = buildList {
         val authors = profiles()
         val connections = repositories.connections.loadConnections()
         if (graph) {
@@ -63,10 +63,14 @@ class SyncDataService(private val repositories: ApplicationRepositories, private
             }
         }
         repositories.photos.loadPhotos().filter { it.profileId in distances }.forEach { add(SyncRecord.Photo(it)) }
-        repositories.interactions.loadLikes().filter { it.postId in ids }.forEach { add(SyncRecord.Reaction(it)) }
-        repositories.interactions.loadComments().filter {
+        val comments = repositories.interactions.loadComments().filter {
             it.postId in ids && TextLimit.COMMENT.acceptsSigned(it.body)
-        }.forEach { add(SyncRecord.Reply(it)) }
+        }
+        comments.forEach { add(SyncRecord.Reply(it)) }
+        val targets = comments.mapTo(mutableSetOf()) { it.id }
+        repositories.interactions.loadLikes().filter {
+            it.postId in ids && (it.commentId == null || (commentLikes && it.commentId in targets))
+        }.forEach { add(SyncRecord.Reaction(it)) }
     }
 
     // Only resolve media through a previously selected, eligible record.
@@ -246,22 +250,23 @@ class SyncDataService(private val repositories: ApplicationRepositories, private
             }
             acceptedPostIds.add(post.id)
         }
-        val likes = bundle.likes.map { it.postId }.toSet().flatMap { repositories.interactions.loadLikes(it) }
-            .associateBy { SyncInventory.likeKey(it) }.toMutableMap()
-        for (like in bundle.likes) {
-            if (like.postId !in acceptedPostIds) continue
-            val author = profiles[like.profileId] ?: continue
-            val key = SyncInventory.likeKey(like)
-            if (!verifyLike(like, author) || likes[key]?.let { it.sequence >= like.sequence } == true) continue
-            repositories.interactions.save(like)
-            likes[key] = like
-        }
         for (comment in bundle.comments) {
             if (comment.postId !in acceptedPostIds || repositories.interactions.comment(comment.id) != null ||
                 SyncInventory.deletionKey(DeletedEntityKind.COMMENT, comment.id, comment.authorId) in deletions) continue
             val author = profiles[comment.authorId] ?: continue
             if (!verifyComment(comment, author)) continue
             repositories.interactions.save(comment)
+        }
+        val likes = bundle.likes.map { it.postId }.toSet().flatMap { repositories.interactions.loadLikes(it) }
+            .associateBy { SyncInventory.likeKey(it) }.toMutableMap()
+        for (like in bundle.likes) {
+            if (like.postId !in acceptedPostIds) continue
+            if (like.commentId != null && repositories.interactions.comment(like.commentId)?.postId != like.postId) continue
+            val author = profiles[like.profileId] ?: continue
+            val key = SyncInventory.likeKey(like)
+            if (!verifyLike(like, author) || likes[key]?.let { it.sequence >= like.sequence } == true) continue
+            repositories.interactions.save(like)
+            likes[key] = like
         }
     }
 }

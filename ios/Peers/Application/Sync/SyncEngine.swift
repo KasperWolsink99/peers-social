@@ -512,7 +512,7 @@ final class SyncEngine: ObservableObject {
     private func offer(_ endpoint: PeerEndpointID, _ x: Exchange, _ recipient: ProfileID) throws {
         if x.cursor == 0 {
             guard let service = dataService?() else { throw SyncError.invalidTransfer }
-            x.source = try service.records(for: recipient, graph: x.phase < 2)
+            x.source = try service.records(for: recipient, graph: x.phase < 2, commentLikes: x.commentLikes)
         }
         x.records = []
         var size = 0
@@ -530,14 +530,15 @@ final class SyncEngine: ObservableObject {
         }
         x.last = x.cursor == x.source.count
         x.awaiting = .request
-        send(.syncOffer(id: x.id, phase: x.phase, page: x.page, last: x.last, items: x.records.map(\.info)), to: endpoint)
+        send(.syncOffer(id: x.id, phase: x.phase, page: x.page, last: x.last, items: x.records.map(\.info), commentLikes: true), to: endpoint)
     }
 
     private func handleExchange(_ endpoint: PeerEndpointID, _ session: Session, _ x: Exchange,
                                 _ message: WireMessage) throws {
         guard let service = dataService?(), let applyRecords else { throw SyncError.invalidTransfer }
         switch message {
-        case let .syncOffer(id, phase, page, last, items):
+        case let .syncOffer(id, phase, page, last, items, commentLikes):
+            if x.phase < 2 { x.commentLikes = commentLikes == true }
             guard x.awaiting == .offer, id == x.id, page == x.page, phase == x.phase,
                   items.count <= Self.pageSize, last || !items.isEmpty,
                   items.allSatisfy({ ($0.kind == "profile" || $0.kind == "connection") == (phase < 2) })
@@ -1008,6 +1009,7 @@ private extension SyncEngine {
         var page = 0
         var awaiting = Awaiting.offer
         var inventory: NearbySyncInventory?
+        var commentLikes = false
         var source: [SyncRecord] = []
         var cursor = 0
         var last = false
@@ -1059,7 +1061,7 @@ private extension SyncEngine {
         case proof(signature: Data)
         case connection(ConnectionWire)
         case syncStart(id: UUID)
-        case syncOffer(id: UUID, phase: Int, page: Int, last: Bool, items: [RecordInfo])
+        case syncOffer(id: UUID, phase: Int, page: Int, last: Bool, items: [RecordInfo], commentLikes: Bool?)
         case syncRequest(id: UUID, page: Int, indices: [Int])
         case syncRecords(id: UUID, page: Int, records: [SyncRecord])
         case syncFetch(id: UUID, page: Int, record: Int, image: Int, offset: Int)

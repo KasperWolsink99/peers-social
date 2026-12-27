@@ -30,6 +30,8 @@ The tags do not establish which binaries ran on individual phones.
   start, and the membership row stores the individual receipt time. Deleting
   a post cascades to its membership. An unfinished batch can resume with
   the same authenticated peer within 30 minutes of its last progress.
+* V6 adds comment likes keyed by comment and profile. Deleting a comment
+  or its parent post removes its likes. Existing post likes stay unchanged.
 
 The tagged layout already includes both sets of indexes. These steps use
 `IF NOT EXISTS` so adopting that layout leaves rows and existing indexes in place.

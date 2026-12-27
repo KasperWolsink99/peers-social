@@ -24,7 +24,7 @@ import org.robolectric.annotation.SQLiteMode
 class DatabaseMigrationsTest {
     @get:Rule val folder = TemporaryFolder()
     private lateinit var db: SQLiteDatabase
-    private val latest = 5
+    private val latest = 6
     private val indexes = listOf("author_created_at", "author_received_at", "feed_created_at", "feed_received_at")
 
     @Before
@@ -60,7 +60,7 @@ class DatabaseMigrationsTest {
     }
 
     private fun snapshot() = rows(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT IN ('android_metadata','sync_batches','sync_members')"
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT IN ('android_metadata','sync_batches','sync_members','comment_likes')"
     ).associate { (name) -> name to rows("SELECT rowid, * FROM \"$name\" ORDER BY rowid") }
 
     private fun postIndexes() = rows(
@@ -69,6 +69,7 @@ class DatabaseMigrationsTest {
 
     private fun assertCurrent() {
         assertEquals(latest, db.version)
+        assertTrue(rows("SELECT comment_id, post_id, profile_id, is_liked, sequence, format_version, signature FROM comment_likes").isEmpty())
         assertTrue(rows("SELECT id, peer, started, activity, completed FROM sync_batches").isEmpty())
         assertTrue(rows("SELECT post, batch, receipt FROM sync_members").isEmpty())
         assertEquals(indexes, postIndexes())
@@ -123,10 +124,27 @@ class DatabaseMigrationsTest {
     }
 
     @Test
+    fun upgradeFromV5PreservesPostLikesAndCascadesCommentLikes() {
+        seed(3)
+        open()
+        db.execSQL("DROP TABLE comment_likes")
+        db.version = 5
+        val before = snapshot()
+        open()
+        assertCurrent()
+        assertEquals(before, snapshot())
+        db.execSQL("INSERT INTO comment_likes VALUES ('comment','post','peer',1,1,2,X'01')")
+        db.execSQL("DELETE FROM comments WHERE id = 'comment'")
+        assertTrue(rows("SELECT * FROM comment_likes").isEmpty())
+        assertEquals(before["likes"], snapshot()["likes"])
+    }
+
+    @Test
     fun upgradeFromV4PreservesStandalonePosts() {
         seed(3)
         open()
         // Recreate the V4 layout with its activity triggers and existing posts.
+        db.execSQL("DROP TABLE comment_likes")
         db.execSQL("DROP TABLE sync_members")
         db.execSQL("DROP TABLE sync_batches")
         db.version = 4

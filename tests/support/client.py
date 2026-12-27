@@ -132,8 +132,11 @@ class AppClient:
     def delete_comment(self, comment_id: str) -> None:
         self.expect(self.request("POST", "/comments/delete", json={"id": comment_id}), 200)
 
-    def toggle_like(self, post_id: str) -> None:
-        self.expect(self.request("POST", "/likes/toggle", json={"id": post_id}), 200)
+    def toggle_like(self, post_id: str, comment_id: str | None = None) -> None:
+        target = {"id": post_id}
+        if comment_id is not None:
+            target["commentId"] = comment_id
+        self.expect(self.request("POST", "/likes/toggle", json=target), 200)
 
     def storage(self) -> dict:
         return self.expect(self.request("GET", "/test/storage"), 200)

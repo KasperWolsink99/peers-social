@@ -34,6 +34,7 @@ final class PeersApplication: ObservableObject {
         var gridAuthor: ProfileID?
         var grid: [FeedRow] = []
         var likeCounts: [UUID: Int] = [:]
+        var commentLikers: [UUID: Set<ProfileID>] = [:]
         var likedPostIds: Set<UUID> = []
         var commentsByPost: [UUID: [Comment]] = [:]
     }
@@ -74,6 +75,7 @@ final class PeersApplication: ObservableObject {
     var postRevision: Int { window.postRevision }
     var mediaRevision: Int { window.mediaRevision }
     var likeCounts: [UUID: Int] { window.likeCounts }
+    var commentLikers: [UUID: Set<ProfileID>] { window.commentLikers }
     var likedPostIds: Set<UUID> { window.likedPostIds }
     var commentsByPost: [UUID: [Comment]] { window.commentsByPost }
     private(set) var lastCreated: Post?
@@ -359,7 +361,7 @@ final class PeersApplication: ObservableObject {
     }
 
     @discardableResult
-    func toggleLike(postId: UUID, profileId: ProfileID) -> Bool {
+    func toggleLike(postId: UUID, profileId: ProfileID, commentId: UUID? = nil) -> Bool {
         guard let interactionRepository, let entityFactory else {
             postErrorMessage = "The database or signing key is unavailable."
             return false
@@ -368,15 +370,22 @@ final class PeersApplication: ObservableObject {
         guard visiblePost(postId) != nil else { return false }
         do {
             // A comment can exist in memory even when this post's likes were never loaded.
-            let likes = try interactionRepository.loadLikes(postId: postId)
+            if let commentId, try interactionRepository.comment(commentId)?.postId != postId { return false }
+            let likes = try interactionRepository.loadLikes(postId: postId).filter { $0.commentId == commentId }
             let previous = likes.first { $0.profileId == profileId }
             let shouldLike = previous?.isLiked != true
             let like = try entityFactory.like(
-                postId: postId, isLiked: shouldLike, sequence: (previous?.sequence ?? 0) + 1
+                postId: postId, isLiked: shouldLike, sequence: (previous?.sequence ?? 0) + 1, commentId: commentId
             )
             guard like.profileId == profileId else { throw IdentityError.missingPrivateKey }
             try interactionRepository.save(like)
-            if posts.contains(where: { $0.id == postId }) || window.detailID == postId {
+            if let commentId {
+                var next = window
+                var likers = Set(likes.filter(\.isLiked).map(\.profileId))
+                if shouldLike { likers.insert(profileId) } else { likers.remove(profileId) }
+                next.commentLikers[commentId] = likers
+                window = next
+            } else if posts.contains(where: { $0.id == postId }) || window.detailID == postId {
                 var next = window
                 next.likeCounts[postId] = likes.filter { $0.profileId != profileId && $0.isLiked }.count + (shouldLike ? 1 : 0)
                 if shouldLike { next.likedPostIds.insert(postId) } else { next.likedPostIds.remove(postId) }
@@ -437,6 +446,7 @@ final class PeersApplication: ObservableObject {
 
         do {
             try interactionRepository.applyDeletion(try entityFactory.deletion(for: comment, deletedAt: clock.now))
+            window.commentLikers[comment.id] = nil
             window.commentsByPost[comment.postId]?.removeAll { $0.id == comment.id }
             postErrorMessage = nil
             syncEngine.requestSync(.localDataChanged)
@@ -933,12 +943,18 @@ final class PeersApplication: ObservableObject {
         ids.formUnion(next.timeline.map { $0.post.id })
         if let id = next.detailID, let row = try postRepository.row(id), visible(row.post) { ids.insert(id) }
         for id in Set(commentsByPost.keys).subtracting(ids) {
+            for comment in next.commentsByPost[id] ?? [] { next.commentLikers[comment.id] = nil }
             next.commentsByPost[id] = nil
             next.likeCounts[id] = nil
             next.likedPostIds.remove(id)
         }
         for id in ids where commentsByPost[id] == nil || interactionRepository.changedInteractions.contains(id) {
-            let likes = try interactionRepository.loadLikes(postId: id)
+            for comment in next.commentsByPost[id] ?? [] { next.commentLikers[comment.id] = nil }
+            let allLikes = try interactionRepository.loadLikes(postId: id)
+            for like in allLikes where like.isLiked {
+                if let target = like.commentId { next.commentLikers[target, default: []].insert(like.profileId) }
+            }
+            let likes = allLikes.filter { $0.commentId == nil }
             let mine = likes.first { $0.profileId == currentProfile?.id }
             next.likeCounts[id] = likes.filter(\.isLiked).count
             if mine?.isLiked == true { next.likedPostIds.insert(id) } else { next.likedPostIds.remove(id) }

@@ -174,6 +174,7 @@ fun PeersRoot(app: PeersApplication) {
                 Box(Modifier.padding(padding).fillMaxSize()) {
                     when {
                         commentsId != null -> CommentsScreen(UUID.fromString(commentsId), content, graph, state.profile.id, busy, openProfile,
+                            onLike = { id -> val post = UUID.fromString(commentsId); perform({ app.toggleLike(post, id) }, {}) },
                             onSend = { body, success -> val id = UUID.fromString(commentsId); perform({ app.addComment(id, body) }, success) },
                             onDelete = { id -> perform({ app.deleteComment(id) }, {}) })
                         postId != null -> {

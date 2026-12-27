@@ -250,9 +250,15 @@ internal class SQLiteInteractionRepository(private val database: SQLiteDatabase)
         Comment(it.uuid("id"), it.uuid("post_id"), it.string("author_id"), it.string("body"),
             it.number("created_at"), it.number("format_version").toInt(), it.bytes("signature"))
 
-    override fun loadLikes(postId: UUID?): List<Like> = database.rows("SELECT * FROM likes ${postFilter(postId)} ORDER BY rowid") {
+    override fun loadLikes(postId: UUID?): List<Like> = database.rows("""
+        SELECT post_id, profile_id, is_liked, sequence, format_version, signature, NULL AS comment_id
+        FROM likes ${postFilter(postId)}
+        UNION ALL SELECT post_id, profile_id, is_liked, sequence, format_version, signature, comment_id
+        FROM comment_likes ${postFilter(postId)}
+    """) {
         Like(it.uuid("post_id"), it.string("profile_id"), it.number("is_liked") != 0L,
-            it.number("sequence"), it.number("format_version").toInt(), it.bytes("signature"))
+            it.number("sequence"), it.number("format_version").toInt(), it.bytes("signature"),
+            if (it.isNull(it.getColumnIndexOrThrow("comment_id"))) null else it.uuid("comment_id"))
     }
     override fun loadDeletions(): List<DeletionTombstone> = database.rows("SELECT * FROM deletions ORDER BY rowid") {
         DeletionTombstone(DeletedEntityKind.entries.single { kind -> kind.value == it.string("entity_kind") },
@@ -268,22 +274,25 @@ internal class SQLiteInteractionRepository(private val database: SQLiteDatabase)
                     put("created_at", comment.createdAt); put("format_version", comment.formatVersion)
                     put("signature", comment.signature)
                 }
-                check(database.insertWithOnConflict("comments", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
+                check(database.insertWithOnConflict("comments", null, values, SQLiteDatabase.CONFLICT_ABORT) != -1L)
             }
         }
         changedInteractions.add(comment.postId)
     }
     override fun save(like: Like) {
         database.transaction {
-            val previous = database.rawQuery("SELECT sequence FROM likes WHERE post_id = ? AND profile_id = ?",
-                arrayOf(like.postId.storageId(), like.profileId)).use { if (it.moveToFirst()) it.getLong(0) else null }
+            val table = if (like.commentId == null) "likes" else "comment_likes"
+            val target = if (like.commentId == null) "post_id" else "comment_id"
+            val previous = database.rawQuery("SELECT sequence FROM $table WHERE $target = ? AND profile_id = ?",
+                arrayOf((like.commentId ?: like.postId).storageId(), like.profileId)).use { if (it.moveToFirst()) it.getLong(0) else null }
             if (previous == null || previous < like.sequence) {
                 val values = ContentValues().apply {
+                    like.commentId?.let { put("comment_id", it.storageId()) }
                     put("post_id", like.postId.storageId()); put("profile_id", like.profileId)
                     put("is_liked", if (like.isLiked) 1 else 0); put("sequence", like.sequence)
                     put("format_version", like.formatVersion); put("signature", like.signature)
                 }
-                check(database.insertWithOnConflict("likes", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
+                check(database.insertWithOnConflict(table, null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
             }
         }
         changedInteractions.add(like.postId)

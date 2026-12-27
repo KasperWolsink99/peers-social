@@ -167,12 +167,15 @@ final class TestHTTPRouter {
                 return try .json(["deleted": true])
             case ("POST", "/likes/toggle"):
                 let profile = try requireProfile()
-                let input: EntityID = try decode(request)
+                let input: LikeTarget = try decode(request)
                 guard application.visiblePost(input.id) != nil else {
                     throw failure(404, "not_found", "Post not found.")
                 }
+                if let id = input.commentId, try application.testComment(id)?.postId != input.id {
+                    throw failure(404, "not_found", "Comment not found.")
+                }
                 application.clearPostError()
-                let liked = application.toggleLike(postId: input.id, profileId: profile.id)
+                let liked = application.toggleLike(postId: input.id, profileId: profile.id, commentId: input.commentId)
                 try checkOperationError()
                 return try .json(["liked": liked])
             case ("GET", "/test/storage"):
@@ -357,6 +360,7 @@ final class TestHTTPRouter {
 
 // Explicit DTOs keep the HTTP contract independent of Swift's synthesized wire
 // encoding and private signing details. Data uses JSON base64; dates use Unix ms.
+private struct LikeTarget: Decodable { let id: UUID; let commentId: UUID? }
 private struct EntityID: Decodable { let id: UUID }
 private struct CreateComment: Decodable { let postId: UUID; let body: String }
 private struct ExportBundle: Decodable {

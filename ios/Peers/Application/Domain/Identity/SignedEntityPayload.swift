@@ -37,8 +37,12 @@ enum SignedEntityPayload {
     }
 
     static func like(postId: UUID, profileId: ProfileID, isLiked: Bool,
-                     sequence: UInt64, formatVersion: Int) -> Data {
-        CanonicalEncoder(domain: "peers:like:v\(formatVersion)").append(postId).append(profileId)
+                     sequence: UInt64, formatVersion: Int, commentId: UUID? = nil) -> Data {
+        if let commentId {
+            return CanonicalEncoder(domain: "peers:comment-like:v\(formatVersion)")
+                .append(postId).append(commentId).append(profileId).append(isLiked).append(sequence).data
+        }
+        return CanonicalEncoder(domain: "peers:like:v\(formatVersion)").append(postId).append(profileId)
             .append(isLiked).append(sequence).data
     }
 

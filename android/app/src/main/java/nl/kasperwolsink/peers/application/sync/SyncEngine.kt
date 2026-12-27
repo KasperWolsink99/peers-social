@@ -182,6 +182,7 @@ class SyncEngine(
         var page = 0
         var awaiting = Awaiting.OFFER
         var inventory: SyncInventory? = null
+        var commentLikes = false
         var source = emptyList<SyncRecord>()
         var cursor = 0
         var last = false
@@ -461,7 +462,7 @@ class SyncEngine(
     }
 
     private fun offer(endpoint: String, x: Exchange, recipient: String) {
-        if (x.cursor == 0) x.source = callbacks.data().records(recipient, x.phase < 2)
+        if (x.cursor == 0) x.source = callbacks.data().records(recipient, x.phase < 2, x.commentLikes)
         val page = mutableListOf<SyncRecord>()
         var size = 0
         while (x.cursor < x.source.size && page.size < PAGE_SIZE) {
@@ -479,12 +480,13 @@ class SyncEngine(
         x.records = page
         x.last = x.cursor == x.source.size
         x.awaiting = Awaiting.REQUEST
-        send(endpoint, WireMessage.Offer(x.id, x.phase, x.page, x.last, x.records.map { it.info }))
+        send(endpoint, WireMessage.Offer(x.id, x.phase, x.page, x.last, x.records.map { it.info }, commentLikes = true))
     }
 
     private fun handleExchange(endpoint: String, session: Session, x: Exchange, message: WireMessage) {
         when (message) {
             is WireMessage.Offer -> {
+                if (x.phase < 2) x.commentLikes = message.commentLikes
                 require(x.awaiting == Awaiting.OFFER && message.id == x.id && message.page == x.page && message.phase == x.phase)
                 require(message.items.size <= PAGE_SIZE && (message.last || message.items.isNotEmpty()))
                 require(message.items.all { (it.kind == "profile" || it.kind == "connection") == (x.phase < 2) })

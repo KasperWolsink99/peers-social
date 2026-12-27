@@ -213,7 +213,7 @@ private fun PostGallery(post: Post, app: PeersApplication, revision: Long) {
 
 @Composable
 fun CommentsScreen(postId: UUID, content: ContentState, graph: GraphState, currentId: String, busy: Boolean,
-                   onProfile: (String) -> Unit, onSend: (String, () -> Unit) -> Unit, onDelete: (UUID) -> Unit) {
+                   onProfile: (String) -> Unit, onSend: (String, () -> Unit) -> Unit, onLike: (UUID) -> Unit, onDelete: (UUID) -> Unit) {
     var body by rememberSaveable(postId.toString()) { mutableStateOf("") }
     val comments = content.commentsByPost[postId].orEmpty().sortedBy { it.createdAt }
     if (content.detail?.id != postId && content.posts.none { it.id == postId }) { EmptyState("Post unavailable", "This post is no longer available."); return }
@@ -227,7 +227,17 @@ fun CommentsScreen(postId: UUID, content: ContentState, graph: GraphState, curre
                     Column(Modifier.weight(1f)) {
                         Text(author?.name ?: "Peer", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                         Text(comment.body)
-                        RelativeTime(comment.createdAt, style = MaterialTheme.typography.labelSmall)
+                        val likers = content.commentLikers[comment.id].orEmpty()
+                        val liked = currentId in likers
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RelativeTime(comment.createdAt, style = MaterialTheme.typography.labelSmall)
+                            TextButton(enabled = !busy, onClick = { onLike(comment.id) },
+                                colors = ButtonDefaults.textButtonColors(contentColor = if (liked) Color.Red else MaterialTheme.colorScheme.onSurface)) {
+                                Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    if (liked) "Unlike comment" else "Like comment")
+                                if (likers.isNotEmpty()) Text(" ${likers.size}")
+                            }
+                        }
                     }
                     if (comment.authorId == currentId) IconButton(enabled = !busy, onClick = { onDelete(comment.id) }) { Icon(Icons.Default.Delete, "Delete comment") }
                 }

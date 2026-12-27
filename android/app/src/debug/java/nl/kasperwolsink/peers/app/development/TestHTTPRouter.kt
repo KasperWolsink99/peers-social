@@ -306,8 +306,10 @@ internal class TestHTTPRouter(
                     HTTPResponse(200, mapOf("deleted" to true))
                 }
                 "/likes/toggle" -> {
-                    val id = decode(request) { it.uuid("id") }
-                    HTTPResponse(200, mapOf("liked" to application.toggleLike(id)))
+                    val (id, commentId) = decode(request) {
+                        it.uuid("id") to if (it.has("commentId")) it.uuid("commentId") else null
+                    }
+                    HTTPResponse(200, mapOf("liked" to application.toggleLike(id, commentId)))
                 }
                 "/test/images" -> {
                     val image = decode(request) {
@@ -379,7 +381,8 @@ internal class TestHTTPRouter(
     }
     private fun dto(like: Like) = with(like) {
         mapOf("postId" to postId.dto(), "profileId" to profileId, "isLiked" to isLiked,
-            "sequence" to sequence, "formatVersion" to formatVersion, "signature" to signature.base64())
+            "sequence" to sequence, "formatVersion" to formatVersion, "signature" to signature.base64()) +
+            (commentId?.let { mapOf("commentId" to it.dto()) } ?: emptyMap())
     }
     private fun dto(deletion: DeletionTombstone) = with(deletion) {
         mapOf("entityKind" to entityKind.value, "entityId" to entityId.dto(), "authorId" to authorId,

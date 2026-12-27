@@ -5,7 +5,7 @@ import XCTest
 final class DatabaseMigrationsTests: XCTestCase {
     private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private var db: OpaquePointer?
-    private let latest = 5
+    private let latest = 6
     private let indexes = ["author_createdAt", "author_receivedAt", "feed_createdAt", "feed_receivedAt"]
 
     override func setUpWithError() throws {
@@ -69,7 +69,7 @@ final class DatabaseMigrationsTests: XCTestCase {
 
     private func snapshot() throws -> [String: [[String]]] {
         var result = [String: [[String]]]()
-        for row in try rows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT IN ('sync_batches','sync_members')") {
+        for row in try rows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name NOT IN ('sync_batches','sync_members','comment_likes')") {
             result[row[0]] = try rows("SELECT rowid, * FROM \"\(row[0])\" ORDER BY rowid")
         }
         return result
@@ -82,6 +82,7 @@ final class DatabaseMigrationsTests: XCTestCase {
 
     private func assertCurrent() throws {
         XCTAssertEqual(try rows("PRAGMA user_version"), [[String(latest)]])
+        XCTAssertTrue(try rows("SELECT commentId, postId, profileId, isLiked, sequence, formatVersion, signature FROM comment_likes").isEmpty)
         XCTAssertTrue(try rows("SELECT id, peer, started, activity, completed FROM sync_batches").isEmpty)
         XCTAssertTrue(try rows("SELECT post, batch, receipt FROM sync_members").isEmpty)
         XCTAssertEqual(try postIndexes(), indexes)
@@ -132,11 +133,25 @@ final class DatabaseMigrationsTests: XCTestCase {
         XCTAssertEqual(try snapshot().filter { !["activity_state", "activities"].contains($0.key) }, before)
     }
 
+    func testUpgradeFromV5PreservesPostLikesAndCascadesCommentLikes() throws {
+        try seed(version: 3)
+        try open()
+        try execute("DROP TABLE comment_likes; PRAGMA user_version = 5")
+        let before = try snapshot()
+        try open()
+        try assertCurrent()
+        XCTAssertEqual(try snapshot(), before)
+        try execute("INSERT INTO comment_likes VALUES ('comment','post','peer',1,1,2,X'01')")
+        try execute("DELETE FROM comments WHERE id = 'comment'")
+        XCTAssertTrue(try rows("SELECT * FROM comment_likes").isEmpty)
+        XCTAssertEqual(try snapshot()["likes"], before["likes"])
+    }
+
     func testUpgradeFromV4PreservesStandalonePosts() throws {
         try seed(version: 3)
         try open()
         // Recreate the V4 layout with its activity triggers and existing posts.
-        try execute("DROP TABLE sync_members; DROP TABLE sync_batches; PRAGMA user_version = 4")
+        try execute("DROP TABLE comment_likes; DROP TABLE sync_members; DROP TABLE sync_batches; PRAGMA user_version = 4")
         let before = try snapshot()
         try open()
         try assertCurrent()

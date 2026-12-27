@@ -28,7 +28,7 @@ data class Comment(
 
 data class Like(
     val postId: UUID, val profileId: String, val isLiked: Boolean, val sequence: Long,
-    val formatVersion: Int = 2, val signature: ByteArray,
+    val formatVersion: Int = 2, val signature: ByteArray, val commentId: UUID? = null,
 )
 
 enum class DeletedEntityKind(val value: String) { POST("post"), COMMENT("comment") }
@@ -48,7 +48,10 @@ private fun Post.payload(): ByteArray {
 }
 private fun Comment.payload() = CanonicalEncoder("peers:comment:v$formatVersion")
     .uuid(id).uuid(postId).string(authorId).string(body).timestamp(createdAt).finish()
-private fun Like.payload() = CanonicalEncoder("peers:like:v$formatVersion")
+private fun Like.payload() = if (commentId != null) {
+    CanonicalEncoder("peers:comment-like:v$formatVersion").uuid(postId).uuid(commentId)
+        .string(profileId).boolean(isLiked).integer(sequence).finish()
+} else CanonicalEncoder("peers:like:v$formatVersion")
     .uuid(postId).string(profileId).boolean(isLiked).integer(sequence).finish()
 private fun DeletionTombstone.payload() = CanonicalEncoder("peers:deletion:v$formatVersion")
     .string(entityKind.value).uuid(entityId).string(authorId).integer(sequence)
@@ -64,8 +67,8 @@ fun SigningIdentity.comment(postId: UUID, body: String, createdAt: Long): Commen
     val unsigned = Comment(UUID.randomUUID(), postId, profileId, body, createdAt, signature = byteArrayOf())
     return unsigned.copy(signature = sign(unsigned.payload()))
 }
-fun SigningIdentity.like(postId: UUID, isLiked: Boolean, sequence: Long): Like {
-    val unsigned = Like(postId, profileId, isLiked, sequence, signature = byteArrayOf())
+fun SigningIdentity.like(postId: UUID, isLiked: Boolean, sequence: Long, commentId: UUID? = null): Like {
+    val unsigned = Like(postId, profileId, isLiked, sequence, signature = byteArrayOf(), commentId = commentId)
     return unsigned.copy(signature = sign(unsigned.payload()))
 }
 fun SigningIdentity.deletion(post: Post, deletedAt: Long): DeletionTombstone {

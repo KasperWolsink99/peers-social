@@ -26,7 +26,9 @@ data class SyncInventory(
 ) {
     companion object {
         fun connectionKey(value: ProfileConnection) = "${value.profileId}:${value.connectedProfileId}"
-        fun likeKey(value: Like) = "${value.postId.wireId()}:${value.profileId}"
+        fun likeKey(value: Like) = value.commentId?.let {
+            "comment:${it.wireId()}:${value.profileId}"
+        } ?: "${value.postId.wireId()}:${value.profileId}"
         fun deletionKey(value: DeletionTombstone) = deletionKey(value.entityKind, value.entityId, value.authorId)
         fun deletionKey(kind: DeletedEntityKind, id: UUID, author: String) = "${kind.value}:${id.wireId()}:$author"
     }

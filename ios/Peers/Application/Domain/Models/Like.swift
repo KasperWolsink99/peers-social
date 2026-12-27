@@ -7,4 +7,5 @@ struct Like: Codable {
     let sequence: UInt64
     let formatVersion: Int
     let signature: Data
+    var commentId: UUID? = nil
 }

@@ -15,7 +15,12 @@ final class InteractionRepository: InteractionRepositoryProtocol {
     var changedInteractions = Set<UUID>()
 
     func loadLikes(postId: UUID?) throws -> [Like] {
-        var query = DatabaseSchema.Likes.table
+        try readLikes(DatabaseSchema.Likes.table, postId: postId, comments: false)
+            + readLikes(Table("comment_likes"), postId: postId, comments: true)
+    }
+
+    private func readLikes(_ table: Table, postId: UUID?, comments: Bool) throws -> [Like] {
+        var query = table
         if let postId { query = query.filter(DatabaseSchema.Likes.postId == postId.uuidString) }
         return try database.prepare(query).map { row in
             guard
@@ -23,13 +28,21 @@ final class InteractionRepository: InteractionRepositoryProtocol {
             else {
                 throw InteractionRepositoryError.invalidIdentifier
             }
+            var commentId: UUID?
+            if comments {
+                guard let id = UUID(uuidString: row[SQLite.Expression<String>("commentId")]) else {
+                    throw InteractionRepositoryError.invalidIdentifier
+                }
+                commentId = id
+            }
             return Like(
                 postId: postId,
                 profileId: row[DatabaseSchema.Likes.profileId],
                 isLiked: row[DatabaseSchema.Likes.isLiked],
                 sequence: UInt64(row[DatabaseSchema.Likes.sequence]),
                 formatVersion: Int(row[DatabaseSchema.Likes.formatVersion]),
-                signature: Data(row[DatabaseSchema.Likes.signature].bytes)
+                signature: Data(row[DatabaseSchema.Likes.signature].bytes),
+                commentId: commentId
             )
         }
     }
@@ -38,15 +51,27 @@ final class InteractionRepository: InteractionRepositoryProtocol {
         guard let sequence = Int64(exactly: like.sequence) else {
             throw InteractionRepositoryError.invalidSequence
         }
-        try database.run("""
-            INSERT INTO likes (postId, profileId, isLiked, sequence, formatVersion, signature)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(postId, profileId) DO UPDATE SET
-                isLiked = excluded.isLiked, sequence = excluded.sequence,
-                formatVersion = excluded.formatVersion, signature = excluded.signature
-            WHERE excluded.sequence > likes.sequence
-            """, like.postId.uuidString, like.profileId, Int64(like.isLiked ? 1 : 0),
-            sequence, Int64(like.formatVersion), Blob(bytes: [UInt8](like.signature)))
+        if let commentId = like.commentId {
+            try database.run("""
+                INSERT INTO comment_likes (commentId, postId, profileId, isLiked, sequence, formatVersion, signature)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(commentId, profileId) DO UPDATE SET
+                    isLiked = excluded.isLiked, sequence = excluded.sequence,
+                    formatVersion = excluded.formatVersion, signature = excluded.signature
+                WHERE excluded.sequence > comment_likes.sequence
+                """, commentId.uuidString, like.postId.uuidString, like.profileId, Int64(like.isLiked ? 1 : 0),
+                sequence, Int64(like.formatVersion), Blob(bytes: [UInt8](like.signature)))
+        } else {
+            try database.run("""
+                INSERT INTO likes (postId, profileId, isLiked, sequence, formatVersion, signature)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(postId, profileId) DO UPDATE SET
+                    isLiked = excluded.isLiked, sequence = excluded.sequence,
+                    formatVersion = excluded.formatVersion, signature = excluded.signature
+                WHERE excluded.sequence > likes.sequence
+                """, like.postId.uuidString, like.profileId, Int64(like.isLiked ? 1 : 0),
+                sequence, Int64(like.formatVersion), Blob(bytes: [UInt8](like.signature)))
+        }
         guard database.changes > 0 else { return }
         changedInteractions.insert(like.postId)
     }
@@ -87,7 +112,7 @@ final class InteractionRepository: InteractionRepositoryProtocol {
 
     func addComment(_ comment: Comment) throws {
         try database.run(DatabaseSchema.Comments.table.insert(
-            or: .replace,
+            or: .abort,
             DatabaseSchema.Comments.id <- comment.id.uuidString,
             DatabaseSchema.Comments.postId <- comment.postId.uuidString,
             DatabaseSchema.Comments.authorId <- comment.authorId,

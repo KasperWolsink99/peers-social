@@ -46,7 +46,8 @@ struct NearbySyncInventory: Codable, Equatable {
     }
 
     static func likeKey(_ like: Like) -> String {
-        "\(like.postId.uuidString):\(like.profileId)"
+        if let id = like.commentId { return "comment:\(id.uuidString):\(like.profileId)" }
+        return "\(like.postId.uuidString):\(like.profileId)"
     }
 
     static func deletionKey(_ deletion: DeletionTombstone) -> String {

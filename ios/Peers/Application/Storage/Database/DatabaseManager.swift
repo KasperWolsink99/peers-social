@@ -111,7 +111,19 @@ final class DatabaseManager {
 
 private enum DatabaseMigrations {
     // Position is the version, starting at 1. Append only.
-    static let migrations: [(Connection) throws -> Void] = [baseline, feedIndexes, authorIndexes, activity, syncBatches]
+    static let migrations: [(Connection) throws -> Void] = [baseline, feedIndexes, authorIndexes, activity, syncBatches, commentLikes]
+
+    private static func commentLikes(_ db: Connection) throws {
+        try db.execute("""
+            CREATE TABLE comment_likes (
+                commentId TEXT NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+                postId TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+                profileId TEXT NOT NULL REFERENCES profiles(id), isLiked INTEGER NOT NULL,
+                sequence INTEGER NOT NULL, formatVersion INTEGER NOT NULL, signature BLOB NOT NULL,
+                PRIMARY KEY(commentId, profileId));
+            CREATE INDEX comment_likes_post ON comment_likes(postId);
+            """)
+    }
 
     private static func syncBatches(_ db: Connection) throws {
         try db.execute("""

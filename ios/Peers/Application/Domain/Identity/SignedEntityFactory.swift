@@ -72,14 +72,14 @@ final class SignedEntityFactory {
                        createdAt: createdAt, formatVersion: version, signature: signature)
     }
 
-    func like(postId: UUID, isLiked: Bool, sequence: UInt64) throws -> Like {
+    func like(postId: UUID, isLiked: Bool, sequence: UInt64, commentId: UUID? = nil) throws -> Like {
         let version = EntityFormat.currentVersion
         let signature = try identity.sign(SignedEntityPayload.like(
             postId: postId, profileId: identity.profileId, isLiked: isLiked,
-            sequence: sequence, formatVersion: version
+            sequence: sequence, formatVersion: version, commentId: commentId
         ))
         return Like(postId: postId, profileId: identity.profileId, isLiked: isLiked,
-                    sequence: sequence, formatVersion: version, signature: signature)
+                    sequence: sequence, formatVersion: version, signature: signature, commentId: commentId)
     }
 
     func connection(to profileId: ProfileID, isConnected: Bool = true,

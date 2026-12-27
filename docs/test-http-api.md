@@ -273,7 +273,7 @@ profile and use the production application actions and repositories:
 | POST | `/posts/delete` | `{"id":"post UUID"}`; 200 `{"deleted":true}` |
 | POST | `/comments` | `{"postId":"post UUID","body":"text"}`; 201 `{"comment":...}` |
 | POST | `/comments/delete` | `{"id":"comment UUID"}`; 200 `{"deleted":true}` |
-| POST | `/likes/toggle` | `{"id":"post UUID"}`; 200 `{"liked":true/false}` |
+| POST | `/likes/toggle` | `{"id":"post UUID"}` with optional `commentId` for a comment on that post; 200 `{"liked":true/false}` |
 | GET | `/test/storage` | Persisted `posts`, `comments`, `likes`, `deletions`, and `validDeletionSignatures` |
 | POST | `/test/images` | `{"hash":"base64 SHA-256"}`; whether its file exists on disk |
 | GET | `/test/sync/inventory` | Production sync inventory |
