@@ -197,7 +197,7 @@ final class PeersApplication: ObservableObject {
     }
 
     func saveProfile(username: String, name: String, bio: String, imageData: Data?,
-                     postVisibility: PostVisibility = .friends) {
+                     postVisibility: PostVisibility = .newProfileDefault) {
         guard let profileRepository else {
             profileState = .failed("The database is unavailable.")
             return

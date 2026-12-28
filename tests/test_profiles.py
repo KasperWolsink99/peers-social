@@ -26,7 +26,7 @@ def test_create_and_retrieve_profile(app):
 def test_profile_defaults(app):
     created = app.create_profile()
     assert created["bio"] == ""
-    assert created["postVisibility"] == 1
+    assert created["postVisibility"] == 2
     assert app.get_profile() == created
 
 

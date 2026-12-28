@@ -10,7 +10,7 @@ struct ProfileCreationView: View {
     @State private var username = ""
     @State private var name = ""
     @State private var bio = ""
-    @State private var visibility: PostVisibility = .friends
+    @State private var visibility: PostVisibility = .newProfileDefault
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var imageData: Data?
     @State private var imageErrorMessage: String?

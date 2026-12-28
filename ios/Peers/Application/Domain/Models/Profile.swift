@@ -4,6 +4,8 @@ enum PostVisibility: Int, CaseIterable, Identifiable, Codable {
     case friends = 1
     case friendsOfFriends = 2
 
+    static let newProfileDefault = PostVisibility.friendsOfFriends
+
     var id: Int { rawValue }
 
     var title: String {

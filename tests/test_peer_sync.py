@@ -6,9 +6,9 @@ import json
 from support.client import wait_until
 
 
-def prepare(peer_apps):
+def prepare(peer_apps, **alice_fields):
     alice, bob, relay = peer_apps
-    alice.create_profile(username="alice", name="Alice")
+    alice.create_profile(username="alice", name="Alice", **alice_fields)
     bob.create_profile(username="bob", name="Bob")
     wait_until(relay.registered, lambda endpoints: endpoints == {"alice", "bob"})
     assert alice.peers()["peers"] == []
@@ -106,7 +106,7 @@ def test_posts_sync_both_directions_after_approval(peer_apps, photo_bytes, galle
 
 
 def test_post_limits_survive_default_changes_and_sync(peer_apps, gallery):
-    alice, bob, relay = prepare(peer_apps)
+    alice, bob, relay = prepare(peer_apps, postVisibility=1)
     private = alice.create_post("Friends only", gallery[0])
     original = alice.storage()["posts"][0]
     alice.update_post_visibility(2)
@@ -124,7 +124,7 @@ def test_post_limits_survive_default_changes_and_sync(peer_apps, gallery):
 
 
 def test_tampered_post_limit_rejects_post_media_and_interactions(peer_apps, photo_bytes):
-    alice, bob, relay = prepare(peer_apps)
+    alice, bob, relay = prepare(peer_apps, postVisibility=1)
     discover(alice, bob, relay)
     connect(alice, bob)
     relay.set_nearby("alice", "bob", False)

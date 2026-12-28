@@ -100,7 +100,7 @@ fun ProfileForm(profile: Profile?, photo: ByteArray?, busy: Boolean, error: Stri
     var username by rememberSaveable(profile?.id) { mutableStateOf(profile?.username ?: "") }
     var name by rememberSaveable(profile?.id) { mutableStateOf(profile?.name ?: "") }
     var bio by rememberSaveable(profile?.id) { mutableStateOf(profile?.bio ?: "") }
-    var visibility by rememberSaveable(profile?.id) { mutableStateOf(profile?.postVisibility ?: PostVisibility.FRIENDS) }
+    var visibility by rememberSaveable(profile?.id) { mutableStateOf(profile?.postVisibility ?: PostVisibility.NEW_PROFILE_DEFAULT) }
     var image by remember { mutableStateOf<ByteArray?>(null) }
     Column(Modifier.fillMaxWidth().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         if (profile == null) {

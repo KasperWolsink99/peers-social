@@ -212,7 +212,7 @@ class PeersApplication(
     @Synchronized
     fun createProfile(
         username: String, name: String, bio: String = "",
-        postVisibility: PostVisibility = PostVisibility.FRIENDS, image: ByteArray? = null,
+        postVisibility: PostVisibility = PostVisibility.NEW_PROFILE_DEFAULT, image: ByteArray? = null,
     ): Profile {
         if (currentProfile != null) throw ProfileAlreadyExists()
         check(profileState.value is ProfileState.NeedsProfile) { "The application is unavailable." }

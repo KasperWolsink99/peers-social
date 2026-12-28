@@ -17,7 +17,7 @@ final class SignedEntityFactory {
     }
 
     func profile(username: String, name: String, bio: String,
-                 postVisibility: PostVisibility = .friends,
+                 postVisibility: PostVisibility = .newProfileDefault,
                  connectionCount: Int = 0,
                  revision: UInt64 = 1) throws -> Profile {
         let version = EntityFormat.currentVersion

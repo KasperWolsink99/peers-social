@@ -94,7 +94,7 @@ Invalid text returns HTTP 400 without saving the operation.
 | Comment `body` | 1–500 | `invalid_comment` |
 
 `username` and `name` are required strings. `bio` defaults to an empty string.
-`postVisibility` defaults to 1: 1 means friends and 2 means friends of friends.
+`postVisibility` defaults to 2 (friends of friends). Use 1 for friends only.
 Other values are rejected. Optional `imageBase64` supplies profile image bytes
 and requires `imageCrop`: `{"left":0.0,"top":0.0,"width":1.0,"height":1.0}`,
 normalized in the oriented source image, matching the 1:1 frame and staying in

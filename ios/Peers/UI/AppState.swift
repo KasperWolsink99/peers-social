@@ -93,7 +93,7 @@ final class AppState: ObservableObject {
     }
 
     func saveProfile(username: String, name: String, bio: String, imageData: Data?,
-                     postVisibility: PostVisibility = .friends) {
+                     postVisibility: PostVisibility = .newProfileDefault) {
         application.saveProfile(username: username, name: name, bio: bio, imageData: imageData, postVisibility: postVisibility)
     }
 

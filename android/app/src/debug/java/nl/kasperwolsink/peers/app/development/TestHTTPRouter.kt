@@ -120,7 +120,7 @@ internal class TestHTTPRouter(
             val username = fields.string("username", required = true)!!
             val name = fields.string("name", required = true)!!
             val bio = fields.string("bio") ?: ""
-            val visibility = fields.postVisibility() ?: PostVisibility.FRIENDS
+            val visibility = fields.postVisibility() ?: PostVisibility.NEW_PROFILE_DEFAULT
             val rawImage = fields.image(required = false)
             val image = rawImage?.let {
                 ImagePolicy.prepare(it, ImagePolicy.Frame.PROFILE, fields.get("imageCrop").crop())

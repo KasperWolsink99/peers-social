@@ -92,7 +92,7 @@ final class TestHTTPRouter {
                 }
                 application.saveProfile(username: input.username, name: input.name,
                                         bio: input.bio ?? "", imageData: preparedImage,
-                                        postVisibility: input.postVisibility ?? .friends)
+                                        postVisibility: input.postVisibility ?? .newProfileDefault)
                 guard let profile = application.currentProfile else {
                     throw failure(profileError == ImagePolicy.invalidMessage ? 400 : 500, profileError == ImagePolicy.invalidMessage ? "invalid_image" : "profile_creation_failed", profileError ?? "The application could not create the profile.")
                 }
