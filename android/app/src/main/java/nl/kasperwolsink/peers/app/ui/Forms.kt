@@ -23,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import nl.kasperwolsink.peers.application.domain.*
 
 @Composable
@@ -124,6 +126,9 @@ fun ProfileForm(profile: Profile?, photo: ByteArray?, busy: Boolean, error: Stri
     }
 }
 
+internal fun needsPostDiscardConfirmation(caption: String, hasPictures: Boolean): Boolean =
+    hasPictures || caption.isNotEmpty()
+
 @Composable
 fun PostForm(busy: Boolean, onCancel: () -> Unit, onSave: (String, List<ByteArray>) -> Unit) {
     var description by rememberSaveable { mutableStateOf("") }
@@ -148,37 +153,74 @@ fun PostForm(busy: Boolean, onCancel: () -> Unit, onSave: (String, List<ByteArra
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = remaining.coerceAtLeast(2))
     ) { uris -> selectPictures(uris) }
     val enabled = !busy
-    Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        SheetToolbar("New Post", if (busy) "Sharing…" else "Share", enabled && images.isNotEmpty() && TextLimit.DESCRIPTION.accepts(description), onCancel) {
-            onSave(description, images)
+    var confirmingDiscard by rememberSaveable { mutableStateOf(false) }
+    fun requestCancel() {
+        if (busy) return
+        if (needsPostDiscardConfirmation(description, images.isNotEmpty() || pendingCrops.isNotEmpty())) {
+            confirmingDiscard = true
+        } else {
+            onCancel()
         }
-        Text("Share something that feels worth remembering.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("${images.size} of $MAX_POST_IMAGES pictures", style = MaterialTheme.typography.labelLarge)
-        images.forEachIndexed { index, image ->
-            Column {
-                Photo(image, "Picture ${index + 1}", Modifier.fillMaxWidth().aspectRatio(ImagePolicy.Frame.POST.aspectRatio))
-                TextButton(enabled = enabled, onClick = { images = images.filterIndexed { position, _ -> position != index } }) {
-                    Text("Remove picture ${index + 1}")
+    }
+
+    Dialog(
+        onDismissRequest = ::requestCancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.imePadding().padding(horizontal = 24.dp)) {
+                SheetToolbar("New Post", if (busy) "Sharing…" else "Share", enabled && images.isNotEmpty() && TextLimit.DESCRIPTION.accepts(description), ::requestCancel) {
+                    onSave(description, images)
+                }
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    Text("Share something that feels worth remembering.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${images.size} of $MAX_POST_IMAGES pictures", style = MaterialTheme.typography.labelLarge)
+                    images.forEachIndexed { index, image ->
+                        Column {
+                            Photo(image, "Picture ${index + 1}", Modifier.fillMaxWidth().aspectRatio(ImagePolicy.Frame.POST.aspectRatio))
+                            TextButton(enabled = enabled, onClick = { images = images.filterIndexed { position, _ -> position != index } }) {
+                                Text("Remove picture ${index + 1}")
+                            }
+                        }
+                    }
+                    if (remaining > 0) {
+                        OutlinedButton(enabled = enabled, onClick = {
+                            val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            if (remaining == 1) singlePicker.launch(request) else multiplePicker.launch(request)
+                        }, modifier = Modifier.fillMaxWidth()) {
+                            Text(if (images.isEmpty()) "Choose pictures" else "Add pictures")
+                        }
+                    }
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    FormField("Caption", TextLimit.DESCRIPTION, description, { description = it }, "What's happening?", Icons.Default.FormatQuote, !busy, 4)
+                    pendingCrops.firstOrNull()?.let { uri ->
+                        CropDialog(uri = uri, frame = ImagePolicy.Frame.POST, onCancel = { pendingCrops = emptyList() },
+                            onSkip = if (pendingCrops.size > 1) ({ pendingCrops = pendingCrops.drop(1) }) else null,
+                            onPrepared = { data ->
+                                images = images + data
+                                pendingCrops = pendingCrops.drop(1)
+                                error = null
+                            }
+                        )
+                    }
                 }
             }
         }
-        if (remaining > 0) {
-            OutlinedButton(enabled = enabled, onClick = {
-                val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                if (remaining == 1) singlePicker.launch(request) else multiplePicker.launch(request)
-            }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (images.isEmpty()) "Choose pictures" else "Add pictures")
-            }
-        }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        FormField("Caption", TextLimit.DESCRIPTION, description, { description = it }, "What's happening?", Icons.Default.FormatQuote, !busy, 4)
-        pendingCrops.firstOrNull()?.let { uri ->
-            CropDialog(uri = uri, frame = ImagePolicy.Frame.POST, onCancel = { pendingCrops = emptyList() },
-                onSkip = if (pendingCrops.size > 1) ({ pendingCrops = pendingCrops.drop(1) }) else null,
-                onPrepared = { data ->
-                    images = images + data
-                    pendingCrops = pendingCrops.drop(1)
-                    error = null
+        if (confirmingDiscard) {
+            AlertDialog(
+                onDismissRequest = { confirmingDiscard = false },
+                title = { Text("Discard post?") },
+                text = { Text("Your changes will be lost.") },
+                confirmButton = {
+                    TextButton(onClick = onCancel, enabled = !busy) {
+                        Text("Discard", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmingDiscard = false }) { Text("Keep editing") }
                 }
             )
         }

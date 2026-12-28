@@ -2,7 +2,12 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
+func needsPostDiscardConfirmation(caption: String, hasPictures: Bool) -> Bool {
+    hasPictures || !caption.isEmpty
+}
+
 struct CreatePostView: View {
+    @State private var showingDiscardConfirmation = false
     let errorMessage: String?
     let onSave: (_ description: String, _ imageData: [Data]) -> Bool
 
@@ -85,12 +90,23 @@ struct CreatePostView: View {
                     .padding(20)
                 }
             }
+            .interactiveDismissDisabled()
+            .alert("Discard post?", isPresented: $showingDiscardConfirmation) {
+                Button("Keep editing", role: .cancel) {}
+                Button("Discard", role: .destructive) { dismiss() }
+            } message: {
+                Text("Your changes will be lost.")
+            }
             .navigationTitle("New Post")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
-                        dismiss()
+                        if needsPostDiscardConfirmation(caption: description, hasPictures: !images.isEmpty || !pendingItems.isEmpty || isLoadingImage || activeCrop != nil) {
+                            showingDiscardConfirmation = true
+                        } else {
+                            dismiss()
+                        }
                     }
                 }
 
