@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -129,7 +130,15 @@ fun PeersRoot(app: PeersApplication) {
                 tab == 2 -> "Activity"
                 else -> "Profile"
             }
-            Scaffold(containerColor = Color.Transparent, topBar = {
+            val showingFeed = tab == 0 && profileId == null && connectionsId == null &&
+                postId == null && commentsId == null
+            // A new feed generation also resets the list to the top.
+            val feedBar = key(content.feedGeneration) {
+                TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+            }
+            Scaffold(
+                modifier = if (showingFeed) Modifier.nestedScroll(feedBar.nestedScrollConnection) else Modifier,
+                containerColor = Color.Transparent, topBar = {
                 LargeTopAppBar(title = { Text(title, fontWeight = FontWeight.Bold) }, navigationIcon = {
                     if (profileId != null || connectionsId != null || postId != null || commentsId != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                     else if (tab == 3) {
@@ -146,7 +155,10 @@ fun PeersRoot(app: PeersApplication) {
                 }, actions = {
                     if (profileId == null && postId == null && (tab == 0 || tab == 3) && commentsId == null && connectionsId == null) IconButton(onClick = { form = "post" }) { Icon(Icons.Default.Add, "Create post", tint = Color.White, modifier = Modifier.size(34.dp).background(Accent, CircleShape).padding(5.dp)) }
                     if (tab == 3 && profileId == null && postId == null && commentsId == null && connectionsId == null) IconButton(onClick = { form = "edit" }) { Icon(Icons.Default.Edit, "Edit profile", tint = Accent) }
-                }, colors = TopAppBarDefaults.largeTopAppBarColors(containerColor = Color.Transparent))
+                }, colors = TopAppBarDefaults.largeTopAppBarColors(
+                    containerColor = Color.Transparent,
+                    scrolledContainerColor = Color.Transparent,
+                ), scrollBehavior = if (showingFeed) feedBar else null)
             }, bottomBar = {
                 NavigationBar(containerColor = Color.Transparent, tonalElevation = 0.dp) {
                     val labels = listOf("Feed", "Nearby", "Activity", "Profile")
@@ -155,7 +167,11 @@ fun PeersRoot(app: PeersApplication) {
                         NavigationBarItem(colors = NavigationBarItemDefaults.colors(selectedIconColor = Accent, selectedTextColor = Accent, indicatorColor = Color.Transparent, unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant, unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant), selected = tab == index, onClick = {
                             if (index == 2 && tab != 2) visitSeen = activity.seen
                             if (feedTaps.record(index == 0, SystemClock.uptimeMillis())) {
-                                scope.launch { feedState.animateScrollToItem(0) }
+                                scope.launch {
+                                    feedState.animateScrollToItem(0)
+                                    feedBar.state.heightOffset = 0f
+                                    feedBar.state.contentOffset = 0f
+                                }
                             }
                             tab = index
                             history = ""
